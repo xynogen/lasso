@@ -1,0 +1,36 @@
+[workspace]
+members = [".", "crates/kdeconnect-core"]
+
+[workspace.lints.rust]
+# Slint's generated code carries its own scoped allowance.
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+# Tests may unwrap; see clippy.toml.
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+
+[package]
+name = "lasso"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+slint = "1.19.1"
+kdeconnect-core = { path = "crates/kdeconnect-core" }
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "sync"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+anyhow = "1.0.103"
+serde_json = "1.0.150"
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+ashpd = { version = "0.13.12", features = ["file_chooser", "open_uri"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[lints]
+workspace = true

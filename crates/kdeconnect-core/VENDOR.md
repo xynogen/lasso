@@ -1,0 +1,60 @@
+# kdeconnect-core (vendored)
+
+Source: https://github.com/cosmic-utils/kdeconnect, `kdeconnect-core/`, commit
+`b30a6b1438ba408cad59d4c7f7d51d91d39c92d6` (v0.11.2). License: GPL-3.0-only
+(see `LICENSE`).
+
+## Local changes
+
+Storage now uses KDE Connect's own files in `~/.config/kdeconnect`, so pairings
+work in both apps. Existing files are never replaced.
+
+- `config.rs`: identity comes from `privateKey.pem`, `certificate.pem` and
+  `config` (`[General] name`). The device ID is the certificate's common name.
+  A new key and certificate are made only when both files are missing, in KDE
+  Connect's format. Removed: `device_id`, `device_cert@*.pem`, `device_key@*.pem`.
+- `trust.rs` (new): paired devices are read from and written to
+  `trusted_devices` (QSettings INI). Replaces the per-device `<id>.ron` files.
+- `qsettings.rs` (new): line-based INI reader/writer. Unchanged lines stay as written.
+- `plugin_config.rs`: per-device plugin state is `<id>/config`, `[Plugins]
+  kdeconnect_<name>Enabled`. Replaces `<id>_plugins.json`.
+- `plugins/run_command.rs`: commands are read from
+  `<id>/kdeconnect_runcommand/config`. A phone can no longer add commands to
+  this computer; its own list is reported to the app instead.
+- Removed `hidden_conversations.rs` and `sms_read_state.rs` (applet-only JSON
+  files outside KDE Connect's format). Unpair now removes only the
+  `trusted_devices` entry, like KDE Connect.
+
+Security:
+
+- `transport.rs`: after TLS, the peer certificate's common name must equal its
+  device ID, and a paired device must present the certificate stored in
+  `trusted_devices`. Otherwise the connection is closed.
+- `lib.rs`: packets from unpaired devices no longer reach plugins (as in KDE
+  Connect). Before, any device on the network could send RunCommand requests.
+- Notification bodies are no longer logged.
+
+Features:
+
+- `plugins/notification.rs`: each notification (including `isCancel`) is
+  sent to the app as `ConnectionEvent::Notification`. Desktop popups are
+  shown only for new, non-silent notifications.
+- `plugins/mpris.rs`: no 5 s now-playing poll. The phone pushes changes; the
+  app ticks the position locally. `album_art_key(url)` names the cached art
+  file, so the app can match a finished download to the current track.
+  `MprisLoopStatus` compares by value. The phone-player D-Bus bridge exposes
+  `CanControl` and a writable MPRIS `Volume` (0–1 mapped to KDE Connect's
+  `setVolume` 0–100). It does not claim the requested volume until a phone
+  update arrives; Android's media session can leave the volume unchanged.
+- `plugin_interface.rs`: the finished album-art download
+  (`Mpris::TransferringArt { transferring_album_art: false }`) also goes to
+  the app, not only to the D-Bus MPRIS bridge.
+- `lib.rs`: uploads record the local source path in `TransferInfo.path`.
+- `transport.rs`: no 60 s UDP broadcast loop. `send_identity(addr)` sends
+  once. Broadcasts from unpaired devices are ignored unless discovery is on.
+  New `AppEvent::Scan(bool)` (discovery on/off, announces on start) and
+  `AppEvent::ConnectTo(addr)` (identity to one IP, like KDE Connect's
+  "add device by IP").
+
+Robustness: no `unwrap`/`expect` outside tests; a busy UDP port is an error
+instead of `process::exit`; `StateUpdated` carries the device ID.

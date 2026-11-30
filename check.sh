@@ -1,0 +1,27 @@
+#!/bin/sh
+# Local quality gate. Run from any directory; the GUI smoke test stays in Xvfb.
+set -eu
+cd "$(dirname "$0")"
+for tool in xvfb-run xdotool xauth timeout; do
+    command -v "$tool" >/dev/null || { printf 'Missing smoke-test tool: %s\n' "$tool" >&2; exit 1; }
+done
+export SLINT_COMPILER_DENY_WARNINGS=1
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked --bin lasso
+
+raw=$(mktemp)
+trap 'rm -f "$raw"' EXIT
+# The click is deliberately on the preview only; the handler logs an ID and never executes a command.
+output=$(timeout 15s env -u WAYLAND_DISPLAY SLINT_BACKEND=winit-software LASSO_SNAPSHOT="$raw" \
+    LASSO_DARK=1 LASSO_SELECT=0,4 LASSO_TABS=0 xvfb-run -a -s '-screen 0 1280x800x24' sh -c '
+        xdotool search --sync --onlyvisible --name "^Lasso$" mousemove --window %1 932 160 click 1 &
+        click=$!
+        ./target/debug/lasso && wait "$click"
+    ' 2>&1) || { printf '%s\n' "$output" >&2; exit 1; }
+if [ ! -s "$raw" ] || ! printf '%s\n' "$output" | grep -qx 'preview: run-command lock-screen'; then
+    printf 'UI smoke test failed: Run did not produce the expected event or screenshot\n%s\n' "$output" >&2
+    exit 1
+fi
+printf 'UI smoke test passed: Commands → Run (Xvfb, preview)\n'

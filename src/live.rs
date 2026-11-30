@@ -1,0 +1,739 @@
+//! Connects the Slint window to the KDE Connect engine.
+//!
+//! The engine runs on a tokio runtime in a background thread. Its events are
+//! applied to `AppState` on the UI thread, which then refreshes the models.
+//! UI callbacks become `AppEvent`s sent to the engine.
+
+use std::{
+    cell::RefCell,
+    sync::{Arc, mpsc as std_mpsc},
+};
+
+use kdeconnect_core::{
+    KdeConnectCore, PacketType, ProtocolPacket,
+    device::DeviceId,
+    event::AppEvent,
+    plugins::mpris::{MprisAction, MprisLoopStatus, MprisRequest},
+    trust,
+};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::{
+    state::{self, AppState},
+    ui::{self, CommandPreview, DeviceAction, MainWindow, Nearby, Transfer, Tray},
+};
+
+type Engine = Arc<UnboundedSender<AppEvent>>;
+
+/// Start the engine and bind the window and tray to it.
+/// Returns once the engine is up, or the error that stopped it.
+pub fn start(window: &MainWindow, tray: Option<&Tray>) -> anyhow::Result<()> {
+    let (ready_tx, ready_rx) = std_mpsc::channel::<anyhow::Result<Engine>>();
+    let ui_weak = window.as_weak();
+    let tray_weak = tray.map(Tray::as_weak);
+    let state = AppState::with_trusted(trust::list().unwrap_or_else(|e| {
+        tracing::warn!("cannot read trusted devices: {e:#}");
+        Vec::new()
+    }));
+
+    std::thread::Builder::new()
+        .name("kdeconnect".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e.into()));
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let (mut core, mut events) = match KdeConnectCore::new().await {
+                    Ok(started) => started,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let engine = core.take_events();
+                let _ = engine.send(AppEvent::Broadcasting);
+                let _ = ready_tx.send(Ok(engine));
+                tokio::spawn(async move { core.run_event_loop().await });
+                while let Some(event) = events.recv().await {
+                    let ui = ui_weak.clone();
+                    let tray = tray_weak.clone();
+                    // One UI update per event, on the UI thread. Posted closures run
+                    // only once the event loop starts, after `start` installed STATE.
+                    let posted = slint::invoke_from_event_loop(move || {
+                        with_shared(|shared| {
+                            let changed = shared.state.apply(event);
+                            if let Some(ui) = ui.upgrade() {
+                                refresh(&ui, &shared.state, &changed);
+                            }
+                            if let Some(tray) = tray.as_ref().and_then(slint::Weak::upgrade) {
+                                refresh_tray(&tray, &shared.state);
+                            }
+                        });
+                    });
+                    if posted.is_err() {
+                        break; // UI is gone.
+                    }
+                }
+            });
+        })?;
+
+    let engine = ready_rx
+        .recv()
+        .map_err(|_| anyhow::anyhow!("engine thread stopped"))??;
+    STATE.with(|s| *s.borrow_mut() = Some(Shared { state }));
+
+    window.set_live(true);
+    with_shared(|shared| {
+        refresh(window, &shared.state, &state::Changed::all());
+        if let Some(tray) = tray {
+            refresh_tray(tray, &shared.state);
+        }
+    });
+    bind_window(window, engine.clone());
+    if let Some(tray) = tray {
+        bind_tray(tray, window, engine);
+    }
+    Ok(())
+}
+
+struct Shared {
+    state: AppState,
+}
+
+thread_local! {
+    /// App state, owned by the UI thread.
+    static STATE: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+fn with_shared(f: impl FnOnce(&mut Shared)) {
+    STATE.with(|s| {
+        if let Some(shared) = s.borrow_mut().as_mut() {
+            f(shared);
+        }
+    });
+}
+
+/// Index into the window's device list -> device ID.
+fn selected_id(ui: &MainWindow) -> Option<DeviceId> {
+    let devices = ui.get_devices();
+    let row = usize::try_from(ui.get_selected_device()).ok()?;
+    let id = devices.row_data(row)?.id;
+    (!id.is_empty()).then(|| DeviceId(id.to_string()))
+}
+
+fn send(engine: &Engine, event: AppEvent) {
+    if engine.send(event).is_err() {
+        tracing::error!("KDE Connect engine stopped");
+    }
+}
+
+fn packet(device: DeviceId, kind: PacketType, body: serde_json::Value) -> AppEvent {
+    AppEvent::SendPacket(device, ProtocolPacket::new(kind, body))
+}
+
+fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, action: DeviceAction) {
+    let Some(device) = device else { return };
+    match action {
+        DeviceAction::Find => send(
+            engine,
+            packet(
+                device,
+                PacketType::FindMyPhoneRequest,
+                serde_json::json!({}),
+            ),
+        ),
+        DeviceAction::Clipboard => match clipboard_text() {
+            Ok(text) => send(
+                engine,
+                packet(
+                    device,
+                    PacketType::Clipboard,
+                    serde_json::json!({ "content": text }),
+                ),
+            ),
+            Err(why) => ui.set_preview_feedback(why.into()),
+        },
+        DeviceAction::SendFiles => {
+            let engine = engine.clone();
+            let ui = ui.as_weak();
+            std::thread::spawn(move || match pick_files() {
+                Ok(files) if files.is_empty() => {}
+                Ok(files) => send(&engine, AppEvent::SendFiles((device, files))),
+                Err(err) => {
+                    let _ = ui.upgrade_in_event_loop(move |ui| ui.set_preview_feedback(err.into()));
+                }
+            });
+        }
+        DeviceAction::Previous | DeviceAction::Next => {
+            let player = with_player(&device);
+            let action = if action == DeviceAction::Next {
+                MprisAction::Next
+            } else {
+                MprisAction::Previous
+            };
+            if let Some(player) = player {
+                send(engine, AppEvent::MprisAction((device, player, action)));
+            }
+        }
+        DeviceAction::Lock => {
+            ui.set_preview_feedback("Locking the phone is not available yet.".into())
+        }
+        DeviceAction::BrowseStorage => send(
+            engine,
+            packet(
+                device,
+                PacketType::SftpRequest,
+                serde_json::json!({ "startBrowsing": true }),
+            ),
+        ),
+        DeviceAction::Settings => ui.set_preview_feedback("Not available yet.".into()),
+    }
+}
+
+fn with_player(device: &DeviceId) -> Option<String> {
+    let mut player = None;
+    with_shared(|s| {
+        player = s
+            .state
+            .media
+            .get(&device.0)
+            .map(|m| m.player.clone())
+            .filter(|p| !p.is_empty())
+    });
+    player
+}
+
+fn bind_window(ui: &MainWindow, engine: Engine) {
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_action(move |action| {
+        if let Some(ui) = weak.upgrade() {
+            device_action(&e, &ui, selected_id(&ui), action);
+        }
+    });
+    let e = engine.clone();
+    ui.on_pair_device(move |id| send(&e, AppEvent::Pair(DeviceId(id.into()))));
+    let e = engine.clone();
+    ui.on_scan(move |on| send(&e, AppEvent::Scan(on)));
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_connect_address(move |text| {
+        let Some(ui) = weak.upgrade() else { return };
+        match state::parse_address(&text) {
+            Ok(addr) => {
+                ui.set_connect_error(SharedString::default());
+                send(&e, AppEvent::ConnectTo(addr));
+            }
+            Err(err) => ui.set_connect_error(err.into()),
+        }
+    });
+    let e = engine.clone();
+    ui.on_accept_pairing(move |id| send(&e, AppEvent::AcceptPairing(DeviceId(id.into()))));
+    let e = engine.clone();
+    ui.on_reject_pairing(move |id| send(&e, AppEvent::RejectPairing(DeviceId(id.into()))));
+
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_play_pause(move || {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        if let Some(player) = with_player(&device) {
+            send(
+                &e,
+                AppEvent::MprisAction((device, player, MprisAction::PlayPause)),
+            );
+        }
+    });
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_seek(move |ms| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        if let Some(player) = with_player(&device) {
+            let request = MprisRequest {
+                player: Some(player),
+                set_position: Some(i64::from(ms)),
+                ..Default::default()
+            };
+            send(&e, AppEvent::SendMprisRequest((device, request)));
+        }
+    });
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_set_shuffle(move |on| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        if let Some(player) = with_player(&device) {
+            let request = MprisRequest {
+                player: Some(player),
+                set_shuffle: Some(on),
+                ..Default::default()
+            };
+            send(&e, AppEvent::SendMprisRequest((device, request)));
+        }
+    });
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_set_loop(move |status| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        let status = match status.as_str() {
+            "Track" => MprisLoopStatus::Track,
+            "Playlist" => MprisLoopStatus::Playlist,
+            _ => MprisLoopStatus::None,
+        };
+        if let Some(player) = with_player(&device) {
+            let request = MprisRequest {
+                player: Some(player),
+                set_loop_status: Some(status),
+                ..Default::default()
+            };
+            send(&e, AppEvent::SendMprisRequest((device, request)));
+        }
+    });
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_set_volume(move |volume| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        if let Some(player) = with_player(&device) {
+            let request = MprisRequest {
+                player: Some(player),
+                set_volume: Some(i64::from(volume.clamp(0, 100))),
+                ..Default::default()
+            };
+            send(&e, AppEvent::SendMprisRequest((device, request)));
+        }
+    });
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_run_command(move |key| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        send(
+            &e,
+            packet(
+                device,
+                PacketType::RunCommandRequest,
+                serde_json::json!({ "key": key.as_str() }),
+            ),
+        );
+    });
+    let weak = ui.as_weak();
+    ui.on_selection_changed(move || {
+        if let Some(ui) = weak.upgrade() {
+            with_shared(|s| {
+                let changed = state::Changed {
+                    devices: false,
+                    ..state::Changed::all()
+                };
+                refresh(&ui, &s.state, &changed)
+            });
+        }
+    });
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_dismiss_notice(move |id| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        send(
+            &e,
+            packet(
+                device,
+                PacketType::NotificationRequest,
+                serde_json::json!({ "cancel": id.as_str() }),
+            ),
+        );
+    });
+    let weak = ui.as_weak();
+    let e = engine.clone();
+    ui.on_reply_to_notice(move |reply_id, message| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        let body =
+            serde_json::json!({ "requestReplyId": reply_id.as_str(), "message": message.as_str() });
+        send(&e, packet(device, PacketType::NotificationReply, body));
+    });
+    let weak = ui.as_weak();
+    ui.on_notice_action(move |id, action| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        let body = serde_json::json!({ "key": id.as_str(), "action": action.as_str() });
+        send(
+            &engine,
+            packet(device, PacketType::NotificationAction, body),
+        );
+    });
+    // SMS is not wired yet; the Messages pane shows its empty state.
+    let weak = ui.as_weak();
+    let unsupported = move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_preview_feedback("Messages are not available yet.".into());
+        }
+    };
+    let u = unsupported.clone();
+    ui.on_send_message(move |_, _, _| u());
+    ui.on_open_attachment(move |_| unsupported());
+    let weak = ui.as_weak();
+    ui.on_open_folder(move |path| {
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            if let Err(err) = open_folder(&path) {
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_preview_feedback(err.into()));
+            }
+        });
+    });
+}
+
+fn bind_tray(tray: &Tray, window: &MainWindow, engine: Engine) {
+    let weak = window.as_weak();
+    let e = engine.clone();
+    tray.on_action(move |action| {
+        let Some(ui) = weak.upgrade() else { return };
+        // The tray acts on the first connected paired device.
+        let mut device = None;
+        with_shared(|s| {
+            device = s
+                .state
+                .paired()
+                .find(|d| d.connected)
+                .map(|d| DeviceId(d.id.clone()))
+        });
+        device_action(&e, &ui, device, action);
+    });
+}
+
+/// Fill the window's models from `state`. Public so tests can check the mapping.
+pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
+    if changed.devices {
+        let previous = selected_id(ui);
+        let old = ui.get_devices();
+        let devices: Vec<ui::Device> = state
+            .paired()
+            .map(|d| {
+                let expanded = (0..old.row_count())
+                    .filter_map(|i| old.row_data(i))
+                    .find(|o| o.id.as_str() == d.id)
+                    .map_or(d.connected, |o| o.expanded);
+                ui::Device {
+                    id: d.id.as_str().into(),
+                    name: d.name.as_str().into(),
+                    tablet: d.device_type == "tablet",
+                    connected: d.connected,
+                    expanded: expanded && d.connected,
+                    battery: d.battery.map_or(-1, i32::from),
+                    network: d.network.as_str().into(),
+                    last_seen: "Offline".into(),
+                }
+            })
+            .collect();
+        let selected = previous
+            .and_then(|p| devices.iter().position(|d| d.id.as_str() == p.0))
+            .unwrap_or(0);
+        ui.set_badges(ModelRc::new(VecModel::from(vec![
+            ModelRc::new(
+                VecModel::from(vec![0, 0, 0, 0])
+            );
+            devices.len()
+        ])));
+        ui.set_devices(ModelRc::new(VecModel::from(devices)));
+        ui.set_selected_device(i32::try_from(selected).unwrap_or(0));
+        let nearby: Vec<Nearby> = state
+            .nearby()
+            .map(|d| Nearby {
+                id: d.id.as_str().into(),
+                name: d.name.as_str().into(),
+            })
+            .collect();
+        ui.set_nearby(ModelRc::new(VecModel::from(nearby)));
+        let requests: Vec<Nearby> = state
+            .pair_requests
+            .iter()
+            .map(|(id, name)| Nearby {
+                id: id.as_str().into(),
+                name: name.as_str().into(),
+            })
+            .collect();
+        ui.set_pair_requests(ModelRc::new(VecModel::from(requests)));
+    }
+
+    let selected = selected_id(ui);
+    let device = selected.as_ref().and_then(|id| state.devices.get(&id.0));
+    if changed.devices || changed.media {
+        let media = selected
+            .as_ref()
+            .and_then(|id| state.media.get(&id.0))
+            .filter(|m| !m.title.is_empty());
+        ui.set_has_media(media.is_some());
+        if let Some(m) = media {
+            ui.set_track_title(m.title.as_str().into());
+            let subtitle = [m.artist.as_str(), m.album.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" \u{2014} ");
+            ui.set_track_subtitle(subtitle.into());
+            ui.set_playing(m.playing);
+            ui.set_can_seek(m.can_seek && m.length_ms > 0);
+            ui.set_length_ms(m.length_ms as f32);
+            // Other updates (battery etc.) must not rewind the locally ticking clock.
+            ui.set_position_ms(m.position_at(state::now_ms()) as f32);
+            ui.set_volume(m.volume as f32);
+            ui.set_can_shuffle(m.shuffle.is_some());
+            ui.set_shuffle(m.shuffle.unwrap_or(false));
+            ui.set_loop_status(
+                m.loop_status
+                    .map_or("", |s| match s {
+                        MprisLoopStatus::None => "None",
+                        MprisLoopStatus::Track => "Track",
+                        MprisLoopStatus::Playlist => "Playlist",
+                    })
+                    .into(),
+            );
+            // A missing or broken file leaves the art empty, so the logo shows.
+            ui.set_track_art(
+                slint::Image::load_from_path(std::path::Path::new(&m.art_path)).unwrap_or_default(),
+            );
+        }
+        let commands: Vec<CommandPreview> = device
+            .map(|d| {
+                d.commands
+                    .iter()
+                    .map(|c| CommandPreview {
+                        id: c.key.as_str().into(),
+                        name: c.name.as_str().into(),
+                        detail: c.command.as_str().into(),
+                        ..Default::default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ui.set_commands(ModelRc::new(VecModel::from(commands)));
+        // Not wired yet.
+        ui.set_conversations(ModelRc::default());
+        ui.set_sims(ModelRc::default());
+        ui.set_can_browse_storage(false);
+    }
+    if changed.devices || changed.notifications {
+        let list = selected
+            .as_ref()
+            .and_then(|id| state.notifications.get(&id.0))
+            .map_or(&[][..], Vec::as_slice);
+        // Keep groups the user opened open across updates.
+        let current = ui.get_notices();
+        let open: Vec<SharedString> = (0..current.row_count())
+            .filter_map(|i| current.row_data(i))
+            .filter(|g| g.expanded)
+            .map(|g| g.app)
+            .collect();
+        let groups = notice_groups(list, &open);
+        ui.set_notices(ModelRc::new(VecModel::from(groups)));
+    }
+    if changed.devices || changed.transfers {
+        let transfers: Vec<Transfer> = state
+            .transfers
+            .iter()
+            .filter(|t| selected.as_ref().is_some_and(|id| id.0 == t.device_id))
+            .map(transfer_row)
+            .collect();
+        ui.set_device_transfers(ModelRc::new(VecModel::from(transfers)));
+    }
+}
+
+/// Group by app like Android: groups in order of their newest notification.
+fn notice_groups(
+    list: &[kdeconnect_core::plugins::notification::Notification],
+    open: &[SharedString],
+) -> Vec<ui::NoticeGroup> {
+    let mut groups: Vec<(String, Vec<ui::PhoneNotice>)> = Vec::new();
+    for n in list {
+        let app = n.app_name.clone().unwrap_or_default();
+        match groups.iter_mut().find(|(a, _)| *a == app) {
+            Some((_, rows)) => rows.push(notice_row(n)),
+            None => groups.push((app, vec![notice_row(n)])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(app, rows)| {
+            let app: SharedString = app.into();
+            ui::NoticeGroup {
+                time: rows.first().map(|r| r.time.clone()).unwrap_or_default(),
+                expanded: open.contains(&app),
+                app,
+                notices: ModelRc::new(VecModel::from(rows)),
+            }
+        })
+        .collect()
+}
+
+fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::PhoneNotice {
+    let app = n.app_name.clone().unwrap_or_default();
+    let title = n.title.clone().unwrap_or_else(|| app.clone());
+    ui::PhoneNotice {
+        id: n.id.clone().unwrap_or_default().into(),
+        app: app.into(),
+        title: title.into(),
+        body: n.text.clone().unwrap_or_default().into(),
+        time: state::relative_time(
+            n.time.as_deref().and_then(|t| t.parse().ok()),
+            state::now_ms(),
+        )
+        .into(),
+        reply_id: n.request_reply_id.clone().unwrap_or_default().into(),
+        clearable: n.is_clearable.unwrap_or(false),
+        // The pane shows one action button: the first one the app offers.
+        action: n
+            .actions
+            .as_ref()
+            .and_then(|a| a.first())
+            .cloned()
+            .unwrap_or_default()
+            .into(),
+        ..Default::default()
+    }
+}
+
+fn transfer_row(t: &kdeconnect_core::filetransfer::TransferInfo) -> Transfer {
+    let progress = if t.total_bytes > 0 {
+        t.bytes_transferred as f32 / t.total_bytes as f32
+    } else {
+        0.0
+    };
+    let done = t.state == "completed";
+    let direction = if t.direction == "upload" {
+        "Sent"
+    } else {
+        "Received"
+    };
+    let detail = match t.state.as_str() {
+        "failed" => format!("{direction} \u{b7} Failed: {}", t.error),
+        "completed" => format!("{direction} \u{b7} {}", state::human_size(t.total_bytes)),
+        _ => format!(
+            "{} of {}",
+            state::human_size(t.bytes_transferred),
+            state::human_size(t.total_bytes)
+        ),
+    };
+    Transfer {
+        name: t.filename.as_str().into(),
+        detail: detail.into(),
+        progress: progress.clamp(0.0, 1.0),
+        done,
+        path: t.path.as_str().into(),
+    }
+}
+
+fn refresh_tray(tray: &Tray, state: &AppState) {
+    let device = state.paired().find(|d| d.connected);
+    let line: SharedString = match device {
+        Some(d) => match d.battery {
+            Some(b) => format!("{} \u{b7} {b}%", d.name).into(),
+            None => d.name.as_str().into(),
+        },
+        None => "No device connected".into(),
+    };
+    tray.set_device_line(line);
+    tray.set_has_device(device.is_some());
+    let media = device
+        .and_then(|d| state.media.get(&d.id))
+        .filter(|m| !m.title.is_empty());
+    tray.set_media_line(media.map_or_else(SharedString::default, |m| {
+        if m.artist.is_empty() {
+            m.title.as_str().into()
+        } else {
+            format!("{} \u{2014} {}", m.title, m.artist).into()
+        }
+    }));
+}
+
+/// Clipboard text, or why there is none (shown to the user).
+fn clipboard_text() -> Result<String, String> {
+    let text = match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+        Ok(text) => text,
+        // Some sources offer text only in types arboard skips; wl-paste asks the
+        // compositor for any text type.
+        Err(e) => {
+            tracing::warn!("cannot read the clipboard: {e}");
+            std::process::Command::new("wl-paste")
+                .args(["--no-newline", "--type", "text"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .unwrap_or_default()
+        }
+    };
+    if text.is_empty() {
+        // On Wayland the copy is gone when the app you copied from closes.
+        Err(
+            "The clipboard is empty. Copy the text again; keep the app you copied from open."
+                .into(),
+        )
+    } else {
+        Ok(text)
+    }
+}
+
+/// Run one portal request on its own runtime. Blocks; call off the UI thread.
+fn run_portal<T>(task: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(task)
+}
+
+/// Native file dialog through the desktop portal.
+fn pick_files() -> Result<Vec<String>, String> {
+    run_portal(async {
+        let request = ashpd::desktop::file_chooser::SelectedFiles::open_file()
+            .title("Send files")
+            .accept_label("Send")
+            .modal(true)
+            .multiple(true)
+            .send()
+            .await
+            .map_err(|e| format!("Cannot open the file dialog: {e}"))?;
+        match request.response() {
+            Ok(files) => Ok(files
+                .uris()
+                .iter()
+                .filter_map(|u| state::file_uri_to_path(u.as_str()))
+                .filter_map(|p| p.into_os_string().into_string().ok())
+                .collect()),
+            // Cancelled by the user.
+            Err(ashpd::Error::Response(_)) => Ok(Vec::new()),
+            Err(e) => Err(format!("The file dialog failed: {e}")),
+        }
+    })
+}
+
+/// Open the folder that holds `path` in the file manager (portal OpenURI.OpenDirectory).
+fn open_folder(path: &str) -> Result<(), String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("Cannot open {path}: {e}"))?;
+    run_portal(async {
+        ashpd::desktop::open_uri::OpenDirectoryRequest::default()
+            .send(&file)
+            .await
+            .map(drop)
+            .map_err(|e| format!("Cannot open the folder: {e}"))
+    })
+}
