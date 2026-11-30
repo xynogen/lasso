@@ -47,7 +47,7 @@ impl Notification {
         };
         let text = self.text.clone().unwrap_or_default();
         let _ = tokio::task::spawn_blocking(move || {
-            let mut notify = notify_rust::Notification::new();
+            let mut notify = crate::toast();
             notify.appname(&app_name);
             notify.summary(&title);
             notify.body(&text);

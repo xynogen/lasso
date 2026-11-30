@@ -97,7 +97,7 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
             DeviceId("p".into()),
             DeviceState::Battery {
                 level: 82,
-                charging: false,
+                charging: true,
             },
         )),
         ConnectionEvent::PairingRequested((DeviceId("n".into()), "Nothing".into())),
@@ -120,13 +120,13 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
     let devices = ui.get_devices();
     let names: Vec<_> = (0..devices.row_count())
         .filter_map(|i| devices.row_data(i))
-        .map(|d| (d.name.to_string(), d.connected, d.battery))
+        .map(|d| (d.name.to_string(), d.connected, d.battery, d.charging))
         .collect();
     assert_eq!(
         names,
         [
-            ("Pixel 9".into(), true, 82),
-            ("Galaxy Tab".into(), false, -1)
+            ("Pixel 9".into(), true, 82, true),
+            ("Galaxy Tab".into(), false, -1, false)
         ],
         "connected first, offline paired after"
     );
@@ -166,6 +166,10 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
         ("Alex", "r1")
     );
     assert!(notice.clearable);
+    assert!(
+        group.clearable,
+        "a group with a clearable row offers Clear all"
+    );
 
     // An opened group stays open when another notification arrives.
     ui.set_notices(ModelRc::new(VecModel::from(vec![NoticeGroup {

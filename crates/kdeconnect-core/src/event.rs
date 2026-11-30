@@ -85,8 +85,9 @@ pub enum ConnectionEvent {
     StateUpdated((DeviceId, DeviceState)),
     PairStateChanged((DeviceId, PairState)),
     Mpris((DeviceId, Mpris)),
-    SmsMessages(SmsMessages),
-    ContactsReceived(HashMap<String, String>),
+    SmsMessages((DeviceId, SmsMessages)),
+    /// Phone number (as written in the vcard) -> contact name.
+    ContactsReceived((DeviceId, HashMap<String, String>)),
     /// A shared file was fully saved. Payload is (device_id, local path).
     FileReceived((DeviceId, std::path::PathBuf)),
     FileTransferProgress(crate::filetransfer::TransferInfo),

@@ -100,7 +100,7 @@ impl ShareRequest {
             ShareRequest::Text { text } => {
                 let text = text.clone();
                 tokio::task::spawn_blocking(move || {
-                    let _ = notify_rust::Notification::new()
+                    let _ = crate::toast()
                         .appname("KDE Connect")
                         .summary("Text received from phone")
                         .body(&text)
@@ -113,12 +113,21 @@ impl ShareRequest {
             ShareRequest::Url { url } => {
                 let url = url.clone();
                 tokio::task::spawn_blocking(move || {
-                    if std::process::Command::new("xdg-open")
-                        .arg(&url)
-                        .spawn()
-                        .is_err()
+                    // explorer runs local programs, so on Windows only web links are opened.
+                    let opener = if cfg!(windows) {
+                        "explorer"
+                    } else {
+                        "xdg-open"
+                    };
+                    let openable =
+                        !cfg!(windows) || url.starts_with("https://") || url.starts_with("http://");
+                    if !openable
+                        || std::process::Command::new(opener)
+                            .arg(&url)
+                            .spawn()
+                            .is_err()
                     {
-                        let _ = notify_rust::Notification::new()
+                        let _ = crate::toast()
                             .appname("KDE Connect")
                             .summary("URL received from phone")
                             .body(&url)
@@ -169,7 +178,7 @@ impl ShareRequest {
         let dest_display = dest.display().to_string();
         let filename = request.filename.clone();
         tokio::task::spawn_blocking(move || {
-            let _ = notify_rust::Notification::new()
+            let _ = crate::toast()
                 .appname("KDE Connect")
                 .summary(&format!("File received: {}", filename))
                 .body(&dest_display)

@@ -68,6 +68,7 @@ Each capability has a list of backends, tried in order. This is the same idea as
 ### Overview pane
 
 - Device card: icon, name, status, battery, signal type (5G and so on).
+- The top device notch is centred on the detail pane independently of quick actions; its curved shoulders merge into the top edge. At narrow widths quick actions move below it.
 - Now Playing: artwork, title, artist, prev / play-pause / next, volume slider.
 - Recent Files: icon, name, direction ("From/To <device>"), size, time, a progress bar while a transfer runs, a check mark when it is done.
 
@@ -81,6 +82,7 @@ Each capability has a list of backends, tried in order. This is the same idea as
 
 - List of mirrored notifications: app, title, body, time.
 - Inline reply when the phone allows it. "Copy Code" for one-time codes. Dismiss syncs back to the phone.
+- A group with more than one notification has a quiet "Clear all" in its header. It dismisses every clearable one; ongoing ones (music, downloads) stay.
 
 ### Pairing
 
@@ -97,7 +99,7 @@ Rough values. Tune them in the prototype.
 | Card | Rounded 10–12 px, subtle fill, no heavy borders |
 | Buttons | 8 px corner radius for text and icon buttons. Primary: blue fill with white text, for the main action. Secondary: neutral fill and border, for alternatives such as Dismiss. Quiet: no fill at rest, for Cancel and Close. Disabled: muted and non-interactive. Conventions are the same in both themes. |
 | Spacing | 4 px grid. Cards use 16 px padding. |
-| Type | System UI font. Title 20 semibold, body 13–14, caption 11 secondary |
+| Type | Inter (bundled `ui/fonts/InterVariable.ttf`, OFL). Title 20 semibold, body 13–14, caption 11 secondary |
 | Avatars | Gray circle with initials. A person glyph for phone numbers. A photo when the contact has one. |
 | Battery | Icon by level. Red at ≤15 % when not charging. |
 | Theme | Follow the OS light/dark setting. Respect reduced motion. |
@@ -154,9 +156,34 @@ Research done so far (late November 2026). Read this before you start, so you do
 - Clipboard has no fallback for GNOME, X11, Windows or macOS.
 - MPRIS, libpulse and D-Bus are Linux-only. They need a Windows and a macOS backend.
 
-### Next step
+### Roadmap: every KDE Connect feature
 
-- Messages (SMS): wire `kdeconnect.sms.*` into the Messages pane.
-- Lock, Connect by Address, Browse Phone Storage (SFTP mount): not done yet; they show "not available yet" or are hidden.
-- Album art from the MPRIS payload.
-- Test file sharing with a real phone.
+Source: https://userbase.kde.org/KDEConnect (plugin list) and the Android app's plugins. Goal: all of them on Linux and Windows.
+
+Phase 1, fix what exists:
+
+- Test with a real phone and fix: send/receive files, media volume, clipboard, ring phone, ping, notification reply/dismiss/actions, incoming-call notification.
+- Messages (SMS/MMS): wire `kdeconnect.sms.*` and contact names into the Messages pane.
+- Config dir on Windows: `%LOCALAPPDATA%\kdeconnect`, like KDE Connect for Windows.
+- Remove the Lock button: the Android app has no lock receiver.
+
+Phase 2, larger pieces:
+
+- Browse the phone's storage (SFTP) inside Lasso.
+- Send this computer's notifications to the phone (Windows needs package identity).
+- Share from the file manager and browser ("Send to phone").
+- Add devices by IP from `customDevices` in `config`.
+- Bluetooth transport.
+
+Later (parked by the owner), phone controls this computer:
+
+- Virtual input: touchpad and keyboard (`kdeconnect.mousepad.request`).
+- Presentation control: slide keys and laser pointer (`kdeconnect.presenter`).
+- System volume (`kdeconnect.systemvolume`).
+- Control this computer's media players (`kdeconnect.mpris` as receiver).
+- Ring this computer (`kdeconnect.findmyphone.request` as receiver).
+- Inhibit the screensaver while a device is connected.
+- Pause media during calls.
+- Run Commands, see AGENTS.md "Later".
+
+Not possible with the Android app: lock the phone, virtual display.

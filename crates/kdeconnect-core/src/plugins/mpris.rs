@@ -7,9 +7,14 @@ use tracing::debug;
 use zbus::interface;
 
 use crate::{
-    device::{Device, DeviceManager},
-    protocol::{DeviceFile, DevicePayload, PacketPayloadTransferInfo, PacketType, ProtocolPacket},
+    device::Device,
+    protocol::{PacketPayloadTransferInfo, PacketType, ProtocolPacket},
     transport::receive_payload,
+};
+#[cfg(target_os = "linux")]
+use crate::{
+    device::DeviceManager,
+    protocol::{DeviceFile, DevicePayload},
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -66,6 +71,9 @@ pub struct MprisPlayer {
     pub url: Option<String>,
 }
 
+// Local media players are read over D-Bus MPRIS, which exists only on Linux.
+// Elsewhere this computer reports no players; the phone-player bridge still works.
+#[cfg(target_os = "linux")]
 impl MprisPlayer {
     pub fn new(player_name: Option<&str>) -> anyhow::Result<Self> {
         if player_name.is_none() {
@@ -137,6 +145,7 @@ pub enum MprisLoopStatus {
     Playlist,
 }
 
+#[cfg(target_os = "linux")]
 impl From<mpris::LoopStatus> for MprisLoopStatus {
     fn from(loop_status: mpris::LoopStatus) -> Self {
         match loop_status {
@@ -201,6 +210,7 @@ impl Mpris {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn get_mpris_players(name: Option<&str>) -> anyhow::Result<mpris::Player> {
     let player_finder = mpris::PlayerFinder::new()?;
     if let Some(name) = name {
@@ -210,10 +220,12 @@ pub fn get_mpris_players(name: Option<&str>) -> anyhow::Result<mpris::Player> {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn get_mpris_metadata(name: Option<&str>) -> anyhow::Result<mpris::Metadata> {
     Ok(get_mpris_players(name)?.get_metadata()?)
 }
 
+#[cfg(target_os = "linux")]
 pub fn get_all_mpris_player_names() -> Vec<String> {
     let finder = match mpris::PlayerFinder::new() {
         Ok(f) => f,
@@ -226,6 +238,11 @@ pub fn get_all_mpris_player_names() -> Vec<String> {
             .collect(),
         Err(_) => vec![],
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn get_all_mpris_player_names() -> Vec<String> {
+    Vec::new()
 }
 
 /// Names the cached file for a remote art URL (its suffix before `.art`), so
@@ -292,9 +309,18 @@ impl MprisRequest {
                 device: device.device_id.clone(),
                 packet,
             });
-            return;
+        } else {
+            #[cfg(target_os = "linux")]
+            self.handle_player_request(device, core_tx).await;
         }
+    }
 
+    #[cfg(target_os = "linux")]
+    async fn handle_player_request(
+        &self,
+        device: &Device,
+        core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
+    ) {
         if let Some(player_name) = &self.player {
             if let Ok(player) = get_mpris_players(Some(player_name)) {
                 if let Some(seek_us) = self.seek {
@@ -413,6 +439,7 @@ pub fn telephony_call_signal() -> Option<&'static std::sync::mpsc::SyncSender<bo
     TELEPHONY_CALL_TX.get()
 }
 
+#[cfg(target_os = "linux")]
 pub fn monitor_mpris(
     device_manager: DeviceManager,
     core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
@@ -968,7 +995,8 @@ pub fn expose_phone_mpris(
                                             "Updated phone MPRIS player: {}",
                                             player_key
                                         );
-                                    } else {
+                                    // The desktop media-control bridge needs a D-Bus session bus (Linux).
+                                    } else if cfg!(target_os = "linux") {
                                         match register_phone_player(
                                             &device_id,
                                             &player_info,

@@ -1,7 +1,6 @@
 use crate::{device::Device, event::CoreEvent, protocol::ProtocolPacket};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-use tracing::debug;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Ping {
@@ -26,10 +25,13 @@ impl Ping {
 
         let summary = self.message.clone().unwrap_or_else(|| "Ping!".into());
 
+        // Linux notification servers report the click; Windows toasts from
+        // notify-rust cannot, so there the ping is shown without a reply action.
+        #[cfg(target_os = "linux")]
         let _ = tokio::task::spawn_blocking(move || {
             let mut reply = false;
 
-            let shown = notify_rust::Notification::new()
+            let shown = crate::toast()
                 .summary("KDE Connect")
                 .body(&summary)
                 .action("clicked", "Click to reply")
@@ -38,7 +40,7 @@ impl Ping {
             match shown {
                 Ok(handle) => handle.wait_for_action(|action| match action {
                     "clicked" => reply = true,
-                    "__closed" => debug!("ping notification closed"),
+                    "__closed" => tracing::debug!("ping notification closed"),
                     _ => (),
                 }),
                 Err(e) => tracing::warn!("[ping] cannot show notification: {e}"),
@@ -52,6 +54,13 @@ impl Ping {
             }
         })
         .await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (core_event, device_id, packet);
+            if let Err(e) = crate::toast().summary("KDE Connect").body(&summary).show() {
+                tracing::warn!("[ping] cannot show notification: {e}");
+            }
+        }
     }
 
     pub async fn send_packet(&self, device: &Device, core_event: mpsc::UnboundedSender<CoreEvent>) {

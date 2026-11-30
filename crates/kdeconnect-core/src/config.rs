@@ -20,11 +20,14 @@ use crate::{
 /// Same directory as KDE Connect, so pairings carry over in both directions.
 pub const CONFIG_DIR: &str = "kdeconnect";
 
-/// `~/.config/kdeconnect`.
+/// `~/.config/kdeconnect`; `%LOCALAPPDATA%\kdeconnect` on Windows, like KDE Connect there.
 pub fn base_dir() -> anyhow::Result<PathBuf> {
-    Ok(dirs::config_dir()
-        .context("no user config directory")?
-        .join(CONFIG_DIR))
+    let dir = if cfg!(windows) {
+        dirs::data_local_dir()
+    } else {
+        dirs::config_dir()
+    };
+    Ok(dir.context("no user config directory")?.join(CONFIG_DIR))
 }
 
 /// `~/.config/kdeconnect/<device>/<plugin>/config`, KDE Connect's per-plugin file.

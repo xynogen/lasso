@@ -59,9 +59,12 @@ impl SmsAttachment {
 }
 
 impl SmsMessages {
-    pub async fn received_packet(&self, tx: mpsc::UnboundedSender<ConnectionEvent>) {
-        let event = ConnectionEvent::SmsMessages(self.clone());
-        let _ = tx.send(event);
+    pub async fn received_packet(
+        &self,
+        device_id: crate::device::DeviceId,
+        tx: mpsc::UnboundedSender<ConnectionEvent>,
+    ) {
+        let _ = tx.send(ConnectionEvent::SmsMessages((device_id, self.clone())));
     }
 }
 

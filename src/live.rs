@@ -183,9 +183,6 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
                 send(engine, AppEvent::MprisAction((device, player, action)));
             }
         }
-        DeviceAction::Lock => {
-            ui.set_preview_feedback("Locking the phone is not available yet.".into())
-        }
         DeviceAction::BrowseStorage => send(
             engine,
             packet(
@@ -194,7 +191,6 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
                 serde_json::json!({ "startBrowsing": true }),
             ),
         ),
-        DeviceAction::Settings => ui.set_preview_feedback("Not available yet.".into()),
     }
 }
 
@@ -362,6 +358,39 @@ fn bind_window(ui: &MainWindow, engine: Engine) {
     });
     let weak = ui.as_weak();
     let e = engine.clone();
+    ui.on_dismiss_group(move |app| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        // From state, not the model: a collapsed group still clears every row.
+        let mut ids = Vec::new();
+        with_shared(|s| {
+            ids = s
+                .state
+                .notifications
+                .get(&device.0)
+                .into_iter()
+                .flatten()
+                .filter(|n| {
+                    n.is_clearable == Some(true)
+                        && n.app_name.as_deref().unwrap_or_default() == app.as_str()
+                })
+                .filter_map(|n| n.id.clone())
+                .collect();
+        });
+        for id in ids {
+            send(
+                &e,
+                packet(
+                    device.clone(),
+                    PacketType::NotificationRequest,
+                    serde_json::json!({ "cancel": id }),
+                ),
+            );
+        }
+    });
+    let weak = ui.as_weak();
+    let e = engine.clone();
     ui.on_reply_to_notice(move |reply_id, message| {
         let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
             return;
@@ -424,24 +453,17 @@ fn bind_tray(tray: &Tray, window: &MainWindow, engine: Engine) {
 pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
     if changed.devices {
         let previous = selected_id(ui);
-        let old = ui.get_devices();
         let devices: Vec<ui::Device> = state
             .paired()
-            .map(|d| {
-                let expanded = (0..old.row_count())
-                    .filter_map(|i| old.row_data(i))
-                    .find(|o| o.id.as_str() == d.id)
-                    .map_or(d.connected, |o| o.expanded);
-                ui::Device {
-                    id: d.id.as_str().into(),
-                    name: d.name.as_str().into(),
-                    tablet: d.device_type == "tablet",
-                    connected: d.connected,
-                    expanded: expanded && d.connected,
-                    battery: d.battery.map_or(-1, i32::from),
-                    network: d.network.as_str().into(),
-                    last_seen: "Offline".into(),
-                }
+            .map(|d| ui::Device {
+                id: d.id.as_str().into(),
+                name: d.name.as_str().into(),
+                tablet: d.device_type == "tablet",
+                connected: d.connected,
+                battery: d.battery.map_or(-1, i32::from),
+                charging: d.charging,
+                network: d.network.as_str().into(),
+                last_seen: "Offline".into(),
             })
             .collect();
         let selected = previous
@@ -509,9 +531,11 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
                     .into(),
             );
             // A missing or broken file leaves the art empty, so the logo shows.
-            ui.set_track_art(
-                slint::Image::load_from_path(std::path::Path::new(&m.art_path)).unwrap_or_default(),
-            );
+            let art =
+                slint::Image::load_from_path(std::path::Path::new(&m.art_path)).unwrap_or_default();
+            ui.set_track_tint(art_tint(&art));
+            ui.set_track_art(art);
+            ui.set_art_loading(!m.art_url.is_empty() && m.art_path.is_empty());
         }
         let commands: Vec<CommandPreview> = device
             .map(|d| {
@@ -576,6 +600,7 @@ fn notice_groups(
         .map(|(app, rows)| {
             let app: SharedString = app.into();
             ui::NoticeGroup {
+                clearable: rows.iter().any(|r| r.clearable),
                 time: rows.first().map(|r| r.time.clone()).unwrap_or_default(),
                 expanded: open.contains(&app),
                 app,
@@ -646,6 +671,7 @@ fn refresh_tray(tray: &Tray, state: &AppState) {
     let device = state.paired().find(|d| d.connected);
     let line: SharedString = match device {
         Some(d) => match d.battery {
+            Some(b) if d.charging => format!("{} \u{b7} {b}%, charging", d.name).into(),
             Some(b) => format!("{} \u{b7} {b}%", d.name).into(),
             None => d.name.as_str().into(),
         },
@@ -671,6 +697,7 @@ fn clipboard_text() -> Result<String, String> {
         Ok(text) => text,
         // Some sources offer text only in types arboard skips; wl-paste asks the
         // compositor for any text type.
+        #[cfg(target_os = "linux")]
         Err(e) => {
             tracing::warn!("cannot read the clipboard: {e}");
             std::process::Command::new("wl-paste")
@@ -680,6 +707,11 @@ fn clipboard_text() -> Result<String, String> {
                 .filter(|o| o.status.success())
                 .and_then(|o| String::from_utf8(o.stdout).ok())
                 .unwrap_or_default()
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err(e) => {
+            tracing::warn!("cannot read the clipboard: {e}");
+            String::new()
         }
     };
     if text.is_empty() {
@@ -694,6 +726,7 @@ fn clipboard_text() -> Result<String, String> {
 }
 
 /// Run one portal request on its own runtime. Blocks; call off the UI thread.
+#[cfg(target_os = "linux")]
 fn run_portal<T>(task: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -703,6 +736,7 @@ fn run_portal<T>(task: impl std::future::Future<Output = Result<T, String>>) -> 
 }
 
 /// Native file dialog through the desktop portal.
+#[cfg(target_os = "linux")]
 fn pick_files() -> Result<Vec<String>, String> {
     run_portal(async {
         let request = ashpd::desktop::file_chooser::SelectedFiles::open_file()
@@ -728,6 +762,7 @@ fn pick_files() -> Result<Vec<String>, String> {
 }
 
 /// Open the folder that holds `path` in the file manager (portal OpenURI.OpenDirectory).
+#[cfg(target_os = "linux")]
 fn open_folder(path: &str) -> Result<(), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("Cannot open {path}: {e}"))?;
     run_portal(async {
@@ -737,4 +772,80 @@ fn open_folder(path: &str) -> Result<(), String> {
             .map(drop)
             .map_err(|e| format!("Cannot open the folder: {e}"))
     })
+}
+
+/// Native Windows file dialog. Blocks; call off the UI thread.
+#[cfg(windows)]
+fn pick_files() -> Result<Vec<String>, String> {
+    Ok(rfd::FileDialog::new()
+        .set_title("Send files")
+        .pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.into_os_string().into_string().ok())
+        .collect())
+}
+
+/// Open Explorer with `path` selected.
+#[cfg(windows)]
+fn open_folder(path: &str) -> Result<(), String> {
+    if !std::path::Path::new(path).exists() {
+        return Err(format!("Cannot open {path}: file not found"));
+    }
+    std::process::Command::new("explorer")
+        .arg(format!("/select,{path}"))
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("Cannot open the folder: {e}"))
+}
+
+/// Average colour of the track art for the player tint. Black when there is no art
+/// or most of it is near-white, since a white tint would wash out the card.
+fn art_tint(art: &slint::Image) -> slint::Color {
+    let black = slint::Color::from_rgb_u8(0, 0, 0);
+    let Some(buf) = art.to_rgb8() else {
+        return black;
+    };
+    // Full-size art can be megapixels; about 4096 samples is plenty for an average.
+    let px: Vec<_> = buf
+        .as_slice()
+        .iter()
+        .step_by((buf.as_slice().len() / 4096).max(1))
+        .collect();
+    let white = px.iter().filter(|p| p.r.min(p.g).min(p.b) >= 230).count();
+    if px.is_empty() || white * 2 > px.len() {
+        return black;
+    }
+    let sum = |f: fn(&&slint::Rgb8Pixel) -> u8| {
+        (px.iter().map(|p| f(p) as usize).sum::<usize>() / px.len()) as u8
+    };
+    slint::Color::from_rgb_u8(sum(|p| p.r), sum(|p| p.g), sum(|p| p.b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::art_tint;
+    use slint::{Color, Image, Rgb8Pixel, SharedPixelBuffer};
+
+    fn img(pixels: &[(u8, u8, u8)]) -> Image {
+        let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(pixels.len() as u32, 1);
+        for (d, &(r, g, b)) in buf.make_mut_slice().iter_mut().zip(pixels) {
+            *d = Rgb8Pixel { r, g, b };
+        }
+        Image::from_rgb8(buf)
+    }
+
+    #[test]
+    fn tint_averages_art_and_falls_back_to_black() {
+        let black = Color::from_rgb_u8(0, 0, 0);
+        assert_eq!(art_tint(&Image::default()), black);
+        assert_eq!(
+            art_tint(&img(&[(200, 0, 0), (100, 0, 50)])),
+            Color::from_rgb_u8(150, 0, 25)
+        );
+        assert_eq!(
+            art_tint(&img(&[(255, 255, 255), (250, 240, 235), (200, 0, 0)])),
+            black
+        );
+    }
 }

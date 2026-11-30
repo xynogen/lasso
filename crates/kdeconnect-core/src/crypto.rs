@@ -98,8 +98,10 @@ pub async fn generate_identity_files(dir: &Path) -> anyhow::Result<()> {
     let cert = params.self_signed(&key)?;
 
     tokio::fs::create_dir_all(dir).await?;
-    write_private(&dir.join("privateKey.pem"), key.serialize_pem().as_bytes())?;
-    write_private(&dir.join("certificate.pem"), cert.pem().as_bytes())?;
+    // rcgen writes CRLF on Windows; KDE Connect's files use LF everywhere.
+    let key_pem = key.serialize_pem().replace("\r\n", "\n");
+    write_private(&dir.join("privateKey.pem"), key_pem.as_bytes())?;
+    write_private(&dir.join("certificate.pem"), to_pem(cert.der()).as_bytes())?;
 
     let mut config = Ini::read(&dir.join("config"))?;
     config.set("General", "keyAlgorithm", "EC");

@@ -1,7 +1,7 @@
 //! App state fed by engine events, independent of Slint.
 //! The UI adapter turns this into models; tests drive it directly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use kdeconnect_core::{
     device::{DeviceId, DeviceState, PairState},
@@ -10,6 +10,7 @@ use kdeconnect_core::{
     plugins::{
         mpris::{Mpris, MprisLoopStatus},
         notification::Notification,
+        sms::SmsMessage,
     },
     trust::TrustedDevice,
 };
@@ -60,6 +61,13 @@ pub struct AppState {
     pub transfers: Vec<TransferInfo>,
     /// Phone notifications per device, newest first.
     pub notifications: BTreeMap<String, Vec<Notification>>,
+    /// SMS/MMS per device, then per thread, oldest first.
+    pub messages: BTreeMap<String, BTreeMap<i64, Vec<SmsMessage>>>,
+    /// Contact names per device, keyed by `phone_key`.
+    pub contacts: BTreeMap<String, HashMap<String, String>>,
+    /// (device, thread) -> date of the newest message opened in Lasso. Reads
+    /// done here do not reach the phone, so its `read` flag stays 0.
+    pub seen: HashMap<(String, i64), i64>,
 }
 
 /// What changed, so the adapter refreshes only what it must.
@@ -69,6 +77,7 @@ pub struct Changed {
     pub media: bool,
     pub transfers: bool,
     pub notifications: bool,
+    pub messages: bool,
 }
 
 impl Changed {
@@ -78,6 +87,7 @@ impl Changed {
             media: true,
             transfers: true,
             notifications: true,
+            messages: true,
         }
     }
 }
@@ -251,9 +261,90 @@ impl AppState {
                 }
                 changed.notifications = true;
             }
+            ConnectionEvent::SmsMessages((id, sms)) => {
+                let threads = self.messages.entry(id.0).or_default();
+                let mut touched = Vec::new();
+                for message in sms.messages {
+                    let thread = threads.entry(message.thread_id).or_default();
+                    touched.push(message.thread_id);
+                    // SMS and MMS ids come from separate tables, so the date is part of the key.
+                    match thread
+                        .iter_mut()
+                        .find(|m| m.id == message.id && m.date == message.date)
+                    {
+                        Some(old) => *old = message,
+                        None => thread.push(message),
+                    }
+                }
+                for id in touched {
+                    if let Some(thread) = threads.get_mut(&id) {
+                        thread.sort_by_key(|m| m.date);
+                        let excess = thread.len().saturating_sub(500);
+                        thread.drain(..excess);
+                    }
+                }
+                changed.messages = true;
+            }
+            ConnectionEvent::ContactsReceived((id, contacts)) => {
+                let book = self.contacts.entry(id.0).or_default();
+                for (number, name) in contacts {
+                    let key = phone_key(&number);
+                    if !key.is_empty() {
+                        book.insert(key, name);
+                    }
+                }
+                changed.messages = true;
+            }
             _ => {}
         }
         changed
+    }
+
+    /// Contact name for a phone number, matched on its last digits.
+    pub fn contact_name(&self, device: &str, number: &str) -> Option<&str> {
+        let key = phone_key(number);
+        if key.is_empty() {
+            return None;
+        }
+        self.contacts.get(device)?.get(&key).map(String::as_str)
+    }
+
+    /// Received messages the phone marks unread and Lasso has not shown.
+    pub fn unread(&self, device: &str, thread: i64) -> usize {
+        let seen = self
+            .seen
+            .get(&(device.to_owned(), thread))
+            .copied()
+            .unwrap_or(i64::MIN);
+        self.messages
+            .get(device)
+            .and_then(|threads| threads.get(&thread))
+            .map_or(0, |list| {
+                list.iter()
+                    .filter(|m| m.message_type == SMS_INBOX && m.read == 0 && m.date > seen)
+                    .count()
+            })
+    }
+
+    pub fn unread_total(&self, device: &str) -> usize {
+        self.messages.get(device).map_or(0, |threads| {
+            threads.keys().map(|t| self.unread(device, *t)).sum()
+        })
+    }
+
+    /// Mark a thread read up to its newest message. True when that changed anything.
+    pub fn mark_read(&mut self, device: &str, thread: i64) -> bool {
+        let unread = self.unread(device, thread);
+        let newest = self
+            .messages
+            .get(device)
+            .and_then(|threads| threads.get(&thread))
+            .and_then(|list| list.last())
+            .map(|m| m.date);
+        if let Some(newest) = newest {
+            self.seen.insert((device.to_owned(), thread), newest);
+        }
+        unread > 0
     }
 
     pub fn device_id(&self, id: &str) -> Option<DeviceId> {
@@ -261,6 +352,16 @@ impl AppState {
             .contains_key(id)
             .then(|| DeviceId(id.to_owned()))
     }
+}
+
+/// Android `Telephony.Sms.MESSAGE_TYPE_INBOX`; 2 is sent.
+pub const SMS_INBOX: i32 = 1;
+
+/// Match key for a phone number: its last 9 digits, so "+62 812-3456-7890"
+/// and "081234567890" meet. Short codes keep all their digits.
+pub fn phone_key(number: &str) -> String {
+    let digits: Vec<char> = number.chars().filter(char::is_ascii_digit).collect();
+    digits[digits.len().saturating_sub(9)..].iter().collect()
 }
 
 impl Media {
@@ -362,6 +463,71 @@ pub fn file_uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
     use kdeconnect_core::device::Device;
+
+    fn sms(id: i64, thread: i64, date: i64, inbox: bool, read: i32) -> SmsMessage {
+        SmsMessage {
+            id,
+            addresses: Vec::new(),
+            attachments: Vec::new(),
+            body: format!("m{id}"),
+            date,
+            message_type: if inbox { SMS_INBOX } else { 2 },
+            read,
+            thread_id: thread,
+            sub_id: None,
+            event: None,
+        }
+    }
+
+    #[test]
+    fn sms_threads_merge_sort_and_count_unread() {
+        let mut state = AppState::default();
+        let batch = |messages| {
+            ConnectionEvent::SmsMessages((
+                DeviceId("p".into()),
+                kdeconnect_core::plugins::sms::SmsMessages {
+                    messages,
+                    version: Some(2),
+                },
+            ))
+        };
+        let changed = state.apply(batch(vec![
+            sms(2, 7, 200, true, 0),
+            sms(1, 7, 100, false, 1),
+        ]));
+        assert!(changed.messages);
+        // A resend of message 2 replaces it; a new one appends in date order.
+        state.apply(batch(vec![
+            sms(2, 7, 200, true, 1),
+            sms(3, 7, 300, true, 0),
+        ]));
+        let thread = &state.messages["p"][&7];
+        assert_eq!(thread.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(
+            state.unread("p", 7),
+            1,
+            "sent and read messages do not count"
+        );
+        assert_eq!(state.unread_total("p"), 1);
+        assert!(state.mark_read("p", 7));
+        assert_eq!(state.unread("p", 7), 0);
+        assert!(!state.mark_read("p", 7), "nothing left to mark");
+    }
+
+    #[test]
+    fn contacts_match_on_last_digits() {
+        assert_eq!(phone_key("+62 812-3456-7890"), phone_key("081234567890"));
+        assert_eq!(phone_key("3636"), "3636");
+        assert_eq!(phone_key("Telkomsel"), "");
+        let mut state = AppState::default();
+        state.apply(ConnectionEvent::ContactsReceived((
+            DeviceId("p".into()),
+            HashMap::from([("0812-3456-7890".into(), "Ana".into())]),
+        )));
+        assert_eq!(state.contact_name("p", "+6281234567890"), Some("Ana"));
+        assert_eq!(state.contact_name("p", "Telkomsel"), None);
+        assert_eq!(state.contact_name("q", "+6281234567890"), None);
+    }
 
     fn device(id: &str, name: &str, state: PairState) -> (DeviceId, Device) {
         let device = Device {

@@ -107,7 +107,7 @@ impl TelephonyPacket {
         });
 
         let _ = tokio::task::spawn_blocking(move || {
-            let mut notif = notify_rust::Notification::new();
+            let mut notif = crate::toast();
             notif
                 .appname("KDE Connect")
                 .summary(&summary)

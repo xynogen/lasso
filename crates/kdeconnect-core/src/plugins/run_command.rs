@@ -122,6 +122,10 @@ impl RunCommandRequest {
                 std::process::Command::new("flatpak-spawn")
                     .args(["--host", "sh", "-c", &cmd.command])
                     .spawn()
+            } else if cfg!(windows) {
+                std::process::Command::new("cmd")
+                    .args(["/C", &cmd.command])
+                    .spawn()
             } else {
                 std::process::Command::new("sh")
                     .args(["-c", &cmd.command])

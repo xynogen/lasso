@@ -9,5 +9,6 @@ pub mod run_command;
 pub mod sftp;
 pub mod share;
 pub mod sms;
+#[cfg(target_os = "linux")]
 pub mod systemvolume;
 pub mod telephony;

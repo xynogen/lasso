@@ -56,5 +56,27 @@ Features:
   `AppEvent::ConnectTo(addr)` (identity to one IP, like KDE Connect's
   "add device by IP").
 
+Windows build:
+
+- `Cargo.toml`: `mpris` and `libpulse-binding` are Linux-only dependencies;
+  unused `ashpd` removed.
+- `plugins/mpris.rs`: local-player MPRIS (reading and controlling this
+  computer's players) is Linux-only; elsewhere the player list is empty. The
+  phone-player data still reaches the app; the D-Bus bridge that shows phone
+  players in desktop media controls is Linux-only.
+- `lib.rs`: all desktop notifications go through `toast()`. On Windows it
+  registers the AppUserModelID `Lasso` (`HKCU\Software\Classes\AppUserModelId`)
+  so toasts are not shown as "Windows PowerShell".
+- `plugins/systemvolume.rs` (PulseAudio) is Linux-only; on other systems
+  `SystemVolumeRequest` packets are ignored.
+- `plugins/ping.rs`: on non-Linux the ping notification has no reply action.
+- `plugins/run_command.rs`: commands run with `cmd /C` on Windows.
+- `plugins/share.rs`: on Windows only `http(s)` URLs are opened (with
+  `explorer`); others are shown as a notification.
+- `crypto.rs`: new `privateKey.pem`/`certificate.pem` are written with LF line
+  endings on every OS.
+- `config.rs`: on Windows `base_dir()` is `%LOCALAPPDATA%\kdeconnect`, the
+  directory KDE Connect for Windows uses (was `%APPDATA%`).
+
 Robustness: no `unwrap`/`expect` outside tests; a busy UDP port is an error
 instead of `process::exit`; `StateUpdated` carries the device ID.

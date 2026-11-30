@@ -19,7 +19,6 @@ use crate::{
         connectivity_report::ConnectivityReport,
         mpris::{Mpris, MprisRequest},
         sftp::SftpInfo,
-        systemvolume::SystemVolumeRequest,
         telephony::TelephonyPacket,
     },
     protocol::{PacketPayloadTransferInfo, PacketType, ProtocolPacket},
@@ -177,7 +176,9 @@ impl PluginRegistry {
                         "Successfully parsed {} SMS messages",
                         sms_messages.messages.len()
                     );
-                    sms_messages.received_packet(connection_tx).await;
+                    sms_messages
+                        .received_packet(device.device_id.clone(), connection_tx)
+                        .await;
                 } else {
                     warn!("Failed to parse SMS messages packet: {:?}", body);
                 }
@@ -248,7 +249,10 @@ impl PluginRegistry {
                     remote_photo_count
                 );
                 if !contacts.is_empty() {
-                    let _ = connection_tx.send(ConnectionEvent::ContactsReceived(contacts));
+                    let _ = connection_tx.send(ConnectionEvent::ContactsReceived((
+                        device.device_id.clone(),
+                        contacts,
+                    )));
                 }
                 if !photos.is_empty() {
                     debug!("Parsed {} contact photos", photos.len());
@@ -383,7 +387,10 @@ impl PluginRegistry {
                 }
             }
             PacketType::SystemVolumeRequest => {
-                if let Ok(req) = serde_json::from_value::<SystemVolumeRequest>(body) {
+                #[cfg(target_os = "linux")]
+                if let Ok(req) =
+                    serde_json::from_value::<plugins::systemvolume::SystemVolumeRequest>(body)
+                {
                     req.handle(&device).await;
                 }
             }

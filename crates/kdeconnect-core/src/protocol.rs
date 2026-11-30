@@ -348,6 +348,8 @@ pub struct DeviceFile<S: AsyncRead + Sync + Send + Unpin> {
     pub size: u64,
 }
 
+// Only MPRIS album-art sends (Linux) build a payload from a file.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct DevicePayload<S: AsyncRead + Sync + Send + Unpin> {
     pub buf: S,
     pub size: u64,
@@ -364,7 +366,6 @@ impl<S: AsyncRead + Sync + Send + Unpin> From<DeviceFile<S>> for DevicePayload<S
 
 impl DeviceFile<File> {
     pub async fn try_from_tokio(file: File) -> anyhow::Result<Self> {
-        file.sync_all().await?;
         let metadata = file.metadata().await?;
         Ok(DeviceFile {
             buf: file,
