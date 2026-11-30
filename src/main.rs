@@ -59,7 +59,7 @@ fn snapshot_selection(value: &str, devices: usize) -> Option<(i32, i32)> {
     let (device, section) = value.split_once(',')?;
     let device = device.trim().parse::<usize>().ok()?;
     let section = section.trim().parse::<i32>().ok()?;
-    (device < devices && (0..=4).contains(&section))
+    (device < devices && (0..=3).contains(&section))
         .then_some((i32::try_from(device).ok()?, section))
 }
 
@@ -125,8 +125,8 @@ mod tests {
 
     #[test]
     fn snapshot_rejects_invalid_indexes_and_trailing_fields() {
-        assert_eq!(snapshot_selection(" 2, 4 ", 3), Some((2, 4)));
-        for invalid in ["3,0", "-1,0", "0,5", "0,-1", "0,0,1", "0", "x,1"] {
+        assert_eq!(snapshot_selection(" 2, 3 ", 3), Some((2, 3)));
+        for invalid in ["3,0", "-1,0", "0,4", "0,-1", "0,0,1", "0", "x,1"] {
             assert_eq!(snapshot_selection(invalid, 3), None, "{invalid}");
         }
     }

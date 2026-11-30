@@ -62,15 +62,16 @@ Each capability has a list of backends, tried in order. This is the same idea as
 └──────────────┴─────────────────────────────────────┘
 ```
 
-- Sidebar: paired devices, each with sub-pages and unread badges. A "Nearby" group shows unpaired devices.
-- Selected device row: name plus "Connected · 82%".
+- Sidebar: paired devices with Home, Messages, Files and Commands, plus unread badges. A "Nearby" group shows unpaired devices. Phone notifications live on Home, not in a separate page.
+- Selected device header in the sidebar: name, connection state, battery and network; it opens the device list when more than one is paired.
 
 ### Overview pane
 
-- Device card: icon, name, status, battery, signal type (5G and so on).
-- The top device notch is centred on the detail pane independently of quick actions; its curved shoulders merge into the top edge. At narrow widths quick actions move below it.
+- Device status is in the sidebar header; the detail pane header holds quick actions only.
 - Now Playing: artwork, title, artist, prev / play-pause / next, volume slider.
 - Recent Files: icon, name, direction ("From/To <device>"), size, time, a progress bar while a transfer runs, a check mark when it is done.
+- Home shows phone notification groups below Now Playing (when the phone sends any), with Reply, app actions, Dismiss and Clear all. Files and Recent Files use filename-based image, document, archive, video, code or generic icons, with readable two-line rows.
+- Icons come from the `lucide-slint` build dependency (`IconSet.*`); only brand marks such as WhatsApp stay as SVG files.
 
 ### Messages pane
 
@@ -78,11 +79,11 @@ Each capability has a list of backends, tried in order. This is the same idea as
 - Right column: header with avatar and name, date separators, bubbles (incoming gray, outgoing accent), composer ("Text Message", send button).
 - New conversation with Ctrl/Cmd+N and a "To" field. A SIM picker for dual-SIM phones.
 
-### Notifications pane
+### Notifications (on Home)
 
 - List of mirrored notifications: app, title, body, time.
 - Inline reply when the phone allows it. "Copy Code" for one-time codes. Dismiss syncs back to the phone.
-- A group with more than one notification has a quiet "Clear all" in its header. It dismisses every clearable one; ongoing ones (music, downloads) stay.
+- A group with more than one notification has matching secondary-style expand/count and "Clear all" controls (32 px height, 8 px radius, neutral fill and outline). Clear all dismisses every clearable one; ongoing ones (music, downloads) stay.
 
 ### Pairing
 

@@ -23,9 +23,8 @@ fn run_button_emits_the_injected_command_id() -> Result<(), Box<dyn std::error::
         id: "test-command-42".into(),
         name: "Sample action".into(),
         detail: "Injected test data".into(),
-        ..Default::default()
     }]));
-    ui.set_selected_section(4);
+    ui.set_selected_section(3);
     ui.window().set_size(LogicalSize::new(1000.0, 680.0));
     let received = Rc::new(RefCell::new(Vec::<SharedString>::new()));
     let events = received.clone();

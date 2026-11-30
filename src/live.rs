@@ -471,7 +471,7 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
             .unwrap_or(0);
         ui.set_badges(ModelRc::new(VecModel::from(vec![
             ModelRc::new(
-                VecModel::from(vec![0, 0, 0, 0])
+                VecModel::from(vec![0, 0, 0])
             );
             devices.len()
         ])));
@@ -545,7 +545,6 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
                         id: c.key.as_str().into(),
                         name: c.name.as_str().into(),
                         detail: c.command.as_str().into(),
-                        ..Default::default()
                     })
                     .collect()
             })

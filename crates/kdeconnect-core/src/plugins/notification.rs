@@ -22,20 +22,88 @@ pub struct Notification {
     /// Milliseconds since the Unix epoch, as a string.
     pub time: Option<String>,
     pub actions: Option<Vec<String>>,
+    /// Chat apps: each message with its sender (Android MessagingStyle).
+    pub conversation: Option<Vec<ConversationMessage>>,
+    #[serde(rename = "groupName")]
+    pub group_name: Option<String>,
     #[serde(rename = "payloadHash")]
     pub payload_hash: Option<String>,
+    /// Local cache file for the phone's notification icon (sender photo or app icon).
+    #[serde(skip)]
+    pub icon_path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConversationMessage {
+    pub sender: String,
+    pub content: String,
+}
+
+/// Cache file for an icon hash, or `None` if the hash is not plain hex (untrusted input).
+pub fn icon_cache_path(device: &crate::device::DeviceId, hash: &str) -> Option<std::path::PathBuf> {
+    if hash.is_empty() || hash.len() > 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    // ponytail: one file per icon hash, never pruned; add an age-based sweep if the cache grows.
+    let dir = dirs::cache_dir()?.join("kdeconnect/notification_icons");
+    Some(dir.join(format!("{}_{hash}.png", device.0)))
+}
+
+/// Receives the icon payload into `dest` (via a temp file, so a cut transfer leaves nothing).
+pub async fn download_icon(
+    device: &crate::device::Device,
+    info: &crate::protocol::PacketPayloadTransferInfo,
+    size: u64,
+    dest: &std::path::Path,
+) -> anyhow::Result<()> {
+    // Android sends PNGs of at most a few hundred KB; refuse anything far larger.
+    anyhow::ensure!(size <= 4 * 1024 * 1024, "notification icon too large: {size} bytes");
+    if let Some(dir) = dest.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let mut addr = device.address;
+    addr.set_port(info.port);
+    let part = dest.with_extension("part");
+    crate::transport::receive_payload(&device.device_id, &addr, &part, Some(size), None).await?;
+    tokio::fs::rename(&part, dest).await?;
+    Ok(())
 }
 
 impl Notification {
+    /// `payload`: transfer info and size when the phone sent the icon with this packet.
     pub async fn received_packet(
         &self,
         device: &crate::device::Device,
+        payload: Option<(crate::protocol::PacketPayloadTransferInfo, u64)>,
         conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
     ) {
+        let icon = self
+            .payload_hash
+            .as_deref()
+            .and_then(|h| icon_cache_path(&device.device_id, h));
+        let mut shown = self.clone();
+        shown.icon_path = icon
+            .as_ref()
+            .filter(|p| p.exists())
+            .map(|p| p.to_string_lossy().into_owned());
         let _ = conn_tx.send(ConnectionEvent::Notification((
             device.device_id.clone(),
-            self.clone(),
+            shown.clone(),
         )));
+        // The phone sends each icon once; fetch it, then resend the row with the picture.
+        if let (Some(dest), Some((info, size)), None) = (icon, payload, &shown.icon_path) {
+            let device = device.clone();
+            let tx = conn_tx.clone();
+            tokio::spawn(async move {
+                match download_icon(&device, &info, size, &dest).await {
+                    Ok(()) => {
+                        shown.icon_path = Some(dest.to_string_lossy().into_owned());
+                        let _ = tx.send(ConnectionEvent::Notification((device.device_id, shown)));
+                    }
+                    Err(e) => tracing::warn!("[notification] icon download failed: {e}"),
+                }
+            });
+        }
 
         // Desktop popup for new, non-silent notifications only.
         if self.is_cancel == Some(true) || self.silent == Some(true) {

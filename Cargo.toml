@@ -35,6 +35,7 @@ ashpd = { version = "0.13.12", features = ["file_chooser", "open_uri"] }
 rfd = "0.15"
 
 [build-dependencies]
+lucide-slint = "1.84.0"
 slint-build = "1.19.1"
 
 [lints]

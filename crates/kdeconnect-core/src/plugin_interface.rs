@@ -343,7 +343,10 @@ impl PluginRegistry {
                 if let Ok(notification) =
                     serde_json::from_value::<plugins::notification::Notification>(body)
                 {
-                    notification.received_packet(&device, connection_tx).await;
+                    let payload = payload_info.zip(packet.payload_size);
+                    notification
+                        .received_packet(&device, payload, connection_tx)
+                        .await;
                 }
             }
             PacketType::Ping => {
