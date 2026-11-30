@@ -437,26 +437,21 @@ component TransferRow inherits HorizontalLayout {
         y: (parent.height - self.height) / 2;
         clicked => { root.open-folder(item.path); }
     }
-    // Fixed trailing column so "61%" and the check marks line up.
+    // Trailing status: a check or the progress number, right-aligned so rows line up.
     // Icon or number with a spoken label, so status never relies on colour alone.
-    Rectangle {
+    if item.done: Icon {
+        source: @image-url("icons/circle-check.svg");
+        tint: Theme.ok;
+        y: (parent.height - self.height) / 2;
+        accessible-role: image;
+        accessible-label: "Done";
+    }
+    if !item.done: Caption {
         width: 36px;
-        if item.done: Icon {
-            source: @image-url("icons/circle-check.svg");
-            tint: Theme.ok;
-            x: parent.width - self.width;
-            y: (parent.height - self.height) / 2;
-            accessible-role: image;
-            accessible-label: "Done";
-        }
-        if !item.done: Caption {
-            width: parent.width;
-            height: parent.height;
-            text: round(item.progress * 100) + "%";
-            font-size: 12px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
+        text: round(item.progress * 100) + "%";
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
     }
 }
 
@@ -1011,11 +1006,10 @@ export component MainWindow inherits Window {
     in property <string> track-subtitle: "M83 — Hurry Up, We're Dreaming";
     // Art the phone sent; empty until it arrives, then a generic music icon shows.
     in property <image> track-art;
-    // From kdeconnect.mpris `shuffle` / `loopStatus`; hidden when the player does not report them.
-    in-out property <bool> can-shuffle: true;
+    // From kdeconnect.mpris `shuffle` / `loopStatus`. Always shown: the phone's packet may omit them.
     in-out property <bool> shuffle;
-    // "None", "Track", "Playlist", or "" when unknown.
-    in-out property <string> loop-status: "Playlist";
+    // "None", "Track", or "Playlist".
+    in-out property <string> loop-status: "None";
     in-out property <float> volume: 60;
     // From kdeconnect.mpris: `length` and `pos` in ms, `canSeek`.
     in-out property <float> length-ms: 243000;
@@ -1284,29 +1278,25 @@ export component MainWindow inherits Window {
                         // Now Playing
                         if root.device.connected && root.has-media: Heading { text: "Now Playing"; height: 34px; vertical-alignment: bottom; }
                         if root.device.connected && root.has-media: Card {
+                            clip: true;
+                            // The phone's album art fills the card; the content sits on top of it.
+                            if root.track-art.width > 0: Image {
+                                source: root.track-art;
+                                width: parent.width;
+                                height: parent.height;
+                                image-fit: cover;
+                                opacity: 0.55;
+                                accessible-role: none;
+                            }
+                            // Scrim, so the text and controls stay readable over a bright cover.
+                            Rectangle {
+                                background: @linear-gradient(180deg, Theme.card.transparentize(78%) 0%, Theme.card.transparentize(72%) 55%, Theme.card.transparentize(5%) 100%);
+                            }
                             VerticalLayout {
-                                // Laid out like the YouTube Music player bar: art, track, controls, time.
+                                // Track, controls, time; the art is the backdrop.
                                 HorizontalLayout {
                                     padding: 12px;
                                     spacing: 14px;
-                                    Rectangle {
-                                        width: 88px;
-                                        height: 88px;
-                                        border-radius: 10px;
-                                        background: Theme.line;
-                                        clip: true;
-                                        if root.track-art.width == 0: Icon {
-                                            source: @image-url("icons/music.svg");
-                                            size: 36px;
-                                        }
-                                        if root.track-art.width > 0: Image {
-                                            source: root.track-art;
-                                            width: 100%;
-                                            height: 100%;
-                                            image-fit: cover;
-                                            accessible-role: none;
-                                        }
-                                    }
                                     VerticalLayout {
                                         alignment: center;
                                         spacing: 2px;
@@ -1317,15 +1307,14 @@ export component MainWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 4px;
                                             padding-top: 6px;
-                                            // Shown only when the phone's player reports shuffle / repeat.
-                                            if root.can-shuffle: IconButton {
+                                            IconButton {
                                                 label: root.shuffle ? "Shuffle on" : "Shuffle off";
                                                 icon: @image-url("icons/shuffle.svg");
                                                 tint: root.shuffle ? Theme.accent-fg : Theme.fg2;
-                                                y: 4px;
+                                                height: 40px;
                                                 clicked => { root.shuffle = !root.shuffle; root.set-shuffle(root.shuffle); }
                                             }
-                                            IconButton { label: "Previous"; icon: @image-url("icons/skip-back.svg"); size: 18px; y: 2px; clicked => { root.action(DeviceAction.previous); } }
+                                            IconButton { label: "Previous"; icon: @image-url("icons/skip-back.svg"); size: 18px; height: 40px; clicked => { root.action(DeviceAction.previous); } }
                                             IconButton {
                                                 label: root.playing ? "Pause" : "Play";
                                                 icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
@@ -1336,13 +1325,13 @@ export component MainWindow inherits Window {
                                                 background: self.pressed ? Theme.hover : self.hovered ? Theme.line.darker(10%) : Theme.line;
                                                 clicked => { root.playing = !root.playing; root.play-pause(); }
                                             }
-                                            IconButton { label: "Next"; icon: @image-url("icons/skip-forward.svg"); size: 18px; y: 2px; clicked => { root.action(DeviceAction.next); } }
+                                            IconButton { label: "Next"; icon: @image-url("icons/skip-forward.svg"); size: 18px; height: 40px; clicked => { root.action(DeviceAction.next); } }
                                             // Off -> all -> one, like YouTube Music.
-                                            if root.loop-status != "": IconButton {
+                                            IconButton {
                                                 label: root.loop-status == "None" ? "Repeat off" : root.loop-status == "Track" ? "Repeat one" : "Repeat all";
                                                 icon: root.loop-status == "Track" ? @image-url("icons/repeat-1.svg") : @image-url("icons/repeat.svg");
                                                 tint: root.loop-status == "None" ? Theme.fg2 : Theme.accent-fg;
-                                                y: 4px;
+                                                height: 40px;
                                                 clicked => {
                                                     root.loop-status = root.loop-status == "None" ? "Playlist" : root.loop-status == "Playlist" ? "Track" : "None";
                                                     root.set-loop(root.loop-status);

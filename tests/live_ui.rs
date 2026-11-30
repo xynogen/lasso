@@ -222,9 +222,10 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
     state.apply(art_ready("content://art/1")?);
     live::refresh(&ui, &state, &all);
     assert_eq!(ui.get_track_art().size().width, 1, "the phone's picture");
-    assert!(
-        !ui.get_can_shuffle() && ui.get_loop_status().is_empty(),
-        "no shuffle/repeat buttons when the player does not report them"
+    assert_eq!(
+        ui.get_loop_status(),
+        "None",
+        "repeat reads off when the player does not report it"
     );
     state.apply(track("Two", "content://art/2"));
     state.apply(art_ready("content://art/1")?);
@@ -233,6 +234,15 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
         ui.get_track_art().size().width,
         0,
         "a late download for the old track is ignored"
+    );
+    // A player that never reports shuffle / repeat must keep the user's own choice.
+    ui.set_shuffle(true);
+    ui.set_loop_status("Track".into());
+    state.apply(track("Three", "content://art/3"));
+    live::refresh(&ui, &state, &all);
+    assert!(
+        ui.get_shuffle() && ui.get_loop_status() == "Track",
+        "the buttons stay usable when the phone omits shuffle / loopStatus"
     );
 
     // Selecting the tablet shows its (empty) data, not the phone's.
