@@ -496,20 +496,18 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
             // Other updates (battery etc.) must not rewind the locally ticking clock.
             ui.set_position_ms(m.position_at(state::now_ms()) as f32);
             ui.set_volume(m.volume as f32);
-            // The phone's packet may omit shuffle / loopStatus; keep the user's own choice then.
-            if let Some(shuffle) = m.shuffle {
-                ui.set_shuffle(shuffle);
-            }
-            if let Some(loop_status) = m.loop_status {
-                ui.set_loop_status(
-                    match loop_status {
+            // The peer reports these only if its player supports them; hide the buttons when it does not.
+            ui.set_can_shuffle(m.shuffle.is_some());
+            ui.set_shuffle(m.shuffle.unwrap_or(false));
+            ui.set_loop_status(
+                m.loop_status
+                    .map_or("", |s| match s {
                         MprisLoopStatus::None => "None",
                         MprisLoopStatus::Track => "Track",
                         MprisLoopStatus::Playlist => "Playlist",
-                    }
+                    })
                     .into(),
-                );
-            }
+            );
             // A missing or broken file leaves the art empty, so the logo shows.
             ui.set_track_art(
                 slint::Image::load_from_path(std::path::Path::new(&m.art_path)).unwrap_or_default(),

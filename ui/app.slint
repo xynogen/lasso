@@ -1006,10 +1006,12 @@ export component MainWindow inherits Window {
     in property <string> track-subtitle: "M83 — Hurry Up, We're Dreaming";
     // Art the phone sent; empty until it arrives, then a generic music icon shows.
     in property <image> track-art;
-    // From kdeconnect.mpris `shuffle` / `loopStatus`. Always shown: the phone's packet may omit them.
+    // From kdeconnect.mpris `shuffle` / `loopStatus`; hidden when the peer does not report them.
+    // The stock Android app reports neither and ignores setShuffle / setLoopStatus.
+    in-out property <bool> can-shuffle: true;
     in-out property <bool> shuffle;
-    // "None", "Track", or "Playlist".
-    in-out property <string> loop-status: "None";
+    // "None", "Track", "Playlist", or "" when unknown.
+    in-out property <string> loop-status: "Playlist";
     in-out property <float> volume: 60;
     // From kdeconnect.mpris: `length` and `pos` in ms, `canSeek`.
     in-out property <float> length-ms: 243000;
@@ -1307,7 +1309,8 @@ export component MainWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 4px;
                                             padding-top: 6px;
-                                            IconButton {
+                                            // Shown only when the phone's player reports shuffle / repeat.
+                                            if root.can-shuffle: IconButton {
                                                 label: root.shuffle ? "Shuffle on" : "Shuffle off";
                                                 icon: @image-url("icons/shuffle.svg");
                                                 tint: root.shuffle ? Theme.accent-fg : Theme.fg2;
@@ -1327,7 +1330,7 @@ export component MainWindow inherits Window {
                                             }
                                             IconButton { label: "Next"; icon: @image-url("icons/skip-forward.svg"); size: 18px; height: 40px; clicked => { root.action(DeviceAction.next); } }
                                             // Off -> all -> one, like YouTube Music.
-                                            IconButton {
+                                            if root.loop-status != "": IconButton {
                                                 label: root.loop-status == "None" ? "Repeat off" : root.loop-status == "Track" ? "Repeat one" : "Repeat all";
                                                 icon: root.loop-status == "Track" ? @image-url("icons/repeat-1.svg") : @image-url("icons/repeat.svg");
                                                 tint: root.loop-status == "None" ? Theme.fg2 : Theme.accent-fg;
