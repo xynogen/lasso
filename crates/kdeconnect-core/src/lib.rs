@@ -45,24 +45,28 @@ pub(crate) fn toast() -> notify_rust::Notification {
     #[allow(unused_mut)]
     let mut notification = notify_rust::Notification::new();
     #[cfg(windows)]
-    {
-        const APP_ID: &str = "Lasso";
-        static REGISTERED: std::sync::Once = std::sync::Once::new();
-        REGISTERED.call_once(|| {
-            use std::os::windows::process::CommandExt as _;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let key = format!(r"HKCU\Software\Classes\AppUserModelId\{APP_ID}");
-            let status = std::process::Command::new("reg")
-                .args(["add", &key, "/v", "DisplayName", "/d", APP_ID, "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            if !status.is_ok_and(|o| o.status.success()) {
-                tracing::warn!("cannot register the notification app ID");
-            }
-        });
-        notification.app_id(APP_ID);
-    }
+    notification.app_id(windows_app_id());
     notification
+}
+
+/// Registers Lasso's AppUserModelID once, so toasts show as "Lasso".
+#[cfg(windows)]
+pub(crate) fn windows_app_id() -> &'static str {
+    const APP_ID: &str = "Lasso";
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{APP_ID}");
+        let status = std::process::Command::new("reg")
+            .args(["add", &key, "/v", "DisplayName", "/d", APP_ID, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if !status.is_ok_and(|o| o.status.success()) {
+            tracing::warn!("cannot register the notification app ID");
+        }
+    });
+    APP_ID
 }
 
 /// The loaded configuration. Only `KdeConnectCore::new` sets it.

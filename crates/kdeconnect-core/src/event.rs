@@ -115,4 +115,6 @@ pub enum ConnectionEvent {
     ContactPhotosReceived(HashMap<String, String>),
     /// A phone notification was posted, updated, or removed (`is_cancel`).
     Notification((DeviceId, crate::plugins::notification::Notification)),
+    /// A notification icon finished downloading: (device, notification id, local path).
+    NotificationIcon((DeviceId, String, String)),
 }

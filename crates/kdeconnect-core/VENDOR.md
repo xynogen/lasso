@@ -39,6 +39,12 @@ Features:
 - `plugins/notification.rs`: each notification (including `isCancel`) is
   sent to the app as `ConnectionEvent::Notification`. Desktop popups are
   shown only for new, non-silent notifications.
+- `plugins/notification.rs`: reads `conversation` (sender + text per message) and
+  `groupName`. The icon payload (Android sends the sender photo, else the app
+  icon, once per hash) is saved to the cache as `<device>_<hash>.png`; the hash
+  must be hex, at most 64 chars, and the payload at most 4 MB. A finished
+  download is sent as `ConnectionEvent::NotificationIcon` and only attaches to
+  a notification that still exists.
 - `plugins/mpris.rs`: no 5 s now-playing poll. The phone pushes changes; the
   app ticks the position locally. `album_art_key(url)` names the cached art
   file, so the app can match a finished download to the current track.

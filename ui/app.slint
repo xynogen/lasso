@@ -568,6 +568,28 @@ component MessagesPane inherits HorizontalLayout {
     }
 }
 
+// App picture for a notification group: brand mark when known, else a Lucide icon.
+component AppMark inherits Rectangle {
+    in property <string> app;
+    in property <length> glyph: 16px;
+    property <string> key: app.to-lowercase();
+    background: Theme.line;
+    if key == "whatsapp" || key == "instagram": Image {
+        source: key == "whatsapp" ? @image-url("icons/whatsapp.svg") : @image-url("icons/instagram.svg");
+        width: root.glyph; height: root.glyph;
+        colorize: Theme.fg2;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        accessible-role: none;
+    }
+    if key != "whatsapp" && key != "instagram": Icon {
+        icon: key == "android system" ? IconSet.Info : IconSet.Bell;
+        size: root.glyph;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
 component NotificationsPane inherits VerticalLayout {
     in property <[NoticeGroup]> groups;
     callback notice-action(string, string);
@@ -586,26 +608,7 @@ component NotificationsPane inherits VerticalLayout {
                 padding: 12px; spacing: 8px;
                 HorizontalLayout {
                     spacing: 8px;
-                    Rectangle {
-                        width: 26px;
-                        height: 26px;
-                        border-radius: 6px;
-                        background: Theme.line;
-                        if g.app.to-lowercase() == "whatsapp": Image {
-                            source: @image-url("icons/whatsapp.svg");
-                            width: 16px; height: 16px;
-                            colorize: Theme.fg2;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            accessible-role: none;
-                        }
-                        if g.app.to-lowercase() != "whatsapp": Icon {
-                            icon: g.app.to-lowercase() == "android system" ? IconSet.Info : IconSet.Bell;
-                            size: 16px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                        }
-                    }
+                    AppMark { app: g.app; width: 26px; height: 26px; border-radius: 6px; }
                     Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
                     Caption { text: g.time == "" ? "" : "·  " + g.time; vertical-alignment: center; horizontal-stretch: 1; }
                     if g.notices.length > 1: Pressable {
@@ -645,16 +648,20 @@ component NotificationsPane inherits VerticalLayout {
                     accessible-role: button;
                     accessible-label: "Show all " + g.app + " notifications";
                     clicked => { g.expanded = true; }
+                    // No spacing here: hidden rows (i >= 5) would still add gaps.
                     VerticalLayout {
-                        spacing: 4px;
                         for n[i] in g.notices: VerticalLayout {
+                            padding-top: i > 0 && i < 5 ? 4px : 0px;
                             if i < 5: HorizontalLayout {
                                 spacing: 6px;
                                 Heading { text: n.title; overflow: elide; horizontal-stretch: 0; max-width: 220px; }
                                 Text { text: n.body; color: Theme.fg2; overflow: elide; horizontal-stretch: 1; }
                             }
                         }
-                        if g.notices.length > 5: Caption { text: "+" + (g.notices.length - 5) + " more"; }
+                        if g.notices.length > 5: VerticalLayout {
+                            padding-top: 4px;
+                            Caption { text: "+" + (g.notices.length - 5) + " more"; }
+                        }
                     }
                 }
                 if g.notices.length == 1 || g.expanded: VerticalLayout {
@@ -663,15 +670,29 @@ component NotificationsPane inherits VerticalLayout {
                         spacing: 6px;
                         if i > 0: Divider { }
                         HorizontalLayout {
+                        spacing: 12px;
+                        // The phone's picture (sender photo or app icon), round like Android, with
+                        // the app as a badge. Without one: the app mark fills the circle.
+                        Rectangle {
+                            width: 40px; height: 40px;
+                            y: 0;
+                            if n.artwork.width > 0: Rectangle {
+                                border-radius: 20px;
+                                clip: true;
+                                Image { source: n.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+                            }
+                            if n.artwork.width > 0: AppMark {
+                                app: g.app; glyph: 10px;
+                                width: 18px; height: 18px; x: 26px; y: 26px;
+                                border-radius: 9px; border-width: 2px; border-color: Theme.card;
+                            }
+                            if n.artwork.width == 0: AppMark { app: g.app; glyph: 20px; border-radius: 20px; }
+                        }
+                        VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
                             spacing: 8px;
                             Heading { text: n.title; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                            if n.artwork.width > 0: Image {
-                                source: n.artwork;
-                                width: 22px;
-                                height: 22px;
-                                image-fit: contain;
-                                accessible-role: none;
-                            }
                             if g.expanded: Caption { text: n.time; vertical-alignment: center; }
                         }
                         Text {
@@ -695,6 +716,8 @@ component NotificationsPane inherits VerticalLayout {
                             Field { hint: "Reply…"; label: "Reply to " + n.title; text <=> root.reply; }
                             TextButton { text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.replying = ""; } }
                             TextButton { text: "Send"; tone: ButtonTone.primary; enabled: root.reply != ""; clicked => { root.reply-to-notice(n.reply-id, root.reply); root.replying = ""; } }
+                        }
+                        }
                         }
                     }
                 }
@@ -951,7 +974,7 @@ export component MainWindow inherits Window {
     ];
     in-out property <[NoticeGroup]> notices: selected-device == 0 ? preview-notices : tablet-notices;
     property <[NoticeGroup]> preview-notices: [
-        { app: "WhatsApp", time: "Now", clearable: true, notices: [
+        { app: "WhatsApp", time: "Now", clearable: true, expanded: true, notices: [
             { id: "chat", app: "WhatsApp", title: "Alex Rivera", body: "Are we still on for 4?", time: "Now", reply-id: "alex", action: "Mark as read", clearable: true,
                 artwork: @image-url("notification-avatar.svg") },
             { id: "chat-2", app: "WhatsApp", title: "Mom", body: "Call me when you land.", time: "2 min ago", reply-id: "mom", clearable: true },

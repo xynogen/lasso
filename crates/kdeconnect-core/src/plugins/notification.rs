@@ -57,7 +57,10 @@ pub async fn download_icon(
     dest: &std::path::Path,
 ) -> anyhow::Result<()> {
     // Android sends PNGs of at most a few hundred KB; refuse anything far larger.
-    anyhow::ensure!(size <= 4 * 1024 * 1024, "notification icon too large: {size} bytes");
+    anyhow::ensure!(
+        size <= 4 * 1024 * 1024,
+        "notification icon too large: {size} bytes"
+    );
     if let Some(dir) = dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
@@ -90,39 +93,74 @@ impl Notification {
             device.device_id.clone(),
             shown.clone(),
         )));
-        // The phone sends each icon once; fetch it, then resend the row with the picture.
-        if let (Some(dest), Some((info, size)), None) = (icon, payload, &shown.icon_path) {
-            let device = device.clone();
-            let tx = conn_tx.clone();
-            tokio::spawn(async move {
+        // The phone sends each icon once: fetch it and attach it to the row if it still
+        // exists. The popup waits for it so it shows the same picture.
+        let download = match (icon, payload, shown.icon_path.is_none()) {
+            (Some(dest), Some((info, size)), true) => Some((dest, info, size)),
+            _ => None,
+        };
+        let popup = !(self.is_cancel == Some(true) || self.silent == Some(true));
+        let device = device.clone();
+        tokio::spawn(async move {
+            let mut image = shown.icon_path.clone();
+            if let Some((dest, info, size)) = download {
                 match download_icon(&device, &info, size, &dest).await {
                     Ok(()) => {
-                        shown.icon_path = Some(dest.to_string_lossy().into_owned());
-                        let _ = tx.send(ConnectionEvent::Notification((device.device_id, shown)));
+                        let path = dest.to_string_lossy().into_owned();
+                        let key = shown.id.clone().unwrap_or_default();
+                        let _ = conn_tx.send(ConnectionEvent::NotificationIcon((
+                            device.device_id.clone(),
+                            key,
+                            path.clone(),
+                        )));
+                        image = Some(path);
                     }
                     Err(e) => tracing::warn!("[notification] icon download failed: {e}"),
                 }
-            });
-        }
+            }
+            if popup {
+                shown.popup(image).await;
+            }
+        });
+    }
 
-        // Desktop popup for new, non-silent notifications only.
-        if self.is_cancel == Some(true) || self.silent == Some(true) {
-            return;
-        }
+    /// Desktop popup with the phone's picture; without one the OS shows Lasso's icon.
+    async fn popup(&self, image: Option<String>) {
         let app_name = self.app_name.clone().unwrap_or_default();
         let Some(title) = self.title.clone() else {
             return;
         };
         let text = self.text.clone().unwrap_or_default();
         let _ = tokio::task::spawn_blocking(move || {
-            let mut notify = crate::toast();
-            notify.appname(&app_name);
-            notify.summary(&title);
-            notify.body(&text);
-            if let Err(e) = notify.show() {
+            if let Err(e) = show_popup(&app_name, &title, &text, image.as_deref()) {
                 tracing::warn!("[notification] cannot show: {e}");
             }
         })
         .await;
     }
+}
+
+/// Windows: the picture replaces the app logo, cropped round like Android.
+#[cfg(windows)]
+fn show_popup(app: &str, title: &str, text: &str, image: Option<&str>) -> anyhow::Result<()> {
+    use tauri_winrt_notification::{IconCrop, Toast};
+    let mut toast = Toast::new(crate::windows_app_id())
+        .title(title)
+        .text1(text)
+        .text2(app);
+    if let Some(path) = image {
+        toast = toast.icon(std::path::Path::new(path), IconCrop::Circular, app);
+    }
+    toast.show().map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
+#[cfg(not(windows))]
+fn show_popup(app: &str, title: &str, text: &str, image: Option<&str>) -> anyhow::Result<()> {
+    let mut notify = crate::toast();
+    notify.appname(app).summary(title).body(text);
+    if let Some(path) = image {
+        notify.image_path(path);
+    }
+    notify.show()?;
+    Ok(())
 }

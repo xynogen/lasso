@@ -81,7 +81,9 @@ Each capability has a list of backends, tried in order. This is the same idea as
 
 ### Notifications (on Home)
 
-- List of mirrored notifications: app, title, body, time.
+- List of mirrored notifications: app, title, body, time. The phone's picture (sender photo, else app icon) shows as a round 40 px avatar left of the text, with an 18 px app badge at its lower right (like Android); chat notifications list each message on its own line, with the sender in groups.
+- App marks (`AppMark`): WhatsApp and Instagram use brand SVGs in `ui/icons/`, tinted `Theme.fg2`; other apps use Lucide (`Info` for Android System, else `Bell`).
+- File rows use the same type scale as notification rows: `Heading` title, 13 px secondary detail.
 - Inline reply when the phone allows it. "Copy Code" for one-time codes. Dismiss syncs back to the phone.
 - A group with more than one notification has matching secondary-style expand/count and "Clear all" controls (32 px height, 8 px radius, neutral fill and outline). Clear all dismisses every clearable one; ongoing ones (music, downloads) stay.
 

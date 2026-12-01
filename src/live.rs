@@ -616,7 +616,7 @@ fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::P
         id: n.id.clone().unwrap_or_default().into(),
         app: app.into(),
         title: title.into(),
-        body: n.text.clone().unwrap_or_default().into(),
+        body: notice_body(n).into(),
         time: state::relative_time(
             n.time.as_deref().and_then(|t| t.parse().ok()),
             state::now_ms(),
@@ -632,7 +632,28 @@ fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::P
             .cloned()
             .unwrap_or_default()
             .into(),
-        ..Default::default()
+        // A missing or broken file leaves it empty; the card then shows no picture.
+        artwork: n
+            .icon_path
+            .as_deref()
+            .and_then(|p| slint::Image::load_from_path(std::path::Path::new(p)).ok())
+            .unwrap_or_default(),
+    }
+}
+
+/// Chat apps send every message: one line each, like Android. In a group each line
+/// names its sender; in a DM the title already does.
+fn notice_body(n: &kdeconnect_core::plugins::notification::Notification) -> String {
+    match n.conversation.as_deref() {
+        Some(messages) if !messages.is_empty() => messages
+            .iter()
+            .map(|m| match &n.group_name {
+                Some(_) => format!("{}: {}", m.sender, m.content),
+                None => m.content.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => n.text.clone().unwrap_or_default(),
     }
 }
 

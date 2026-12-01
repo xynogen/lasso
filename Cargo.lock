@@ -2653,6 +2653,7 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "tauri-winrt-notification",
  "tempfile",
  "time",
  "tokio",

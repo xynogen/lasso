@@ -261,6 +261,17 @@ impl AppState {
                 }
                 changed.notifications = true;
             }
+            ConnectionEvent::NotificationIcon((id, key, path)) => {
+                // Only rows still on the phone; a removed one must not come back.
+                if let Some(n) = self
+                    .notifications
+                    .get_mut(&id.0)
+                    .and_then(|l| l.iter_mut().find(|n| n.id.as_deref() == Some(key.as_str())))
+                {
+                    n.icon_path = Some(path);
+                    changed.notifications = true;
+                }
+            }
             ConnectionEvent::SmsMessages((id, sms)) => {
                 let threads = self.messages.entry(id.0).or_default();
                 let mut touched = Vec::new();
@@ -596,6 +607,38 @@ mod tests {
         assert_eq!(
             state.devices["p"].battery, None,
             "paired devices stay, without stale battery"
+        );
+    }
+
+    #[test]
+    fn notification_icons_attach_only_to_live_rows_and_hashes_are_checked() {
+        use kdeconnect_core::plugins::notification::{Notification, icon_cache_path};
+        let id = DeviceId("p".into());
+        assert!(icon_cache_path(&id, "0A1b2C").is_some());
+        for bad in ["", "../x", "a/b", "zz", &"a".repeat(65)] {
+            assert!(icon_cache_path(&id, bad).is_none(), "{bad}");
+        }
+
+        let mut state = AppState::default();
+        let n = |cancel| Notification {
+            id: Some("wa:1".into()),
+            is_cancel: Some(cancel),
+            ..Default::default()
+        };
+        let icon = |path: &str| {
+            ConnectionEvent::NotificationIcon((id.clone(), "wa:1".into(), path.into()))
+        };
+        state.apply(ConnectionEvent::Notification((id.clone(), n(false))));
+        state.apply(icon("a.png"));
+        assert_eq!(
+            state.notifications["p"][0].icon_path.as_deref(),
+            Some("a.png")
+        );
+        state.apply(ConnectionEvent::Notification((id.clone(), n(true))));
+        assert!(!state.apply(icon("b.png")).notifications);
+        assert!(
+            state.notifications["p"].is_empty(),
+            "a late icon must not revive a removed row"
         );
     }
 
