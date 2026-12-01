@@ -1,7 +1,7 @@
 #!/bin/sh
 # Local quality gate. Run from any directory; the GUI smoke test stays in Xvfb.
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 for tool in xvfb-run xdotool xauth timeout; do
     command -v "$tool" >/dev/null || { printf 'Missing smoke-test tool: %s\n' "$tool" >&2; exit 1; }
 done

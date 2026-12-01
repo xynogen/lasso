@@ -1,0 +1,56 @@
+# --- Setup ---
+[tasks.install]
+description = "Fetch crates and build the app"
+run = "cargo build --locked --bin lasso"
+
+# --- Run ---
+[tasks.dev]
+description = "Run with mock data, no engine (LASSO_PREVIEW=1)"
+env = { LASSO_PREVIEW = "1" }
+run = "cargo run --bin lasso"
+
+[tasks.live]
+description = "Run with the real engine on port 1716 (stop KDE Connect first)"
+run = "cargo run --bin lasso"
+
+[tasks.snap]
+description = "Screenshot light and dark in Xvfb ([device,section] [tab-presses])"
+run = "scripts/snap.sh"
+
+# --- Quality ---
+[tasks.test]
+description = "Workspace tests (headless UI tests included)"
+run = "cargo test --locked --workspace"
+
+[tasks.format]
+description = "Format operations (fix|check)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-fix}" in
+  fix)   cargo fmt --all ;;
+  check) cargo fmt --all --check ;;
+  *)     echo "Unknown action: $1"; exit 1 ;;
+esac
+'''
+
+[tasks.lint]
+description = "Lint operations (check|fix)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+export SLINT_COMPILER_DENY_WARNINGS=1
+case "${1:-check}" in
+  check) cargo clippy --locked --workspace --all-targets -- -D warnings ;;
+  fix)   cargo clippy --locked --workspace --all-targets --fix --allow-dirty -- -D warnings ;;
+  *)     echo "Unknown action: $1"; exit 1 ;;
+esac
+'''
+
+[tasks.check]
+description = "Full gate: fmt, clippy, tests, build, Xvfb click test (scripts/check.sh)"
+run = "sh scripts/check.sh"
+
+[tasks.tidy]
+description = "Remove build output (cargo clean)"
+run = "cargo clean"

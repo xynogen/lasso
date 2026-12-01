@@ -5,7 +5,7 @@ KDE Connect Android app and runs on Linux and Windows.
 
 ## Build
 
-Linux: `sh check.sh` (format, Clippy, tests, build, Xvfb smoke test).
+Linux: `sh scripts/check.sh` or `mise run check` (format, Clippy, tests, build, Xvfb smoke test).
 
 Windows:
 

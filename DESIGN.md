@@ -118,7 +118,7 @@ Rough values. Tune them in the prototype.
 
 UI panels accept typed models and emit typed callbacks. Only the app adapter (`src/live.rs`) talks to the engine. Engine events go into `AppState` (`src/state.rs`), then `live::refresh` fills the window models. Preview (`LASSO_PREVIEW=1`) and snapshots (`LASSO_SNAPSHOT`) use built-in data and never start the engine.
 
-- Run `sh check.sh` on Linux. It checks formatting, Clippy across the workspace and all targets, Slint warnings, the workspace tests, and a binary smoke test in Xvfb.
+- Run `sh scripts/check.sh` on Linux. It checks formatting, Clippy across the workspace and all targets, Slint warnings, the workspace tests, and a binary smoke test in Xvfb.
 - Use unit tests for parsing and state rules, headless integration tests for UI input → typed event, and Xvfb for a few binary-level flows. Real-phone pairing and transfer tests are separate.
 - Use structs and enums at app boundaries; keep optional data explicit and validate external input before using it. Handwritten Rust denies `unsafe`, `.unwrap()`, `.expect()`, `todo!`, `dbg!`, and ignored must-use results. The generated Slint module has scoped exceptions.
 

@@ -1,8 +1,8 @@
 # Lasso — Agent Guide
 
 ## Commands
-- `sh check.sh` — the gate: fmt, workspace clippy `-D warnings`, workspace tests, build, Xvfb click test. Run before you report done.
-- `./snap.sh [device,section] [tab-presses]` — screenshot light and dark to `/tmp/lasso-{light,dark}.png` in Xvfb.
+- `sh scripts/check.sh` (`mise run check`) — the gate: fmt, workspace clippy `-D warnings`, workspace tests, build, Xvfb click test. Run before you report done.
+- `scripts/snap.sh [device,section] [tab-presses]` — screenshot light and dark to `/tmp/lasso-{light,dark}.png` in Xvfb.
 - `LASSO_PREVIEW=1 ./target/debug/lasso` — mock data, no engine. Without it the app starts the real engine on port 1716.
 
 ## Rules

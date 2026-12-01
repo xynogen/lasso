@@ -1,8 +1,9 @@
 #!/bin/sh
 # Dev: render the main window off-screen (Xvfb, no tray) in light and dark mode.
-# Usage: ./snap.sh [device,section] [tab-presses]   e.g. ./snap.sh 2,0 for the offline device.
+# Usage: scripts/snap.sh [device,section] [tab-presses]   e.g. scripts/snap.sh 2,0 for the offline device.
 # Output: /tmp/lasso-light.png, /tmp/lasso-dark.png
 set -e
+cd "$(dirname "$0")/.."
 cargo build -q
 for mode in light dark; do
     dark=0; [ "$mode" = dark ] && dark=1
