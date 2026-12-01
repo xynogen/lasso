@@ -60,6 +60,10 @@ component CoverArt inherits Rectangle {
     in property <length> shift;
     in property <length> full-width;
     in property <length> full-height;
+    // Bound here, not at the use: the clip only takes radii set on the element that sets `clip`.
+    in property <length> bottom-radius;
+    border-bottom-left-radius: root.bottom-radius;
+    border-bottom-right-radius: root.bottom-radius;
     clip: true;
     Rectangle {
         x: -root.shift;
@@ -812,9 +816,15 @@ component NotificationsPane inherits VerticalLayout {
                 padding: 12px; spacing: 8px;
                 if g.notices.length > 1: HorizontalLayout {
                     spacing: 8px;
+                    // The picture is drawn at the rows' 28 px; the 36 px box keeps the title in line.
                     if g.artwork.width > 0: Rectangle {
-                        width: 36px; height: 36px; border-radius: 8px; clip: true;
-                        Image { source: g.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+                        width: 36px; height: 36px;
+                        Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 28px; height: 28px; border-radius: 6px; clip: true;
+                            Image { source: g.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+                        }
                     }
                     if g.artwork.width == 0: AppMark { app: g.app; glyph: 20px; width: 36px; height: 36px; border-radius: 8px; }
                     Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
@@ -1335,7 +1345,7 @@ export component MainWindow inherits Window {
     ];
     in-out property <[NoticeGroup]> notices: selected-device == 0 ? preview-notices : tablet-notices;
     property <[NoticeGroup]> preview-notices: [
-        { app: "WhatsApp", time: "Now", clearable: true, notices: [
+        { app: "WhatsApp", time: "Now", clearable: true, expanded: true, artwork: @image-url("notification-avatar.svg"), notices: [
             { id: "chat", app: "WhatsApp", title: "Alex Rivera", body: "Are we still on for 4?", time: "Now", reply-id: "alex", action: "Mark as read", clearable: true,
                 artwork: @image-url("notification-avatar.svg") },
             { id: "chat-2", app: "WhatsApp", title: "Mom", body: "Call me when you land.", time: "2 min ago", reply-id: "mom", clearable: true },
@@ -1681,9 +1691,7 @@ export component MainWindow inherits Window {
                             CoverArt { x: parent.width; y: 0; width: 16px; height: 16px; background: Theme.card; art: root.track-art; tint: root.track-tint; shift: parent.width + 16px; full-width: parent.width + 32px; full-height: parent.height; }
                             Path { x: parent.width; y: 0; width: 16px; height: 16px; fill: Theme.panel; commands: "M 16 0 A 16 16 0 0 0 0 16 L 16 16 Z"; }
                             CoverArt {
-                                border-radius: 16px;
-                                border-top-left-radius: 0;
-                                border-top-right-radius: 0;
+                                bottom-radius: 16px;
                                 art: root.track-art;
                                 tint: root.track-tint;
                                 shift: 16px;
