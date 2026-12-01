@@ -193,7 +193,7 @@ impl AppState {
                 }
             }
             ConnectionEvent::Mpris((id, Mpris::Info(player))) => {
-                let media = self.media.entry(id.0).or_default();
+                let media = self.media.entry(id.0.clone()).or_default();
                 media.player = player.player;
                 media.title = player.title.unwrap_or_default();
                 media.artist = player.artist.unwrap_or_default();
@@ -209,9 +209,13 @@ impl AppState {
                 if let Some(url) = player.album_art_url
                     && url != media.art_url
                 {
-                    // New track: the old picture is wrong, the engine fetches the new one.
+                    media.art_path = kdeconnect_core::plugins::mpris::cached_album_art(
+                        &id.0,
+                        &media.player,
+                        &url,
+                    )
+                    .unwrap_or_default();
                     media.art_url = url;
-                    media.art_path.clear();
                 }
                 changed.media = true;
             }
@@ -523,6 +527,46 @@ mod tests {
         assert!(state.mark_read("p", 7));
         assert_eq!(state.unread("p", 7), 0);
         assert!(!state.mark_read("p", 7), "nothing left to mark");
+    }
+
+    #[test]
+    fn cached_art_appears_with_track_and_stale_art_does_not_win() {
+        let device = "cache-test-device";
+        let player = "Music Player";
+        let url = "file:///phone/album-one.jpg";
+        let path = std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap()
+                    .join(".cache")
+            })
+            .join("kdeconnect/album_art")
+            .join(format!(
+                "{}_Music_Player_{}.art",
+                device,
+                kdeconnect_core::plugins::mpris::album_art_key(url)
+            ));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"cached art").unwrap();
+        let mut state = AppState::default();
+        let info = |url: &str| {
+            ConnectionEvent::Mpris((
+                DeviceId(device.into()),
+                Mpris::Info(kdeconnect_core::plugins::mpris::MprisPlayer {
+                    player: player.into(),
+                    title: Some("Track".into()),
+                    album_art_url: Some(url.into()),
+                    ..Default::default()
+                }),
+            ))
+        };
+        state.apply(info(url));
+        assert_eq!(state.media[device].art_path, path.to_string_lossy());
+        state.apply(info("file:///phone/album-two.jpg"));
+        assert!(state.media[device].art_path.is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

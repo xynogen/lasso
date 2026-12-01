@@ -47,6 +47,13 @@ Features:
   request contacts on reconnect when that plugin is enabled. Battery and
   connectivity state are pushed by Android on connect; SFTP browsing remains
   user-initiated rather than mounting phone storage on every reconnect.
+- `lib.rs`: when the phone replies with the SMS conversation list, request
+  up to 50 recent messages for each of at most 50 distinct threads. Track
+  requests per device and reset them on reconnect/disconnect, so history
+  replies and subsequent updates cannot trigger a request loop.
+- `plugins/sms.rs`: accept Android's boolean `read` field as well as older
+  numeric flags. Without this, deserialization rejected the entire SMS batch
+  before its messages could reach the UI or trigger history requests.
 - `plugins/notification.rs`: reads `conversation` (sender + text per message) and
   `groupName`. The icon payload (Android sends the sender photo, else the app
   icon, once per hash) is saved to the cache as `<device>_<hash>.png`; the hash
@@ -60,11 +67,15 @@ Features:
 - `lib.rs`: paired-device reconnect also requests the phone's MPRIS player list.
   Each player then reports its current track; its advertised album art is
   requested over the existing payload-transfer path.
+  Queue the MPRIS list request before contacts and SMS on reconnect so the
+  now-playing card does not wait behind message history.
 - `plugins/mpris.rs`: no 5 s now-playing poll. The phone pushes changes; the
   app ticks the position locally. `album_art_key(url)` names the cached art
   file, so the app can match a finished download to the current track.
   On disconnect, forget requested art URLs so reconnect can fetch the same
   track's cover again.
+  `cached_album_art` resolves an existing file for the same device, player,
+  and URL so the UI can show it immediately while a fresh transfer is requested.
   `MprisLoopStatus` compares by value. The phone-player D-Bus bridge exposes
   `CanControl` and a writable MPRIS `Volume` (0–1 mapped to KDE Connect's
   `setVolume` 0–100). It does not claim the requested volume until a phone

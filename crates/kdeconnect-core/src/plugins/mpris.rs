@@ -254,6 +254,26 @@ pub fn album_art_key(album_art_url: &str) -> String {
     format!("{hash:x}")
 }
 
+/// Existing phone art for this track, if a previous connection downloaded it.
+pub fn cached_album_art(device_id: &str, player: &str, url: &str) -> Option<String> {
+    if url.is_empty() {
+        return None;
+    }
+    let sanitized_player: String = player
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect();
+    let path = dirs::cache_dir()?
+        .join("kdeconnect/album_art")
+        .join(format!(
+            "{}_{}_{}.art",
+            device_id,
+            sanitized_player,
+            album_art_key(url)
+        ));
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
 /// Downloads phone-sent album art (a `Mpris::TransferringArt` payload) to a
 /// local cache file and returns its path. Same TLS payload-transfer protocol
 /// as `ShareRequest::handle_file_request`, just a different destination.

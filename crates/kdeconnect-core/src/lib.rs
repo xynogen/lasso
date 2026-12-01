@@ -94,6 +94,7 @@ pub struct KdeConnectCore {
     conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
     mpris_conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
     pending_pair: Arc<Mutex<std::collections::HashSet<DeviceId>>>,
+    requested_sms_threads: Mutex<HashMap<DeviceId, std::collections::HashSet<i64>>>,
 }
 
 impl KdeConnectCore {
@@ -147,6 +148,7 @@ impl KdeConnectCore {
                 conn_tx,
                 mpris_conn_tx,
                 pending_pair: Arc::new(Mutex::new(std::collections::HashSet::new())),
+                requested_sms_threads: Mutex::new(HashMap::new()),
             },
             conn_rx,
         ))
@@ -199,6 +201,14 @@ impl KdeConnectCore {
                     Some(device_obj)
                         if device_obj.pair_state == crate::device::PairState::Paired =>
                     {
+                        let sms_batch = (packet.packet_type == PacketType::SmsMessages)
+                            .then(|| {
+                                serde_json::from_value::<crate::plugins::sms::SmsMessages>(
+                                    packet.body.clone(),
+                                )
+                                .ok()
+                            })
+                            .flatten();
                         self.plugin_registry
                             .dispatch(
                                 device_obj,
@@ -208,6 +218,19 @@ impl KdeConnectCore {
                                 self.mpris_conn_tx.clone(),
                             )
                             .await;
+                        if let Some(batch) = sms_batch
+                            && self
+                                .plugin_registry
+                                .is_plugin_enabled(&device.0, "sms")
+                                .await
+                            && let Some(sender) = guard.get(&device)
+                            && let Some(seen) =
+                                self.requested_sms_threads.lock().await.get_mut(&device)
+                        {
+                            for request in sms_history_requests(&batch, seen) {
+                                let _ = sender.send(request);
+                            }
+                        }
                     }
                     Some(_) => debug!(
                         "[core] dropped {:?} from unpaired {}",
@@ -271,6 +294,11 @@ impl KdeConnectCore {
                     .await
                     && let Some(sender) = guard.get(&device_id)
                 {
+                    self.requested_sms_threads
+                        .lock()
+                        .await
+                        .entry(device_id.clone())
+                        .or_default();
                     let _ = sender.send(ProtocolPacket::new(
                         PacketType::SmsRequestConversations,
                         serde_json::json!({}),
@@ -366,10 +394,20 @@ impl KdeConnectCore {
                 self.writer_map.lock().await.insert(id.clone(), write_tx);
 
                 self.pending_pair.lock().await.remove(&id);
+                self.requested_sms_threads.lock().await.remove(&id);
 
                 if device.pair_state == crate::device::PairState::Paired {
                     let guard = self.writer_map.lock().await;
                     if let Some(sender) = guard.get(&id) {
+                        if self.plugin_registry.is_plugin_enabled(&id.0, "mpris").await {
+                            let _ = sender.send(ProtocolPacket::from_body(
+                                PacketType::MprisRequest,
+                                &crate::plugins::mpris::MprisRequest {
+                                    request_player_list: Some(true),
+                                    ..Default::default()
+                                },
+                            ));
+                        }
                         if self
                             .plugin_registry
                             .is_plugin_enabled(&id.0, "contacts")
@@ -382,6 +420,11 @@ impl KdeConnectCore {
                         }
                         // The phone sends new messages only after this request.
                         if self.plugin_registry.is_plugin_enabled(&id.0, "sms").await {
+                            self.requested_sms_threads
+                                .lock()
+                                .await
+                                .entry(id.clone())
+                                .or_default();
                             let _ = sender.send(ProtocolPacket::new(
                                 PacketType::SmsRequestConversations,
                                 serde_json::json!({}),
@@ -395,15 +438,6 @@ impl KdeConnectCore {
                             let _ = sender.send(ProtocolPacket::new(
                                 PacketType::NotificationRequest,
                                 serde_json::json!({ "request": true }),
-                            ));
-                        }
-                        if self.plugin_registry.is_plugin_enabled(&id.0, "mpris").await {
-                            let _ = sender.send(ProtocolPacket::from_body(
-                                PacketType::MprisRequest,
-                                &crate::plugins::mpris::MprisRequest {
-                                    request_player_list: Some(true),
-                                    ..Default::default()
-                                },
                             ));
                         }
                     }
@@ -528,6 +562,7 @@ impl KdeConnectCore {
 
                 self.writer_map.lock().await.remove(&id);
                 self.conn_id_map.lock().await.remove(&id);
+                self.requested_sms_threads.lock().await.remove(&id);
                 info!("[core] removed dead connection for {}", id);
                 self.broadcast_conn_event(ConnectionEvent::Disconnected(id));
             }
@@ -810,10 +845,74 @@ impl KdeConnectCore {
     }
 }
 
+/// A conversation-list reply has one recent message per thread. Fetch the latest
+/// page once per thread per connection; further packets for that thread are updates.
+fn sms_history_requests(
+    batch: &crate::plugins::sms::SmsMessages,
+    seen: &mut std::collections::HashSet<i64>,
+) -> Vec<ProtocolPacket> {
+    // ponytail: at most 50 threads and 50 messages each on connect; add paging on demand for older history.
+    batch
+        .messages
+        .iter()
+        .filter(|message| {
+            seen.len() < 50 && message.thread_id >= 0 && seen.insert(message.thread_id)
+        })
+        .map(|message| {
+            ProtocolPacket::new(
+                PacketType::SmsRequestConversation,
+                serde_json::json!({
+                    "threadID": message.thread_id,
+                    "rangeStartTimestamp": -1,
+                    "numberToRequest": 50,
+                }),
+            )
+        })
+        .collect()
+}
+
 /// Forget a device on unpair. Like KDE Connect, only its `trusted_devices`
 /// entry goes; per-device files in `~/.config/kdeconnect/<id>/` stay.
 async fn cleanup_device_data(device_id: &str) {
     if let Err(e) = trust::remove(device_id) {
         tracing::warn!("[cleanup] cannot remove {device_id} from trusted_devices: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod sms_sync_tests {
+    use super::*;
+
+    #[test]
+    fn history_requests_are_bounded_and_not_repeated() {
+        let mut seen = std::collections::HashSet::new();
+        let batch = crate::plugins::sms::SmsMessages {
+            messages: (0..52)
+                .map(|id| crate::plugins::sms::SmsMessage {
+                    id,
+                    addresses: vec![],
+                    attachments: vec![],
+                    body: String::new(),
+                    date: 0,
+                    message_type: 1,
+                    read: 0,
+                    thread_id: id,
+                    sub_id: None,
+                    event: None,
+                })
+                .collect(),
+            version: None,
+        };
+        let first = sms_history_requests(&batch, &mut seen);
+        assert_eq!(first.len(), 50);
+        assert_eq!(
+            first[0].body,
+            serde_json::json!({
+                "threadID": 0, "rangeStartTimestamp": -1, "numberToRequest": 50
+            })
+        );
+        assert!(sms_history_requests(&batch, &mut seen).is_empty());
+        seen.clear();
+        assert_eq!(sms_history_requests(&batch, &mut seen).len(), 50);
     }
 }

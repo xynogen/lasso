@@ -9,6 +9,20 @@ pub struct SmsMessages {
     pub version: Option<i32>,
 }
 
+fn read_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Flag {
+        Boolean(bool),
+        Number(i32),
+    }
+    Ok(match Option::<Flag>::deserialize(deserializer)? {
+        Some(Flag::Boolean(value)) => i32::from(value),
+        Some(Flag::Number(value)) => value,
+        None => 0,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmsMessage {
     #[serde(rename = "_id")]
@@ -22,7 +36,7 @@ pub struct SmsMessage {
     pub date: i64,
     #[serde(rename = "type", default)]
     pub message_type: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_flag")]
     pub read: i32,
     pub thread_id: i64,
     #[serde(default)]
@@ -258,4 +272,27 @@ pub fn has_unread(messages_json: &str, last_seen: &std::collections::HashMap<Str
                 None => phone_unread,
             },
         )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sms_batch_accepts_android_read_flags() {
+        let body = serde_json::json!({
+            "version": 2,
+            "messages": [
+                { "_id": 1, "date": 1720000000000_i64, "thread_id": 7, "type": 1, "read": true },
+                { "_id": 2, "date": 1720000000001_i64, "thread_id": 7, "type": 1, "read": false },
+                { "_id": 3, "date": 1720000000002_i64, "thread_id": 8, "type": 1, "read": 1 },
+                { "_id": 4, "date": 1720000000003_i64, "thread_id": 8, "type": 1, "read": 0 }
+            ]
+        });
+        let batch: SmsMessages = serde_json::from_value(body).expect("Android SMS packet");
+        assert_eq!(
+            batch.messages.iter().map(|m| m.read).collect::<Vec<_>>(),
+            [1, 0, 1, 0]
+        );
+        assert_eq!(batch.messages[0].thread_id, 7);
+    }
 }
