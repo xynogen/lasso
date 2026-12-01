@@ -1063,6 +1063,9 @@ pub fn expose_phone_mpris(
                         }
                         crate::event::ConnectionEvent::Disconnected(device_id) => {
                             active_players.retain(|_, conn| conn.device_id != device_id);
+                            // A new connection must fetch art again even for the same URL.
+                            requested_art
+                                .retain(|key, _| !key.starts_with(&format!("{}_", device_id.0)));
                             tracing::info!(
                                 "Removed MPRIS players for disconnected device: {}",
                                 device_id.0

@@ -253,6 +253,30 @@ impl KdeConnectCore {
                     let _ = sender.send(mpris_pkt);
                 }
 
+                if self
+                    .plugin_registry
+                    .is_plugin_enabled(&device_id.0, "notification")
+                    .await
+                    && let Some(sender) = guard.get(&device_id)
+                {
+                    let _ = sender.send(ProtocolPacket::new(
+                        PacketType::NotificationRequest,
+                        serde_json::json!({ "request": true }),
+                    ));
+                }
+
+                if self
+                    .plugin_registry
+                    .is_plugin_enabled(&device_id.0, "sms")
+                    .await
+                    && let Some(sender) = guard.get(&device_id)
+                {
+                    let _ = sender.send(ProtocolPacket::new(
+                        PacketType::SmsRequestConversations,
+                        serde_json::json!({}),
+                    ));
+                }
+
                 let conn_event = ConnectionEvent::DevicePaired((device_id, device));
                 self.broadcast_conn_event(conn_event);
             }
@@ -346,16 +370,40 @@ impl KdeConnectCore {
                 if device.pair_state == crate::device::PairState::Paired {
                     let guard = self.writer_map.lock().await;
                     if let Some(sender) = guard.get(&id) {
-                        let contacts_pkt = ProtocolPacket::new(
-                            PacketType::ContactsRequestAllUidsTimestamps,
-                            serde_json::json!({}),
-                        );
-                        let _ = sender.send(contacts_pkt);
+                        if self
+                            .plugin_registry
+                            .is_plugin_enabled(&id.0, "contacts")
+                            .await
+                        {
+                            let _ = sender.send(ProtocolPacket::new(
+                                PacketType::ContactsRequestAllUidsTimestamps,
+                                serde_json::json!({}),
+                            ));
+                        }
                         // The phone sends new messages only after this request.
                         if self.plugin_registry.is_plugin_enabled(&id.0, "sms").await {
                             let _ = sender.send(ProtocolPacket::new(
                                 PacketType::SmsRequestConversations,
                                 serde_json::json!({}),
+                            ));
+                        }
+                        if self
+                            .plugin_registry
+                            .is_plugin_enabled(&id.0, "notification")
+                            .await
+                        {
+                            let _ = sender.send(ProtocolPacket::new(
+                                PacketType::NotificationRequest,
+                                serde_json::json!({ "request": true }),
+                            ));
+                        }
+                        if self.plugin_registry.is_plugin_enabled(&id.0, "mpris").await {
+                            let _ = sender.send(ProtocolPacket::from_body(
+                                PacketType::MprisRequest,
+                                &crate::plugins::mpris::MprisRequest {
+                                    request_player_list: Some(true),
+                                    ..Default::default()
+                                },
                             ));
                         }
                     }
