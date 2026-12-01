@@ -170,6 +170,29 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
         group.clearable,
         "a group with a clearable row offers Clear all"
     );
+    assert_eq!(
+        group.artwork.size().width,
+        0,
+        "fallback without a phone icon"
+    );
+    let icon = std::env::temp_dir().join(format!("lasso-notice-icon-{}.png", std::process::id()));
+    std::fs::write(&icon, PNG_1X1)?;
+    state.apply(ConnectionEvent::NotificationIcon((
+        DeviceId("p".into()),
+        "wa:1".into(),
+        icon.to_string_lossy().into_owned(),
+    )));
+    live::refresh(&ui, &state, &all);
+    assert_eq!(
+        ui.get_notices()
+            .row_data(0)
+            .ok_or("no group")?
+            .artwork
+            .size()
+            .width,
+        1,
+        "use a notification picture as the group logo"
+    );
 
     // An opened group stays open when another notification arrives.
     ui.set_notices(ModelRc::new(VecModel::from(vec![NoticeGroup {
@@ -244,5 +267,6 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
     live::refresh(&ui, &state, &all);
     assert_eq!(ui.get_commands().row_count(), 0);
     assert_eq!(ui.get_notices().row_count(), 0);
+    std::fs::remove_file(icon)?;
     Ok(())
 }

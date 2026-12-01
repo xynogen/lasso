@@ -68,6 +68,19 @@ pub struct AppState {
     /// (device, thread) -> date of the newest message opened in Lasso. Reads
     /// done here do not reach the phone, so its `read` flag stays 0.
     pub seen: HashMap<(String, i64), i64>,
+    /// (device, thread) -> history page state, set when Lasso asks the phone for it.
+    pub history: HashMap<(String, i64), History>,
+}
+
+/// Messages per history request (`numberToRequest`).
+pub const SMS_PAGE: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum History {
+    /// Asked the phone; skeleton rows show until the reply.
+    Loading,
+    /// `more`: the last page was full, so older messages may exist.
+    Loaded { more: bool },
 }
 
 /// What changed, so the adapter refreshes only what it must.
@@ -159,6 +172,8 @@ impl AppState {
                 changed.media = self.media.remove(&id.0).is_some();
                 // The phone resends its notifications on reconnect.
                 changed.notifications = self.notifications.remove(&id.0).is_some();
+                // A request in flight dies with the connection; ask again after reconnect.
+                self.history.retain(|(device, _), _| *device != id.0);
                 changed.devices = true;
             }
             ConnectionEvent::PairStateChanged((id, state)) => {
@@ -277,11 +292,14 @@ impl AppState {
                 }
             }
             ConnectionEvent::SmsMessages((id, sms)) => {
-                let threads = self.messages.entry(id.0).or_default();
-                let mut touched = Vec::new();
+                let threads = self.messages.entry(id.0.clone()).or_default();
+                let mut touched: Vec<(i64, usize)> = Vec::new();
                 for message in sms.messages {
                     let thread = threads.entry(message.thread_id).or_default();
-                    touched.push(message.thread_id);
+                    match touched.iter_mut().find(|(t, _)| *t == message.thread_id) {
+                        Some((_, n)) => *n += 1,
+                        None => touched.push((message.thread_id, 1)),
+                    }
                     // SMS and MMS ids come from separate tables, so the date is part of the key.
                     match thread
                         .iter_mut()
@@ -291,11 +309,17 @@ impl AppState {
                         None => thread.push(message),
                     }
                 }
-                for id in touched {
-                    if let Some(thread) = threads.get_mut(&id) {
-                        thread.sort_by_key(|m| m.date);
-                        let excess = thread.len().saturating_sub(500);
-                        thread.drain(..excess);
+                for (thread, count) in touched {
+                    if let Some(list) = threads.get_mut(&thread) {
+                        list.sort_by_key(|m| m.date);
+                    }
+                    // ponytail: a new incoming SMS during a request also ends Loading; the next page click retries.
+                    if let Some(h) = self.history.get_mut(&(id.0.clone(), thread))
+                        && *h == History::Loading
+                    {
+                        *h = History::Loaded {
+                            more: count >= SMS_PAGE,
+                        };
                     }
                 }
                 changed.messages = true;
@@ -345,6 +369,32 @@ impl AppState {
         self.messages.get(device).map_or(0, |threads| {
             threads.keys().map(|t| self.unread(device, *t)).sum()
         })
+    }
+
+    /// Ask for a thread's newest page once; `None` when it is loading or loaded.
+    pub fn open_history(&mut self, device: &str, thread: i64) -> Option<serde_json::Value> {
+        let key = (device.to_owned(), thread);
+        if self.history.contains_key(&key) {
+            return None;
+        }
+        self.history.insert(key, History::Loading);
+        Some(serde_json::json!({ "threadID": thread, "numberToRequest": SMS_PAGE }))
+    }
+
+    /// Ask for the page before the oldest message held; `None` unless more may exist.
+    pub fn older_history(&mut self, device: &str, thread: i64) -> Option<serde_json::Value> {
+        let key = (device.to_owned(), thread);
+        if self.history.get(&key) != Some(&History::Loaded { more: true }) {
+            return None;
+        }
+        let oldest = self.messages.get(device)?.get(&thread)?.first()?.date;
+        self.history.insert(key, History::Loading);
+        // Android returns messages dated at or before the start, newest first.
+        Some(serde_json::json!({
+            "threadID": thread,
+            "rangeStartTimestamp": oldest - 1,
+            "numberToRequest": SMS_PAGE,
+        }))
     }
 
     /// Mark a thread read up to its newest message. True when that changed anything.
@@ -527,6 +577,46 @@ mod tests {
         assert!(state.mark_read("p", 7));
         assert_eq!(state.unread("p", 7), 0);
         assert!(!state.mark_read("p", 7), "nothing left to mark");
+    }
+
+    #[test]
+    fn history_loads_on_demand_in_pages() {
+        let mut state = AppState::default();
+        let reply = |messages| {
+            ConnectionEvent::SmsMessages((
+                DeviceId("p".into()),
+                kdeconnect_core::plugins::sms::SmsMessages {
+                    messages,
+                    version: Some(2),
+                },
+            ))
+        };
+        // The conversation list gives one message; nothing is requested yet.
+        state.apply(reply(vec![sms(900, 7, 9_000, true, 1)]));
+        assert_eq!(state.older_history("p", 7), None);
+        let first = state.open_history("p", 7).expect("first open asks");
+        assert_eq!(
+            first,
+            serde_json::json!({ "threadID": 7, "numberToRequest": 50 })
+        );
+        assert_eq!(state.open_history("p", 7), None, "asked once");
+        assert_eq!(state.history[&("p".into(), 7)], History::Loading);
+        state.apply(reply(
+            (0..50).map(|i| sms(i, 7, 1_000 + i, true, 1)).collect(),
+        ));
+        assert_eq!(
+            state.history[&("p".into(), 7)],
+            History::Loaded { more: true }
+        );
+        let older = state.older_history("p", 7).expect("full page: more");
+        assert_eq!(older["rangeStartTimestamp"], 999);
+        state.apply(reply((50..60).map(|i| sms(i, 7, i, true, 1)).collect()));
+        assert_eq!(
+            state.history[&("p".into(), 7)],
+            History::Loaded { more: false }
+        );
+        assert_eq!(state.older_history("p", 7), None, "short page: no more");
+        assert_eq!(state.messages["p"][&7].len(), 61);
     }
 
     #[test]

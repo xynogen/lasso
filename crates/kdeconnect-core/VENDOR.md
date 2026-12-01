@@ -47,13 +47,9 @@ Features:
   request contacts on reconnect when that plugin is enabled. Battery and
   connectivity state are pushed by Android on connect; SFTP browsing remains
   user-initiated rather than mounting phone storage on every reconnect.
-- `lib.rs`: when the phone replies with the SMS conversation list, request
-  up to 50 recent messages for each of at most 50 distinct threads. Track
-  requests per device and reset them on reconnect/disconnect, so history
-  replies and subsequent updates cannot trigger a request loop.
 - `plugins/sms.rs`: accept Android's boolean `read` field as well as older
   numeric flags. Without this, deserialization rejected the entire SMS batch
-  before its messages could reach the UI or trigger history requests.
+  before its messages could reach the UI.
 - `plugins/notification.rs`: reads `conversation` (sender + text per message) and
   `groupName`. The icon payload (Android sends the sender photo, else the app
   icon, once per hash) is saved to the cache as `<device>_<hash>.png`; the hash

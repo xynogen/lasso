@@ -2719,6 +2719,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "ashpd 0.13.13",
+ "chrono",
  "kdeconnect-core",
  "lucide-slint",
  "rfd",

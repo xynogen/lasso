@@ -427,23 +427,58 @@ component EmptyState inherits VerticalLayout {
 }
 
 struct ChatMessage { body: string, day: string, sent: bool, attachment: string }
-struct Conversation { name: string, initials: string, number: string, time: string, preview: string, unread: int, messages: [ChatMessage] }
+// `avatar` like the phone's Messages app: "contact" (initials), "person" (a number
+// without a contact), else "sender" (a named short-code sender, e.g. a bank).
+// `loading`: history page in flight. `more`: older messages can still be fetched.
+struct Conversation { thread: int, name: string, initials: string, avatar: string, number: string, time: string, preview: string, unread: int,
+    loading: bool, more: bool, messages: [ChatMessage] }
 struct PhoneNotice { id: string, app: string, title: string, body: string, time: string, reply-id: string, clearable: bool, action: string, artwork: image }
 // One app's notifications, newest first (Android-style group). `time` is the newest one's.
 // `clearable`: at least one notice in the group can be dismissed.
-struct NoticeGroup { app: string, time: string, expanded: bool, clearable: bool, notices: [PhoneNotice] }
+struct NoticeGroup { app: string, time: string, artwork: image, expanded: bool, clearable: bool, notices: [PhoneNotice] }
 
 enum DeviceAction { find, clipboard, send-files, browse-storage, previous, next }
+
+// Round conversation picture, like the phone's Messages app: initials for a
+// contact, a person for an unknown number, a chat bubble for a named sender.
+component Avatar inherits Rectangle {
+    in property <Conversation> conversation;
+    in property <length> size: 36px;
+    width: size; height: size;
+    border-radius: size / 2;
+    background: Theme.line;
+    accessible-role: none;
+    if conversation.avatar == "contact": Text {
+        text: conversation.initials;
+        color: Theme.fg;
+        font-size: root.size * 0.36;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if conversation.avatar != "contact": Icon {
+        icon: conversation.avatar == "person" ? IconSet.User : IconSet.MessageSquareMore;
+        size: root.size * 0.5;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
 
 component MessagesPane inherits HorizontalLayout {
     in property <[Conversation]> conversations;
     in property <[string]> sims;
     callback send-message(string, string, int);
     callback open-attachment(string);
+    // Lazy load: the first page when a thread opens, the next when its top is reached.
+    callback open-thread(int);
+    callback load-older(int);
     property <int> selected-sim: 0;
     property <int> selection: 0;
     property <bool> composing;
     property <Conversation> conversation: conversations.length > 0 ? conversations[selection] : {};
+    // The first thread opens on its own when the pane shows.
+    init => { if conversations.length > 0 { open-thread(conversation.thread); } }
+    changed conversation => { open-thread(conversation.thread); }
     property <string> draft;
     property <string> recipient;
 
@@ -483,11 +518,7 @@ component MessagesPane inherits HorizontalLayout {
                             HorizontalLayout {
                                 padding: 8px;
                                 spacing: 8px;
-                                Rectangle {
-                                    width: 28px; height: 28px; y: (parent.height - self.height) / 2;
-                                    border-radius: 14px; background: Theme.card;
-                                    Caption { text: c.initials; horizontal-alignment: center; vertical-alignment: center; }
-                                }
+                                Avatar { conversation: c; size: 36px; y: (parent.height - self.height) / 2; }
                                 VerticalLayout {
                                     alignment: center; spacing: 3px;
                                     Heading { text: c.name; overflow: elide; }
@@ -534,8 +565,27 @@ component MessagesPane inherits HorizontalLayout {
             VerticalLayout {
                 horizontal-stretch: 1;
                 padding: 12px; spacing: 8px; alignment: start;
+                if !root.composing && root.conversation.more && !root.conversation.loading: HorizontalLayout {
+                    alignment: center;
+                    TextButton { text: "Load older messages"; tone: ButtonTone.quiet; clicked => { root.load-older(root.conversation.thread); } }
+                }
+                // Skeleton bubbles while a page of history loads.
+                if !root.composing && root.conversation.loading: VerticalLayout {
+                    spacing: 8px;
+                    for w[i] in [180px, 240px, 140px, 210px]: HorizontalLayout {
+                        alignment: mod(i, 2) == 0 ? start : end;
+                        Rectangle {
+                            width: w; height: 34px; border-radius: 12px;
+                            background: Theme.line;
+                            opacity: 0.6;
+                            accessible-role: none;
+                        }
+                    }
+                }
                 if !root.composing: VerticalLayout {
                     spacing: 8px;
+                    accessible-role: list;
+                    accessible-label: root.conversation.loading ? "Loading messages" : "Messages";
                     for m in root.conversation.messages: VerticalLayout {
                         spacing: 6px;
                         if m.day != "": Caption { text: m.day; horizontal-alignment: center; }
@@ -608,9 +658,14 @@ component NotificationsPane inherits VerticalLayout {
                 padding: 12px; spacing: 8px;
                 HorizontalLayout {
                     spacing: 8px;
-                    AppMark { app: g.app; width: 26px; height: 26px; border-radius: 6px; }
+                    if g.artwork.width > 0: Rectangle {
+                        width: 26px; height: 26px; border-radius: 6px; clip: true;
+                        Image { source: g.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+                    }
+                    if g.artwork.width == 0: AppMark { app: g.app; width: 26px; height: 26px; border-radius: 6px; }
                     Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
-                    Caption { text: g.time == "" ? "" : "·  " + g.time; vertical-alignment: center; horizontal-stretch: 1; }
+                    if g.time != "": Caption { text: "· " + g.time; vertical-alignment: center; horizontal-stretch: 0; }
+                    Rectangle { horizontal-stretch: 1; }
                     if g.notices.length > 1: Pressable {
                         width: 52px;
                         height: 32px;
@@ -653,8 +708,10 @@ component NotificationsPane inherits VerticalLayout {
                         for n[i] in g.notices: VerticalLayout {
                             padding-top: i > 0 && i < 5 ? 4px : 0px;
                             if i < 5: HorizontalLayout {
-                                spacing: 6px;
-                                Heading { text: n.time == "" ? n.title : n.title + " * " + n.time; overflow: elide; horizontal-stretch: 0; max-width: 220px; }
+                                spacing: 8px;
+                                alignment: start;
+                                Heading { text: n.title; overflow: elide; horizontal-stretch: 0; max-width: 220px; }
+                                if n.time != "": Caption { text: "· " + n.time; vertical-alignment: center; horizontal-stretch: 0; }
                                 Text { text: n.body; color: Theme.fg2; overflow: elide; horizontal-stretch: 1; }
                             }
                         }
@@ -692,7 +749,12 @@ component NotificationsPane inherits VerticalLayout {
                         spacing: 6px;
                         horizontal-stretch: 1;
                         alignment: start;
-                        Heading { text: n.time == "" ? n.title : n.title + " * " + n.time; vertical-alignment: center; overflow: elide; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Heading { text: n.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; max-width: 300px; }
+                            if g.notices.length > 1 && n.time != "": Caption { text: "· " + n.time; vertical-alignment: center; horizontal-stretch: 0; }
+                        }
                         // Long bodies stop at about three lines and fade out at the bottom.
                         clamp := Rectangle {
                             property <length> limit: 54px;
@@ -731,7 +793,7 @@ component NotificationsPane inherits VerticalLayout {
                             TextButton { text: "Send"; tone: ButtonTone.primary; enabled: root.reply != ""; clicked => { root.reply-to-notice(n.reply-id, root.reply); root.replying = ""; } }
                         }
                         }
-                        // Time on top; a lone Dismiss sits bottom-right beside the text, not on its own row.
+                        // A lone Dismiss sits bottom-right beside the text, not on its own row.
                         VerticalLayout {
                             alignment: space-between;
                             horizontal-stretch: 0;
@@ -951,6 +1013,9 @@ export component MainWindow inherits Window {
     callback seek(int);
     callback send-message(string, string, int);
     callback open-attachment(string);
+    // SMS history, loaded per thread: the newest page on open, older pages on request.
+    callback open-thread(int);
+    callback load-older(int);
     callback notice-action(string, string);
     callback dismiss-notice(string);
     callback dismiss-group(string);
@@ -983,17 +1048,17 @@ export component MainWindow inherits Window {
     in property <[string]> sims: selected-device == 0 ? ["SIM 1", "SIM 2"] : [];
     in property <bool> can-browse-storage: selected-device == 0;
     property <[Conversation]> preview-conversations: [
-        { name: "Alex Rivera", initials: "AR", number: "+1 202 555 0101", time: "4:17 PM", unread: 1,
+        { thread: 1, name: "Alex Rivera", initials: "AR", avatar: "contact", number: "+1 202 555 0101", time: "4:17 PM", unread: 1, more: true,
             preview: "Save me a seat", messages: [
                 { day: "Yesterday", body: "Did the slides come through?" },
                 { body: "Yep, opening them now.", sent: true },
                 { day: "Today", body: "Are we still on for 4?" },
                 { body: "Running ten minutes late. Save me a seat.", sent: true },
             ] },
-        { name: "Mom", initials: "M", number: "+1 202 555 0102", time: "2:18 PM",
+        { thread: 2, name: "+1 202 555 0102", avatar: "person", number: "+1 202 555 0102", time: "2:18 PM",
             preview: "Call me when you land", messages: [{ day: "Today", body: "Call me when you land." }] },
-        { name: "Sam Chen", initials: "SC", number: "+1 202 555 0103", time: "Yesterday",
-            preview: "Photos from Saturday", messages: [{ day: "Yesterday", body: "Here are the photos from Saturday.", attachment: "saturday.jpg" }] },
+        { thread: 3, name: "PermataBank", avatar: "sender", number: "PermataBank", time: "Yesterday", loading: true,
+            preview: "Selamat, rekening kamu telah aktif.", messages: [] },
     ];
     in-out property <[NoticeGroup]> notices: selected-device == 0 ? preview-notices : tablet-notices;
     property <[NoticeGroup]> preview-notices: [
@@ -1075,8 +1140,11 @@ export component MainWindow inherits Window {
                 padding-top: 24px;
                 spacing: 4px;
                 // Device header; with more than one device it opens the device list.
+                HorizontalLayout {
+                    spacing: 4px;
                 Pressable {
                     height: 72px;
+                    horizontal-stretch: 1;
                     border-radius: 12px;
                     enabled: root.devices.length > 1;
                     background: self.hovered ? Theme.hover : transparent;
@@ -1117,6 +1185,13 @@ export component MainWindow inherits Window {
                             }
                             if root.device.connected && root.device.network != "": Stat { icon: IconSet.SignalHigh; text: root.device.network; }
                         }
+                    }
+                }
+                    if root.device.connected: IconButton {
+                        label: "Ring phone";
+                        icon: IconSet.Locate;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.action(DeviceAction.find); }
                     }
                 }
                 if root.picking-device: VerticalLayout {
@@ -1165,11 +1240,10 @@ export component MainWindow inherits Window {
                 // Empty while offline; 0 px keeps the offline state centred in the pane.
                 height: root.device.connected ? 96px : 0px;
                 HorizontalLayout {
-                    width: root.device.connected ? 176px : 0px;
+                    width: root.device.connected ? 112px : 0px;
                     x: parent.width - self.width - 24px;
                     y: 24px;
                     spacing: 16px;
-                    if root.device.connected: TileButton { label: "Ring phone"; icon: IconSet.Volume2; clicked => { root.action(DeviceAction.find); } }
                     if root.device.connected: TileButton { label: "Send clipboard"; icon: IconSet.Clipboard; clicked => { root.action(DeviceAction.clipboard); } }
                     if root.device.connected: TileButton { label: "Send files"; icon: IconSet.Send; clicked => { root.action(DeviceAction.send-files); } }
                 }
@@ -1205,6 +1279,8 @@ export component MainWindow inherits Window {
                     root.open-attachment(id);
                     if !root.live { root.preview-feedback = "Attachment download is not connected in this preview."; }
                 }
+                open-thread(thread) => { root.open-thread(thread); }
+                load-older(thread) => { root.load-older(thread); }
             }
             if root.selected-section == 2 && root.device.connected: FilesPane {
                 device-name: root.device.name;
