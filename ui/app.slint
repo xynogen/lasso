@@ -654,7 +654,7 @@ component NotificationsPane inherits VerticalLayout {
                             padding-top: i > 0 && i < 5 ? 4px : 0px;
                             if i < 5: HorizontalLayout {
                                 spacing: 6px;
-                                Heading { text: n.title; overflow: elide; horizontal-stretch: 0; max-width: 220px; }
+                                Heading { text: n.time == "" ? n.title : n.title + " * " + n.time; overflow: elide; horizontal-stretch: 0; max-width: 220px; }
                                 Text { text: n.body; color: Theme.fg2; overflow: elide; horizontal-stretch: 1; }
                             }
                         }
@@ -690,11 +690,9 @@ component NotificationsPane inherits VerticalLayout {
                         }
                         VerticalLayout {
                         spacing: 6px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Heading { text: n.title; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                            if g.expanded: Caption { text: n.time; vertical-alignment: center; }
-                        }
+                        horizontal-stretch: 1;
+                        alignment: start;
+                        Heading { text: n.time == "" ? n.title : n.title + " * " + n.time; vertical-alignment: center; overflow: elide; }
                         // Long bodies stop at about three lines and fade out at the bottom.
                         clamp := Rectangle {
                             property <length> limit: 54px;
@@ -714,7 +712,7 @@ component NotificationsPane inherits VerticalLayout {
                             }
                         }
                         // Actions sit under the text, like Android, so long bodies keep the full width.
-                        if root.replying != n.id && (n.reply-id != "" || n.clearable || n.action != ""): HorizontalLayout {
+                        if root.replying != n.id && (n.reply-id != "" || n.action != ""): HorizontalLayout {
                             spacing: 6px;
                             if n.reply-id != "": TextButton { text: "Reply"; tone: ButtonTone.primary; clicked => { root.reply = ""; root.replying = n.id; } }
                             if n.action != "": TextButton { text: n.action; clicked => { root.notice-action(n.id, n.action); } }
@@ -732,6 +730,16 @@ component NotificationsPane inherits VerticalLayout {
                             TextButton { text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.replying = ""; } }
                             TextButton { text: "Send"; tone: ButtonTone.primary; enabled: root.reply != ""; clicked => { root.reply-to-notice(n.reply-id, root.reply); root.replying = ""; } }
                         }
+                        }
+                        // Time on top; a lone Dismiss sits bottom-right beside the text, not on its own row.
+                        VerticalLayout {
+                            alignment: space-between;
+                            horizontal-stretch: 0;
+                            if n.clearable && n.reply-id == "" && n.action == "" && root.replying != n.id: TextButton {
+                                text: "Dismiss";
+                                text-color: Theme.button-muted-text;
+                                clicked => { root.dismiss-notice(n.id); }
+                            }
                         }
                         }
                     }
@@ -1154,7 +1162,8 @@ export component MainWindow inherits Window {
         VerticalLayout {
             // Device status lives in the sidebar; the header only holds quick actions.
             header := Rectangle {
-                height: 96px;
+                // Empty while offline; 0 px keeps the offline state centred in the pane.
+                height: root.device.connected ? 96px : 0px;
                 HorizontalLayout {
                     width: root.device.connected ? 176px : 0px;
                     x: parent.width - self.width - 24px;
