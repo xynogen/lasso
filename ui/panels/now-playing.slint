@@ -39,7 +39,7 @@ component CoverArt inherits Rectangle {
         if root.art.width > 0: Rectangle { background: root.tint.transparentize(90%); }
         // Scrim, so the text and controls stay readable over a bright cover.
         Rectangle {
-            background: @linear-gradient(180deg, Theme.card.transparentize(58%) 0%, Theme.card.transparentize(80%) 55%, Theme.card.transparentize(50%) 100%);
+            background: @linear-gradient(180deg, Theme.card.transparentize(30%) 0%, Theme.card.transparentize(50%) 55%, Theme.card.transparentize(25%) 100%);
         }
     }
 }
@@ -133,9 +133,10 @@ export component NowPlaying inherits Card {
                     committed(v) => { root.seek(round(v)); }
                 }
                 HorizontalLayout {
-                    Caption { text: root.clock(seek.value); font-size: 12px; }
+                    // White over the cover in dark mode; the title colour on the white light card.
+                    Caption { text: root.clock(seek.value); font-size: 12px; color: Theme.dark ? white : Theme.fg; }
                     Rectangle { horizontal-stretch: 1; }
-                    Caption { text: root.clock(root.length-ms); font-size: 12px; }
+                    Caption { text: root.clock(root.length-ms); font-size: 12px; color: Theme.dark ? white : Theme.fg; }
                 }
             }
         }

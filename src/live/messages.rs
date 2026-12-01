@@ -44,14 +44,32 @@ pub(super) fn bind_messages(ui: &MainWindow, engine: &Engine) {
         }
     }
     let weak = ui.as_weak();
-    let unsupported = move || {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_preview_feedback("Sending texts is not available yet.".into());
+    let e = engine.clone();
+    ui.on_send_message(move |number, body, _sim| {
+        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+            return;
+        };
+        let (number, body) = (number.trim(), body.trim());
+        if number.is_empty() || body.is_empty() {
+            return;
         }
-    };
-    let u = unsupported.clone();
-    ui.on_send_message(move |_, _, _| u());
-    ui.on_open_attachment(move |_| unsupported());
+        // Same body as the engine's `build_send_packet`, without attachments. The phone echoes
+        // the sent SMS back as `SmsMessages`, so it shows in the thread without a local copy.
+        // ponytail: no `subID` until the phone reports its SIMs; Android uses its default SIM.
+        let request = serde_json::json!({
+            "sendSms": true,
+            "addresses": [{ "address": number }],
+            "messageBody": body,
+            "version": 2,
+        });
+        send(&e, packet(device, PacketType::SmsRequest, request));
+    });
+    let weak = ui.as_weak();
+    ui.on_open_attachment(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_preview_feedback("Opening attachments is not available yet.".into());
+        }
+    });
 }
 
 pub(super) fn refresh_messages(ui: &MainWindow, state: &AppState, device: Option<&DeviceView>) {

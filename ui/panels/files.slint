@@ -1,39 +1,72 @@
 import { ScrollView } from "std-widgets.slint";
 import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
-import { Caption, Card, Divider, EmptyState, Heading } from "../components/primitives.slint";
-import { IconButton, TextButton } from "../components/buttons.slint";
+import { Caption, Card, Divider, Heading, Icon } from "../components/primitives.slint";
+import { Pressable, TextButton } from "../components/buttons.slint";
 import { TransferRow } from "../components/transfer-row.slint";
 import { DeviceAction, Transfer } from "../models.slint";
+
+// Drop target and file picker in one: files dragged onto the window highlight it,
+// a click opens the file dialog.
+component DropZone inherits Pressable {
+    in property <string> device-name;
+    // Files held over the window; 0 when nothing is dragged.
+    in property <int> hovered-files;
+    property <bool> active: hovered-files > 0;
+    height: 168px;
+    border-radius: 16px;
+    border-width: active ? 2px : 1px;
+    border-color: active || self.hovered ? Theme.accent-fg : Theme.line;
+    background: active ? Theme.accent.transparentize(85%) : self.hovered ? Theme.hover : Theme.card;
+    animate border-color, background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: "Choose files to send to " + device-name;
+    VerticalLayout {
+        alignment: center;
+        spacing: 10px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 52px; height: 52px; border-radius: 26px;
+                background: Theme.accent.transparentize(active ? 70% : 85%);
+                Icon { icon: IconSet.Upload; size: 24px; tint: Theme.accent-fg; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+            }
+        }
+        Text {
+            text: active
+                ? "Release to send " + (hovered-files == 1 ? "1 file" : hovered-files + " files")
+                : "Drop files here to send to " + device-name;
+            color: Theme.fg; font-size: 14px; font-weight: 600; horizontal-alignment: center;
+        }
+        Caption { text: active ? "They start sending right away." : "or click to choose files"; font-size: 12px; horizontal-alignment: center; }
+    }
+}
 
 export component FilesPane inherits ScrollView {
     in property <[Transfer]> transfers;
     in property <string> device-name;
     in property <bool> can-browse;
+    in property <int> hovered-files;
     callback action(DeviceAction);
     callback open-folder(string);
     VerticalLayout {
-        padding: 20px; spacing: 12px; alignment: start;
+        padding: 20px; spacing: 16px; alignment: start;
         HorizontalLayout {
-            spacing: 8px; alignment: start;
-            IconButton {
-                label: "Send files";
-                icon: IconSet.Send;
-                size: 22px; width: 48px; height: 48px;
-                background: self.pressed ? Theme.button-primary : self.hovered ? Theme.accent : Theme.button-primary;
-                animate background { duration: Theme.quick; }
-                tint: white;
-                clicked => { root.action(DeviceAction.send-files); }
-            }
-            if root.can-browse: TextButton { icon: IconSet.FolderOpen; text: "Browse Phone Storage…"; clicked => { root.action(DeviceAction.browse-storage); } }
+            spacing: 8px;
+            Heading { text: "Files"; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
+            if root.can-browse: TextButton { icon: IconSet.FolderOpen; text: "Browse phone storage"; clicked => { root.action(DeviceAction.browse-storage); } }
         }
-        Heading { text: "Transfers"; }
-        Caption { text: "Files received from " + root.device-name + " will be saved to Downloads."; wrap: word-wrap; }
-        if root.transfers.length == 0: EmptyState {
-            icon: IconSet.Folder;
-            title: "No transfers yet";
-            hint: "Send files to this device to start a transfer.";
+        DropZone {
+            device-name: root.device-name;
+            hovered-files: root.hovered-files;
+            clicked => { root.action(DeviceAction.send-files); }
         }
+        HorizontalLayout {
+            spacing: 8px;
+            Heading { text: "Transfers"; vertical-alignment: center; horizontal-stretch: 1; }
+            Caption { text: "Received files go to Downloads"; vertical-alignment: center; }
+        }
+        if root.transfers.length == 0: Caption { text: "Nothing sent or received yet."; font-size: 12px; }
         if root.transfers.length > 0: Card {
             VerticalLayout {
                 for t[i] in root.transfers: VerticalLayout {

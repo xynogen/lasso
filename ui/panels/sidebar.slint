@@ -39,7 +39,8 @@ export component Sidebar inherits Rectangle {
         // Device header grid: device icon (rings the phone) and name on row 0, the status line on row 1.
         // With more than one device the name opens the device list.
         GridLayout {
-            spacing-vertical: 8px;
+            // The status row collapses offline; the grey dot already says so.
+            spacing-vertical: root.device.connected ? 8px : 0;
             // Puts the icon at 12px, in line with the status row.
             padding-left: 4px;
             padding-bottom: 12px;
@@ -48,11 +49,24 @@ export component Sidebar inherits Rectangle {
                 col: 0;
                 label: "Ring phone";
                 icon: root.device.tablet ? root.tablet : root.phone;
-                size: 24px;
-                // The tint also shows the connection; offline there is nothing to ring.
+                size: 22px;
+                border-radius: 12px;
+                // A soft tile and a status dot show the connection; offline there is nothing to ring.
+                background: !root.device.connected ? Theme.raised
+                    : self.pressed ? Theme.accent.with-alpha(0.32) : self.hovered ? Theme.accent.with-alpha(0.24) : Theme.accent.with-alpha(0.16);
                 tint: root.device.connected ? Theme.accent-fg : Theme.fg2;
                 enabled: root.device.connected;
                 clicked => { root.action(DeviceAction.find); }
+                if root.devices.length > 0: Rectangle {
+                    x: parent.width - self.width + 2px;
+                    y: parent.height - self.height + 2px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    border-width: 2px;
+                    border-color: Theme.sidebar;
+                    background: root.device.connected ? Theme.ok : Theme.fg2;
+                }
             }
             Pressable {
                 row: 0;
@@ -87,13 +101,11 @@ export component Sidebar inherits Rectangle {
                 col: 0;
                 colspan: 2;
                 // Fixed, so the row neither stretches while the phone has sent no status yet
-                // nor jumps when it arrives.
-                height: 16px;
+                // nor jumps when it arrives. Collapsed when offline.
+                height: root.device.connected ? 16px : 0;
                 padding-left: 8px;
                 spacing: 12px;
                 alignment: start;
-                // Connected is shown by the device icon tint; only the offline state needs text.
-                if root.devices.length > 0 && !root.device.connected: Stat { icon: IconSet.Wifi; text: root.device.last-seen; }
                 if root.device.connected && root.device.network != "": Stat { icon: IconSet.SignalHigh; text: root.device.network; }
                 if root.device.connected && root.device.battery >= 0: Stat {
                     icon: root.device.charging ? IconSet.BatteryCharging : IconSet.BatteryMedium;
@@ -118,19 +130,23 @@ export component Sidebar inherits Rectangle {
             }
             Divider { }
         }
-        Rectangle { height: 12px; }
-        NavRow {
-            title: "Home";
-            icon: IconSet.House;
-            selected: root.selected-section == 0;
-            clicked => { root.selected-section = 0; }
-        }
-        for s[j] in root.pages: NavRow {
-            title: s.title;
-            icon: s.icon;
-            badge: root.badges[root.selected-device][j];
-            selected: root.selected-section == j + 1;
-            clicked => { root.selected-section = j + 1; }
+        // Offline, every page shows only "Device offline", so the page links are hidden.
+        if root.device.connected: VerticalLayout {
+            spacing: 4px;
+            padding-top: 12px;
+            NavRow {
+                title: "Home";
+                icon: IconSet.House;
+                selected: root.selected-section == 0;
+                clicked => { root.selected-section = 0; }
+            }
+            for s[j] in root.pages: NavRow {
+                title: s.title;
+                icon: s.icon;
+                badge: root.badges[root.selected-device][j];
+                selected: root.selected-section == j + 1;
+                clicked => { root.selected-section = j + 1; }
+            }
         }
         Rectangle { vertical-stretch: 1; }
         if root.devices.length > 0 && !root.confirm-unpair: NavRow {
@@ -145,13 +161,12 @@ export component Sidebar inherits Rectangle {
             opacity: 0;
             init => { self.opacity = 1; }
             animate opacity { duration: Theme.smooth; easing: ease-out; }
-            padding-bottom: 8px;
-            Caption { text: "Unpair " + root.device.name + "? It must pair again to connect."; wrap: word-wrap; }
+            Caption { text: "Unpair " + root.device.name + "? It must pair again to connect."; wrap: word-wrap; horizontal-alignment: center; }
             HorizontalLayout {
                 spacing: 8px;
-                alignment: end;
-                TextButton { icon: IconSet.X; text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.confirm-unpair = false; } }
+                TextButton { horizontal-stretch: 1; icon: IconSet.X; text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.confirm-unpair = false; } }
                 TextButton {
+                    horizontal-stretch: 1;
                     icon: IconSet.Unlink;
                     text: "Unpair";
                     tone: ButtonTone.primary;
@@ -163,6 +178,7 @@ export component Sidebar inherits Rectangle {
                 }
             }
         }
+        Rectangle { height: 8px; }
         Divider { }
         Rectangle { height: 8px; }
         NavRow {

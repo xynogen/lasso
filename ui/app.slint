@@ -63,6 +63,8 @@ export component MainWindow inherits Window {
     callback dismiss-group(string);
     callback reply-to-notice(string, string);
     callback run-command(string);
+    // Files dragged from the desktop and held over the window; Rust counts them from window events.
+    in property <int> hovered-files;
     in property <[CommandPreview]> commands: Preview.commands;
     // Dev only: force a scheme for screenshots.
     public function set-dark(dark: bool) {
@@ -203,6 +205,7 @@ export component MainWindow inherits Window {
                     animate opacity { duration: Theme.smooth; easing: ease-out; }
                     transfers: root.device-transfers;
                     can-browse: root.can-browse-storage;
+                    hovered-files: root.hovered-files;
                     open-folder(path) => {
                         root.open-folder(path);
                         if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }

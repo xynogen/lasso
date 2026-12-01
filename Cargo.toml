@@ -19,7 +19,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-slint = "1.19.1"
+# `unstable-winit-030`: window events for files dropped from the desktop. Pinned to 1.19, since
+# the feature may change in a minor release.
+slint = { version = "~1.19.1", features = ["unstable-winit-030"] }
 kdeconnect-core = { path = "crates/kdeconnect-core" }
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "sync"] }
 tracing = "0.1.44"
@@ -43,6 +45,12 @@ slint-build = "1.19.1"
 [lints]
 workspace = true
 
+# Line tables keep backtraces readable; full debug info makes link and disk use much larger.
+[profile.dev]
+debug = "line-tables-only"
+
 # Debug builds of Slint's renderer and image decoders stutter; optimise dependencies only.
+# opt-level 1 is enough to stop the stutter and builds much faster than 2. Raise it if the UI lags.
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 1
+debug = false
