@@ -701,7 +701,14 @@ component MessagesPane inherits HorizontalLayout {
                                 background: m.sent ? Theme.accent : Theme.card;
                                 VerticalLayout {
                                     padding: 10px; spacing: 6px;
-                                    Text { text: m.body; wrap: word-wrap; color: m.sent ? white : Theme.fg; }
+                                    // Read-only input, not Text: the body can be selected and copied (Ctrl+C).
+                                    TextInput {
+                                        text: m.body; read-only: true; single-line: false; wrap: word-wrap;
+                                        color: m.sent ? white : Theme.fg;
+                                        selection-background-color: m.sent ? white : Theme.accent;
+                                        selection-foreground-color: m.sent ? Theme.accent : white;
+                                        accessible-label: m.body;
+                                    }
                                     if m.attachment != "": TextButton { text: "View attachment"; accessible-label: "View " + m.attachment; clicked => { root.open-attachment(m.attachment); } }
                                 }
                             }
