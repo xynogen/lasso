@@ -1,1261 +1,22 @@
-// Lasso prototype: Tether-style main window and tray, mock data only.
-// Icons: lucide-slint (Lucide ISC); WhatsApp is a separate brand asset.
-import { ComboBox, LineEdit, ScrollView, Palette, Spinner } from "std-widgets.slint";
-import { IconDisplay, IconSet, Icon as LucideIcon } from "@lucide";
+// Lasso main window and Rust-facing UI API.
+import { Palette } from "std-widgets.slint";
+import { IconSet, Icon as LucideIcon } from "@lucide";
+import { ButtonTone, TextButton } from "components/buttons.slint";
+import { Caption, EmptyState } from "components/primitives.slint";
+import { CommandPreview, Conversation, Device, DeviceAction, Nearby, NoticeGroup, Section, Transfer } from "models.slint";
+import { CommandsPane } from "panels/commands.slint";
+import { ConnectDialog } from "panels/connect-dialog.slint";
+import { FilesPane } from "panels/files.slint";
+import { HomePane } from "panels/home.slint";
+import { MessagesPane } from "panels/messages.slint";
+import { NowPlaying } from "panels/now-playing.slint";
+import { Sidebar } from "panels/sidebar.slint";
+import { Preview } from "preview.slint";
+import { Theme } from "theme.slint";
+export { Tray } from "tray.slint";
+
 // Inter (OFL, see fonts/Inter-LICENSE.txt), bundled so every OS renders the same type.
 import "fonts/InterVariable.ttf";
-
-global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    // `accent` fills (white text on it is 4.5:1); `accent-fg` is for icons and rings, 3:1+ on cards in both schemes.
-    out property <color> accent: #2F6BFF;
-    out property <color> accent-fg: dark ? #6E9BFF : #2F6BFF;
-    // `bg` is the window background; `panel` is the content area beside the sidebar.
-    out property <color> bg: dark ? #0B0E14 : #E6EAF1;
-    out property <color> panel: dark ? #121722 : #F5F7FA;
-    out property <color> sidebar: dark ? #161B25 : #FFFFFF;
-    out property <color> card: dark ? #1C2230 : #FFFFFF;
-    // Tiles on the background: toolbar buttons and the play button.
-    out property <color> raised: dark ? #252C3C : #E9EDF4;
-    out property <color> selected: dark ? #2B3650 : #E4EBFB;
-    out property <color> line: dark ? #2A3142 : #E2E6EE;
-    out property <color> hover: dark ? #FFFFFF0F : #0000000A;
-    out property <color> fg: dark ? #EEF1F6 : #161A22;
-    out property <color> fg2: dark ? #8E96A8 : #667085;
-    // 3:1+ against card and bg in both schemes (non-text contrast).
-    out property <color> ok: dark ? #32D74B : #1E8E3E;
-    out property <color> danger: #E5484D;
-    out property <length> button-radius: 8px;
-    out property <color> button-primary: #265FE4;
-    out property <color> button-secondary: dark ? #252C3C : #F0F2F6;
-    out property <color> button-outline: dark ? #85858D : #85858C;
-    out property <color> button-muted-text: dark ? #B0B0B7 : #636369;
-    // Input hints: clearly dimmer than typed text.
-    out property <color> placeholder: dark ? #6E6E73 : #A1A1A6;
-    // Motion: `quick` for hover and press feedback, `smooth` for things that appear, move or
-    // resize. Slint skips every `animate` when the OS asks for reduced motion.
-    out property <duration> quick: 120ms;
-    out property <duration> smooth: 200ms;
-}
-
-struct Section { title: string, icon: LucideIcon, badge: int }
-struct Device { id: string, name: string, tablet: bool, connected: bool, battery: int, charging: bool, network: string, last-seen: string }
-struct Nearby { id: string, name: string }
-// `path` is the local file; empty while a download is still running.
-struct Transfer { name: string, detail: string, progress: float, done: bool, path: string }
-enum ButtonTone { primary, secondary, quiet }
-
-component Icon inherits IconDisplay {
-    in property <color> tint: Theme.fg2;
-    stroke: tint;
-    size: 16px;
-    accessible-role: none;
-}
-
-// A window onto the Now Playing picture. The notch draws it in three pieces (card and two
-// corners); `shift` is this piece's x inside the full picture, so the pieces line up.
-component CoverArt inherits Rectangle {
-    in property <image> art;
-    in property <color> tint;
-    in property <length> shift;
-    in property <length> full-width;
-    in property <length> full-height;
-    // Bound here, not at the use: the clip only takes radii set on the element that sets `clip`.
-    in property <length> bottom-radius;
-    border-bottom-left-radius: root.bottom-radius;
-    border-bottom-right-radius: root.bottom-radius;
-    clip: true;
-    Rectangle {
-        x: -root.shift;
-        y: 0;
-        width: root.full-width;
-        height: root.full-height;
-        // The phone sends only full-size art; fade it in when it arrives.
-        // Inside `if`, so the picture's own size never stretches the card.
-        if root.art.width > 0: Image {
-            source: root.art;
-            width: parent.width;
-            height: parent.height;
-            image-fit: cover;
-            opacity: 0;
-            init => { self.opacity = 0.85; }
-            animate opacity { duration: 350ms; easing: ease-out; }
-            accessible-role: none;
-        }
-        // Keep a subtle cover-colour tint without muting the artwork.
-        if root.art.width > 0: Rectangle { background: root.tint.transparentize(90%); }
-        // Scrim, so the text and controls stay readable over a bright cover.
-        Rectangle {
-            background: @linear-gradient(180deg, Theme.card.transparentize(58%) 0%, Theme.card.transparentize(80%) 55%, Theme.card.transparentize(50%) 100%);
-        }
-    }
-}
-
-component Card inherits Rectangle {
-    background: Theme.card;
-    border-radius: 16px;
-}
-
-component Divider inherits Rectangle {
-    height: 1px;
-    background: Theme.line;
-}
-
-component Caption inherits Text {
-    color: Theme.fg2;
-    font-size: 11px;
-}
-
-component Heading inherits Text {
-    color: Theme.fg;
-    font-size: 13px;
-    font-weight: 600;
-}
-
-// One line of text that fades out at the right edge when it does not fit.
-// `fade-to` must match the background behind it.
-component FadeText inherits Rectangle {
-    in property <string> text;
-    in property <color> text-color: Theme.fg;
-    in property <length> font-size: 13px;
-    in property <int> font-weight: 400;
-    in property <color> fade-to: Theme.card;
-    property <bool> overflows: label.preferred-width > self.width;
-    min-width: 0;
-    height: label.preferred-height;
-    clip: true;
-    accessible-role: AccessibleRole.text;
-    accessible-label: root.text;
-    label := Text {
-        x: 0;
-        width: max(root.width, self.preferred-width);
-        text: root.text;
-        color: root.text-color;
-        font-size: root.font-size;
-        font-weight: root.font-weight;
-        wrap: no-wrap;
-        accessible-role: none;
-    }
-    if root.overflows: Rectangle {
-        x: root.width - self.width;
-        width: min(32px, root.width);
-        background: @linear-gradient(90deg, root.fade-to.transparentize(100%) 0%, root.fade-to 100%);
-    }
-}
-
-// LineEdit with a dim hint. The style's own placeholder is almost as bright as
-// typed text, and LineEdit does not let us recolour it.
-component Field inherits Rectangle {
-    in property <string> hint;
-    in property <string> label;
-    in-out property <string> text <=> edit.text;
-    callback accepted(string);
-    horizontal-stretch: 1;
-    vertical-stretch: 0;
-    min-width: edit.min-width;
-    min-height: edit.min-height;
-    forward-focus: edit;
-    edit := LineEdit {
-        width: 100%;
-        height: 100%;
-        accessible-label: root.label + (root.hint == "" ? "" : ", " + root.hint);
-        accepted(t) => { root.accepted(t); }
-    }
-    // Text takes no input, so clicks reach the field below.
-    if root.text == "": Text {
-        x: 17px;
-        width: root.width - 34px;
-        height: root.height;
-        text: root.hint;
-        color: Theme.placeholder;
-        font-size: 14px;
-        vertical-alignment: center;
-        overflow: elide;
-        accessible-role: none;
-    }
-}
-
-// Base for every clickable surface: mouse, Tab focus, Space/Enter, and a visible focus ring.
-component Pressable inherits Rectangle {
-    in property <bool> enabled: true;
-    callback clicked;
-    // Left/Right arrows; `right` is true for Right. Unhandled by default.
-    callback arrow-key(right: bool);
-    out property <bool> hovered: ta.has-hover;
-    out property <bool> pressed: ta.pressed;
-    forward-focus: fs;
-    accessible-enabled: enabled;
-    accessible-action-default => { if enabled { clicked(); } }
-
-    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
-    fs := FocusScope {
-        enabled: root.enabled;
-        width: 0;
-        height: 0;
-        focus-on-click: false;
-        key-pressed(e) => {
-            if e.text == Key.Space || e.text == Key.Return {
-                root.clicked();
-                return accept;
-            }
-            if e.text == Key.RightArrow || e.text == Key.LeftArrow {
-                root.arrow-key(e.text == Key.RightArrow);
-                return accept;
-            }
-            reject
-        }
-    }
-    // Drawn outside the shape so it stays visible on accent fills.
-    if fs.has-focus: Rectangle {
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        border-radius: root.border-radius + 3px;
-        border-width: 2px;
-        border-color: Theme.accent-fg;
-        opacity: 0;
-        init => { self.opacity = 1; }
-        animate opacity { duration: Theme.quick; }
-    }
-}
-
-component TextButton inherits Pressable {
-    in property <string> text;
-    in property <ButtonTone> tone: ButtonTone.secondary;
-    in property <color> text-color: primary ? white : Theme.fg;
-    property <bool> primary: tone == ButtonTone.primary;
-    min-height: 32px;
-    vertical-stretch: 0;
-    horizontal-stretch: 0;
-    border-radius: Theme.button-radius;
-    border-width: self.enabled && tone == ButtonTone.secondary ? 1px : 0px;
-    border-color: Theme.button-outline;
-    background: !self.enabled ? Theme.line
-        : primary ? (self.pressed ? Theme.button-primary.darker(24%) : self.hovered ? Theme.button-primary.darker(12%) : Theme.button-primary)
-        : self.pressed ? Theme.line : self.hovered ? Theme.hover
-        : tone == ButtonTone.secondary ? Theme.button-secondary : transparent;
-    animate background { duration: Theme.quick; }
-    // A small press-in, so a click is felt before the result shows.
-    transform-scale: self.pressed ? 0.97 : 1;
-    animate transform-scale { duration: Theme.quick; easing: ease-out; }
-    accessible-role: button;
-    accessible-label: text;
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        Text {
-            text: root.text;
-            color: root.enabled ? root.text-color : Theme.fg2;
-            font-weight: root.primary ? 600 : 400;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-}
-
-// One sidebar entry: a page (list item) or an action (set `accessible-role: button`).
-component NavRow inherits Pressable {
-    in property <string> title;
-    in property <LucideIcon> icon;
-    in property <int> badge;
-    in property <bool> selected;
-    height: 44px;
-    border-radius: 10px;
-    background: selected ? Theme.selected : self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
-    animate background { duration: Theme.quick; }
-    accessible-role: list-item;
-    accessible-label: title + (badge > 0 ? ", " + badge + " unread" : "");
-    accessible-item-selected: selected;
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 12px;
-        spacing: 14px;
-        Icon { icon: root.icon; size: 20px; tint: root.selected ? Theme.accent-fg : Theme.fg; y: (parent.height - self.height) / 2; animate tint { duration: Theme.quick; } }
-        Text {
-            text: root.title;
-            color: Theme.fg;
-            font-size: 14px;
-            font-weight: root.selected ? 600 : 400;
-            vertical-alignment: center;
-            overflow: elide;
-            horizontal-stretch: 1;
-        }
-        if root.badge > 0: Rectangle {
-            y: (parent.height - self.height) / 2;
-            height: 20px;
-            width: max(20px, count.preferred-width + 12px);
-            border-radius: 10px;
-            background: Theme.accent;
-            count := Text {
-                text: root.badge > 99 ? "99+" : root.badge;
-                color: white;
-                font-size: 11px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-        }
-    }
-}
-
-component IconButton inherits Pressable {
-    in property <string> label;
-    in property <LucideIcon> icon;
-    in property <length> size: 16px;
-    in property <color> tint: Theme.fg;
-    width: size + 16px;
-    height: size + 16px;
-    border-radius: Theme.button-radius;
-    background: self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
-    animate background { duration: Theme.quick; }
-    transform-scale: self.pressed ? 0.92 : 1;
-    animate transform-scale { duration: Theme.quick; easing: ease-out; }
-    accessible-role: button;
-    accessible-label: label;
-    Icon { icon: root.icon; size: root.size; tint: root.tint; }
-}
-
-// Icon plus text, for the device status line.
-component Stat inherits HorizontalLayout {
-    in property <LucideIcon> icon;
-    in property <string> text;
-    in property <color> tint: Theme.fg2;
-    spacing: 4px;
-    Icon { icon: root.icon; size: 14px; tint: root.tint; y: (parent.height - self.height) / 2; }
-    Text { text: root.text; color: root.tint; font-size: 12px; vertical-alignment: center; }
-}
-
-// Our own slider: the std one takes the OS accent (teal on COSMIC).
-// `committed` fires once per user change (release or key), so seeks are not spammed.
-component AccentSlider inherits Rectangle {
-    in-out property <float> value;
-    in property <float> maximum: 100;
-    in property <float> step: 5;
-    in property <string> label;
-    in property <string> value-text: round(value);
-    in property <bool> enabled: true;
-    out property <bool> dragging: ta.pressed;
-    callback committed(float);
-    property <float> ratio: maximum > 0 ? clamp(value / maximum, 0, 1) : 0;
-    height: 24px;
-    opacity: enabled ? 1 : 0.5;
-    accessible-role: slider;
-    accessible-label: label;
-    accessible-value: value-text;
-    accessible-value-minimum: 0;
-    accessible-value-maximum: maximum;
-    accessible-value-step: step;
-    accessible-enabled: enabled;
-    accessible-action-increment => { set(value + step); }
-    accessible-action-decrement => { set(value - step); }
-    forward-focus: fs;
-
-    function set(v: float) {
-        value = clamp(v, 0, maximum);
-        committed(value);
-    }
-
-    // A see-through track, so it stays visible over album art.
-    Rectangle { height: 4px; border-radius: 2px; background: Theme.fg.transparentize(78%); }
-    Rectangle {
-        x: 0;
-        width: root.width * ratio;
-        // Snaps while dragged (follows the pointer); glides on clicks, keys and phone updates.
-        animate width { duration: ta.pressed ? 0ms : Theme.smooth; easing: ease-out; }
-        height: 4px;
-        border-radius: 2px;
-        background: Theme.accent;
-    }
-    Rectangle {
-        x: (root.width - self.width) * ratio;
-        animate x { duration: ta.pressed ? 0ms : Theme.smooth; easing: ease-out; }
-        transform-scale: ta.pressed ? 1.15 : ta.has-hover ? 1.08 : 1;
-        animate transform-scale { duration: Theme.quick; }
-        width: 16px;
-        height: 16px;
-        border-radius: 8px;
-        background: white;
-        border-width: fs.has-focus ? 2px : 1px;
-        border-color: fs.has-focus ? Theme.accent-fg : #0000002E;
-        drop-shadow-blur: 3px;
-        drop-shadow-color: #00000033;
-    }
-    ta := TouchArea {
-        enabled: root.enabled;
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.down { fs.focus(); }
-            // Commit the release position, so a plain click sends the new value too.
-            if e.kind == PointerEventKind.up { root.set(self.mouse-x / root.width * root.maximum); }
-        }
-        moved => { if self.pressed { root.value = clamp(self.mouse-x / root.width * root.maximum, 0, root.maximum); } }
-    }
-    fs := FocusScope {
-        enabled: root.enabled;
-        key-pressed(e) => {
-            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.set(root.value + root.step); return accept; }
-            if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.set(root.value - root.step); return accept; }
-            reject
-        }
-    }
-}
-
-component TransferRow inherits HorizontalLayout {
-    in property <Transfer> item;
-    callback open-folder(string);
-    padding-left: 16px;
-    padding-right: 16px;
-    padding-top: 12px;
-    padding-bottom: 12px;
-    spacing: 12px;
-    Icon {
-        icon: item.name.to-lowercase().ends-with(".png") || item.name.to-lowercase().ends-with(".jpg") || item.name.to-lowercase().ends-with(".jpeg") || item.name.to-lowercase().ends-with(".heic") || item.name.to-lowercase().ends-with(".webp") ? IconSet.FileImage
-            : item.name.to-lowercase().ends-with(".pdf") || item.name.to-lowercase().ends-with(".txt") ? IconSet.FileText
-            : item.name.to-lowercase().ends-with(".zip") || item.name.to-lowercase().ends-with(".rar") ? IconSet.FileArchive
-            : item.name.to-lowercase().ends-with(".mp4") || item.name.to-lowercase().ends-with(".mov") ? IconSet.FilePlay
-            : item.name.to-lowercase().ends-with(".json") ? IconSet.FileCode : IconSet.File;
-        size: 22px; tint: Theme.fg; y: (parent.height - self.height) / 2;
-    }
-    VerticalLayout {
-        spacing: 4px;
-        alignment: center;
-        Heading { text: item.name; overflow: elide; }
-        if !item.done: Rectangle {
-            height: 4px;
-            border-radius: 2px;
-            background: Theme.line;
-            Rectangle {
-                x: 0;
-                width: parent.width * item.progress;
-                border-radius: 2px;
-                background: Theme.accent;
-            }
-        }
-        Text { text: item.detail; color: Theme.fg2; overflow: elide; }
-    }
-    if item.path != "": IconButton {
-        label: "Show in folder";
-        icon: IconSet.Folder;
-        size: 22px;
-        y: (parent.height - self.height) / 2;
-        clicked => { root.open-folder(item.path); }
-    }
-    // Trailing status: a check or the progress number, right-aligned so rows line up.
-    // Icon or number with a spoken label, so status never relies on colour alone.
-    if item.done: Icon {
-        icon: IconSet.CircleCheck;
-        tint: Theme.ok;
-        size: 24px;
-        y: (parent.height - self.height) / 2;
-        accessible-role: image;
-        accessible-label: "Done";
-    }
-    if !item.done: Caption {
-        width: 36px;
-        text: round(item.progress * 100) + "%";
-        font-size: 12px;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-    }
-}
-
-// Centered icon + title + hint, for pages with nothing to show.
-component EmptyState inherits VerticalLayout {
-    in property <LucideIcon> icon;
-    in property <string> title;
-    in property <string> hint;
-    alignment: center;
-    spacing: 8px;
-    padding: 24px;
-    HorizontalLayout {
-        alignment: center;
-        Icon { icon: root.icon; size: 40px; }
-    }
-    Text { text: title; color: Theme.fg; font-size: 15px; font-weight: 600; horizontal-alignment: center; }
-    Caption { text: hint; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
-}
-
-struct ChatMessage { body: string, day: string, sent: bool, attachment: string }
-// `avatar` like the phone's Messages app: "contact" (initials), "person" (a number
-// without a contact), else "sender" (a named short-code sender, e.g. a bank).
-// `loading`: history page in flight. `more`: older messages can still be fetched.
-struct Conversation { thread: int, name: string, initials: string, avatar: string, number: string, time: string, preview: string, unread: int,
-    loading: bool, more: bool, messages: [ChatMessage] }
-// One message of a chat notification; `sender` is set only for others in a group.
-// `image`: a picture message; the phone sends no picture, so the bubble shows an icon.
-struct ChatLine { sender: string, text: string, mine: bool, image: bool }
-// `lines`: chat apps' messages, shown as bubbles; empty for other notifications.
-struct PhoneNotice { id: string, app: string, title: string, body: string, lines: [ChatLine], time: string, reply-id: string, clearable: bool, action: string, artwork: image }
-// One app's notifications, newest first (Android-style group). `time` is the newest one's.
-// `clearable`: at least one notice in the group can be dismissed.
-// `keeps`: some rows cannot be cleared (music, downloads), so Clear all leaves the card.
-struct NoticeGroup { app: string, time: string, artwork: image, expanded: bool, clearable: bool, keeps: bool, notices: [PhoneNotice] }
-
-enum DeviceAction { find, clipboard, send-files, browse-storage, previous, next, unpair }
-
-// Round conversation picture, like the phone's Messages app: initials for a
-// contact, a person for an unknown number, a chat bubble for a named sender.
-component Avatar inherits Rectangle {
-    in property <Conversation> conversation;
-    in property <length> size: 36px;
-    width: size; height: size;
-    border-radius: size / 2;
-    background: Theme.line;
-    accessible-role: none;
-    if conversation.avatar == "contact": Text {
-        text: conversation.initials;
-        color: Theme.fg;
-        font-size: root.size * 0.36;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    if conversation.avatar != "contact": Icon {
-        icon: conversation.avatar == "person" ? IconSet.User : IconSet.MessageSquareMore;
-        size: root.size * 0.5;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-    }
-}
-
-component MessagesPane inherits HorizontalLayout {
-    in property <[Conversation]> conversations;
-    // True until the phone sent its conversation list.
-    in property <bool> loading;
-    in property <[string]> sims;
-    callback send-message(string, string, int);
-    callback open-attachment(string);
-    // Lazy load: the first page when a thread opens, the next when its top is reached.
-    callback open-thread(int);
-    callback load-older(int);
-    property <int> selected-sim: 0;
-    property <int> selection: 0;
-    property <bool> composing;
-    property <Conversation> conversation: conversations.length > 0 ? conversations[selection] : {};
-    // The first thread opens on its own when the pane shows.
-    init => { if conversations.length > 0 { open-thread(conversation.thread); } }
-    changed conversation => {
-        if !conversation.loading { loading-older = false; }
-        open-thread(conversation.thread);
-    }
-    // True while an older page loads; the shown messages stay visible.
-    property <bool> loading-older;
-    property <string> draft;
-    property <string> recipient;
-
-    function matches(c: Conversation, query: string) -> bool {
-        let q = query.to-lowercase();
-        let searchable = (c.name + " " + c.number).to-lowercase();
-        q == "" || searchable.replace-all(q, "") != searchable
-    }
-
-    function send() {
-        if draft != "" && (!composing || recipient != "") {
-            send-message(composing ? recipient : conversation.number, draft, selected-sim);
-        }
-    }
-
-    Rectangle {
-        min-width: 220px; preferred-width: 280px; max-width: 320px;
-        background: Theme.sidebar;
-        VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
-            HorizontalLayout {
-                Heading { text: "Messages"; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
-                IconButton { label: "New message"; icon: IconSet.CirclePlus; tint: Theme.accent-fg; clicked => { root.composing = true; } }
-            }
-            search := Field { hint: "Search conversations"; label: "Search conversations by name or number"; }
-            ScrollView {
-                VerticalLayout {
-                    alignment: start;
-                    spacing: 4px;
-                    // Skeleton rows pulse until the phone sends its conversation list.
-                    if root.loading: VerticalLayout {
-                        spacing: 4px;
-                        accessible-role: text;
-                        accessible-label: "Loading conversations";
-                        for w[i] in [110px, 140px, 90px, 125px, 100px]: HorizontalLayout {
-                            height: 62px;
-                            padding: 8px;
-                            spacing: 8px;
-                            opacity: 0.55 + 0.35 * sin(animation-tick() / 1100ms * 360deg - i * 40deg);
-                            Rectangle { width: 36px; height: 36px; border-radius: 18px; background: Theme.line; y: (parent.height - self.height) / 2; }
-                            VerticalLayout {
-                                alignment: center; spacing: 6px;
-                                Rectangle { width: w; height: 12px; border-radius: 6px; background: Theme.line; }
-                                Rectangle { width: w * 0.7; height: 10px; border-radius: 5px; background: Theme.line; }
-                            }
-                        }
-                    }
-                    // Recreated when loading ends, so the list fades in instead of popping.
-                    if !root.loading: Rectangle {
-                        opacity: 0;
-                        init => { self.opacity = 1; }
-                        animate opacity { duration: 220ms; easing: ease-out; }
-                    VerticalLayout {
-                    spacing: 4px;
-                    for c[i] in root.conversations: VerticalLayout {
-                        if root.matches(c, search.text): Pressable {
-                            height: 62px;
-                            border-radius: 8px;
-                            background: !root.composing && root.selection == i ? Theme.selected : self.hovered ? Theme.hover : transparent;
-                            animate background { duration: Theme.quick; }
-                            accessible-role: list-item;
-                            accessible-item-selected: !root.composing && root.selection == i;
-                            accessible-label: c.name + ", " + c.preview + (c.unread > 0 ? ", unread" : "");
-                            clicked => { root.selection = i; root.composing = false; }
-                            HorizontalLayout {
-                                padding: 8px;
-                                spacing: 8px;
-                                Avatar { conversation: c; size: 36px; y: (parent.height - self.height) / 2; }
-                                VerticalLayout {
-                                    alignment: center; spacing: 4px; horizontal-stretch: 1;
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        Heading { text: c.name; overflow: elide; horizontal-stretch: 1; }
-                                        Caption { text: c.time; horizontal-stretch: 0; }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        Caption { text: c.preview; overflow: elide; horizontal-stretch: 1; }
-                                        if c.unread > 0: Text { text: c.unread > 99 ? "99+" : c.unread; color: Theme.accent-fg; font-weight: 600; horizontal-stretch: 0; }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    }
-                    }
-                    if !root.loading && root.conversations.length == 0: Caption { text: "No conversations yet"; }
-                }
-            }
-        }
-    }
-    Rectangle { width: 1px; background: Theme.line; }
-
-    if !root.composing && !root.loading && root.conversations.length == 0: EmptyState {
-        icon: IconSet.MessageCircle;
-        title: "No messages yet";
-        hint: "Conversations from your connected phone will appear here.";
-    }
-    if root.composing || root.conversations.length > 0: VerticalLayout {
-        horizontal-stretch: 1;
-        HorizontalLayout {
-            padding: 12px; spacing: 8px;
-            if root.composing: Field {
-                hint: "To: phone number";
-                label: "Recipient phone number";
-                text <=> root.recipient;
-            }
-            if !root.composing: VerticalLayout {
-                alignment: center; spacing: 4px;
-                Heading { text: root.conversation.name; }
-                Caption { text: root.conversation.number; }
-            }
-            if root.sims.length > 1: ComboBox { model: root.sims; current-index <=> root.selected-sim; width: 104px; accessible-label: "Send using SIM"; }
-        }
-        Divider { }
-        ScrollView {
-            VerticalLayout {
-                horizontal-stretch: 1;
-                padding: 12px; spacing: 8px; alignment: start;
-                if !root.composing && root.conversation.more && !root.conversation.loading: HorizontalLayout {
-                    alignment: center;
-                    TextButton { text: "Load older messages"; tone: ButtonTone.quiet; clicked => { root.loading-older = true; root.load-older(root.conversation.thread); } }
-                }
-                // Skeleton bubbles pulse while a page of history loads.
-                if !root.composing && root.conversation.loading: VerticalLayout {
-                    spacing: 8px;
-                    accessible-role: text;
-                    accessible-label: "Loading messages";
-                    for w[i] in [180px, 240px, 140px, 210px]: HorizontalLayout {
-                        alignment: mod(i, 2) == 0 ? start : end;
-                        Rectangle {
-                            width: w; height: 34px; border-radius: 12px;
-                            background: Theme.line;
-                            // Staggered, so the pulse runs down the list.
-                            opacity: 0.55 + 0.35 * sin(animation-tick() / 1100ms * 360deg - i * 40deg);
-                            accessible-role: none;
-                        }
-                    }
-                }
-                // Hidden while a thread opens, then recreated, so the page fades in instead of popping.
-                // Older pages keep the list on screen.
-                if !root.composing && (!root.conversation.loading || root.loading-older): Rectangle {
-                    opacity: 0;
-                    init => { self.opacity = 1; }
-                    animate opacity { duration: 220ms; easing: ease-out; }
-                VerticalLayout {
-                    spacing: 8px;
-                    accessible-role: list;
-                    accessible-label: "Messages";
-                    for m in root.conversation.messages: VerticalLayout {
-                        spacing: 6px;
-                        if m.day != "": Caption { text: m.day; horizontal-alignment: center; }
-                        HorizontalLayout {
-                            alignment: m.sent ? end : start;
-                            Rectangle {
-                                preferred-width: min(280px, max(m.attachment != "" ? 150px : 0px, message-size.preferred-width + 20px));
-                                min-width: 0;
-                                horizontal-stretch: 0;
-                                message-size := Text { text: m.body; visible: false; }
-                                border-radius: 12px;
-                                background: m.sent ? Theme.accent : Theme.card;
-                                VerticalLayout {
-                                    padding: 10px; spacing: 6px;
-                                    // Read-only input, not Text: the body can be selected and copied (Ctrl+C).
-                                    TextInput {
-                                        text: m.body; read-only: true; single-line: false; wrap: word-wrap;
-                                        color: m.sent ? white : Theme.fg;
-                                        selection-background-color: m.sent ? white : Theme.accent;
-                                        selection-foreground-color: m.sent ? Theme.accent : white;
-                                        accessible-label: m.body;
-                                    }
-                                    if m.attachment != "": TextButton { text: "View attachment"; accessible-label: "View " + m.attachment; clicked => { root.open-attachment(m.attachment); } }
-                                }
-                            }
-                        }
-                    }
-                }
-                }
-            }
-        }
-        Divider { }
-        HorizontalLayout {
-            padding: 12px; spacing: 8px;
-            Field { hint: "Text message"; label: "Text message"; text <=> root.draft; accepted => { root.send(); } }
-            TextButton { text: "Send"; tone: ButtonTone.primary; enabled: root.draft != "" && (!root.composing || root.recipient != ""); clicked => { root.send(); } }
-        }
-    }
-}
-
-// App picture for a notification group: brand mark when known, else a Lucide icon.
-component AppMark inherits Rectangle {
-    in property <string> app;
-    in property <length> glyph: 16px;
-    property <string> key: app.to-lowercase();
-    background: Theme.line;
-    if key == "whatsapp" || key == "instagram": Image {
-        source: key == "whatsapp" ? @image-url("icons/whatsapp.svg") : @image-url("icons/instagram.svg");
-        width: root.glyph; height: root.glyph;
-        colorize: Theme.fg2;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        accessible-role: none;
-    }
-    if key != "whatsapp" && key != "instagram": Icon {
-        icon: key == "android system" ? IconSet.Info : IconSet.Bell;
-        size: root.glyph;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-    }
-}
-
-component NotificationsPane inherits VerticalLayout {
-    in property <[NoticeGroup]> groups;
-    callback notice-action(string, string);
-    callback dismiss-notice(string);
-    // Every clearable notification of one app.
-    callback dismiss-group(string);
-    callback reply-to-notice(string, string);
-    // ID of the notification with an open reply box.
-    property <string> replying;
-    property <string> reply;
-    // ID of the notification whose full text is shown.
-    property <string> open-notice;
-
-    VerticalLayout {
-        spacing: 10px; alignment: start;
-        for g in root.groups: card := Card {
-            // Clear all: the clearable rows leave one after another, then the phone is told.
-            property <bool> clearing;
-            // Where a swiped card slides to; 0 when the ✕ button clears it.
-            property <length> exit-x;
-            clear-done := Timer {
-                interval: 480ms;
-                running: false;
-                // The card stays when it keeps rows (music, downloads), so reset for the next clear.
-                triggered => { self.running = false; root.dismiss-group(g.app); card.clearing = false; }
-            }
-            // Every row goes, so the card fades and closes too instead of leaving an empty shell.
-            property <bool> gone: self.clearing && !g.keeps;
-            opacity: self.gone ? 0 : 1;
-            animate opacity { duration: 200ms; delay: 200ms; }
-            // Card is not a layout: it takes its height from the content explicitly. The plain
-            // Rectangle in between stops the layout from overriding that height with its own.
-            min-height: self.gone ? 0 : content.min-height;
-            preferred-height: self.gone ? 0 : content.preferred-height;
-            animate min-height, preferred-height { duration: 220ms; delay: 240ms; easing: ease-in; }
-            Rectangle {
-            clip: true;
-            border-radius: 16px;
-            // Collapsed, the whole group swipes away as one. Expanded, each row has its own swipe.
-            group-swipe := SwipeGestureHandler {
-            property <length> offset: self.swiping ? self.current-position.x - self.pressed-position.x : 0;
-            enabled: g.notices.length > 1 && !g.expanded && g.clearable && !card.clearing;
-            handle-swipe-left: true;
-            handle-swipe-right: true;
-            swiped => {
-                let dx = self.current-position.x - self.pressed-position.x;
-                if abs(dx) > self.width * 0.4 {
-                    card.exit-x = dx > 0 ? self.width : -self.width;
-                    card.clearing = true;
-                    clear-done.running = true;
-                }
-            }
-            content := VerticalLayout {
-                x: card.gone ? card.exit-x : group-swipe.offset;
-                // No lag while the finger drags; animate the snap back and the exit.
-                animate x { duration: group-swipe.swiping ? 0ms : 180ms; easing: ease-in; }
-                y: 0;
-                width: parent.width;
-                height: self.preferred-height;
-                opacity: 1 - min(0.7, abs(group-swipe.offset) / max(1px, group-swipe.width));
-                padding: 12px; spacing: 8px;
-                if g.notices.length > 1: HorizontalLayout {
-                    spacing: 8px;
-                    // The picture is drawn at the rows' 28 px; the 36 px box keeps the title in line.
-                    if g.artwork.width > 0: Rectangle {
-                        width: 36px; height: 36px;
-                        Rectangle {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            width: 28px; height: 28px; border-radius: 6px; clip: true;
-                            Image { source: g.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
-                        }
-                    }
-                    if g.artwork.width == 0: AppMark { app: g.app; glyph: 20px; width: 36px; height: 36px; border-radius: 8px; }
-                    Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
-                    if g.time != "": Caption { text: "· " + g.time; vertical-alignment: center; horizontal-stretch: 0; }
-                    Rectangle { horizontal-stretch: 1; }
-                    if g.notices.length > 1: Pressable {
-                        width: 52px;
-                        height: 32px;
-                        border-radius: Theme.button-radius;
-                        border-width: 1px;
-                        border-color: Theme.button-outline;
-                        background: self.pressed ? Theme.line : self.hovered ? Theme.hover : Theme.button-secondary;
-                        animate background { duration: Theme.quick; }
-                        accessible-role: button;
-                        accessible-label: g.app + ", " + g.notices.length + " notifications";
-                        accessible-expandable: true;
-                        accessible-expanded: g.expanded;
-                        clicked => { g.expanded = !g.expanded; }
-                        HorizontalLayout {
-                            alignment: center;
-                            spacing: 4px;
-                            Caption { text: g.notices.length; color: Theme.fg; font-size: 12px; vertical-alignment: center; }
-                            Icon {
-                                icon: IconSet.ChevronDown;
-                                // Turns instead of swapping, so expand and collapse read as one motion.
-                                transform-rotation: g.expanded ? 180deg : 0deg;
-                                animate transform-rotation { duration: Theme.smooth; easing: ease-in-out; }
-                                size: 14px;
-                                y: (parent.height - self.height) / 2;
-                            }
-                        }
-                    }
-                    // Clears what the app allows; ongoing ones (music, downloads) stay.
-                    if g.notices.length > 1 && g.clearable: IconButton {
-                        label: "Clear all " + g.app + " notifications";
-                        icon: IconSet.X;
-                        tint: Theme.fg2;
-                        enabled: !card.clearing;
-                        clicked => { card.exit-x = 0; card.clearing = true; clear-done.running = true; }
-                    }
-                }
-                // Collapsed: one line per notification, like Android. A click expands.
-                if g.notices.length > 1 && !g.expanded: Pressable {
-                    border-radius: 6px;
-                    background: self.hovered ? Theme.hover : transparent;
-                    animate background { duration: Theme.quick; }
-                    opacity: 0;
-                    init => { self.opacity = 1; }
-                    animate opacity { duration: Theme.smooth; easing: ease-out; }
-                    accessible-role: button;
-                    accessible-label: "Show all " + g.app + " notifications";
-                    clicked => { g.expanded = true; }
-                    // No spacing here: hidden rows (i >= 5) would still add gaps.
-                    VerticalLayout {
-                        for n[i] in g.notices: VerticalLayout {
-                            if i < 5: HorizontalLayout {
-                                // The card already animates out. Only fade individual rows in mixed groups.
-                                opacity: card.clearing && g.keeps && n.clearable ? 0 : 1;
-                                animate opacity { duration: Theme.quick; }
-                                padding-top: i > 0 ? 4px : 0px;
-                                spacing: 8px;
-                                alignment: start;
-                                Heading { text: n.title; overflow: elide; horizontal-stretch: 0; max-width: 220px; }
-                                if n.time != "": Caption { text: "· " + n.time; vertical-alignment: center; horizontal-stretch: 0; }
-                                Text { text: n.body; color: Theme.fg2; overflow: elide; horizontal-stretch: 1; }
-                            }
-                        }
-                        if g.notices.length > 5: VerticalLayout {
-                            padding-top: 4px;
-                            Caption {
-                                text: "+" + (g.notices.length - 5) + " more";
-                                opacity: card.clearing ? 0 : 1;
-                                animate opacity { duration: 160ms; }
-                            }
-                        }
-                    }
-                }
-                if g.notices.length == 1 || g.expanded: VerticalLayout {
-                    spacing: 10px;
-                    // Sets the rows apart from the group header.
-                    padding-top: g.notices.length > 1 ? 4px : 0px;
-                    opacity: 0;
-                    init => { self.opacity = 1; }
-                    animate opacity { duration: Theme.smooth; easing: ease-out; }
-                    for n[i] in g.notices: VerticalLayout {
-                        spacing: 6px;
-                        if i > 0: Divider { }
-                        // Swipe left or right to dismiss, like a phone notification.
-                        swipe := SwipeGestureHandler {
-                        property <length> offset: self.swiping ? self.current-position.x - self.pressed-position.x : 0;
-                        // Set on dismiss: the row slides out and its height closes before it is removed,
-                        // so a run of dismissals reads as one row leaving at a time.
-                        property <bool> leaving;
-                        property <length> exit-x;
-                        // Leaving by swipe, the ✕ button, or Clear all on the card.
-                        property <bool> out: self.leaving || (card.clearing && n.clearable);
-                        // Clear all staggers the rows so they read as closing one by one.
-                        property <duration> stagger: card.clearing ? min(i, 6) * 40ms : 0ms;
-                        function leave(to: length) {
-                            self.exit-x = to;
-                            self.leaving = true;
-                            done.running = true;
-                        }
-                        enabled: n.clearable && root.replying != n.id && !self.out;
-                        handle-swipe-left: true;
-                        handle-swipe-right: true;
-                        swiped => {
-                            let dx = self.current-position.x - self.pressed-position.x;
-                            if abs(dx) > self.width * 0.4 { self.leave(dx > 0 ? self.width : -self.width); }
-                        }
-                        done := Timer {
-                            interval: 240ms;
-                            running: false;
-                            triggered => { self.running = false; root.dismiss-notice(n.id); }
-                        }
-                        // The handler is not a layout: it takes its height from the row explicitly.
-                        min-height: self.out ? 0 : row.min-height;
-                        preferred-height: self.out ? 0 : row.preferred-height;
-                        animate min-height, preferred-height { duration: 200ms; delay: self.stagger + 60ms; easing: ease-in; }
-                        // Clips the row while its height closes, so it never paints over the next one.
-                        Rectangle {
-                        clip: true;
-                        row := HorizontalLayout {
-                        y: 0;
-                        height: self.preferred-height;
-                        x: swipe.leaving ? swipe.exit-x : swipe.out ? swipe.width : swipe.offset;
-                        // No lag while the finger drags; animate the snap back and the exit.
-                        animate x { duration: swipe.swiping ? 0ms : 180ms; delay: swipe.stagger; easing: ease-in; }
-                        width: parent.width;
-                        opacity: swipe.out ? 0 : 1 - min(0.7, abs(swipe.offset) / max(1px, swipe.width));
-                        animate opacity { duration: 180ms; delay: swipe.stagger; }
-                        // Grouped: with the avatar padding below, the 28 px avatar centres under the 36 px
-                        // header icon and the row text starts where the header text does.
-                        spacing: g.notices.length > 1 ? 8px : 12px;
-                        // The phone's picture (sender photo or app icon), round like Android, with
-                        // the app as a badge. Without one: the app mark fills the circle.
-                        // Wrapped: a fixed-height child would cap the whole row at 40 px.
-                        VerticalLayout {
-                        alignment: start;
-                        padding-left: g.notices.length > 1 ? 4px : 0px;
-                        padding-right: self.padding-left;
-                        avatar := Rectangle {
-                            // Under a group header the rows step down in size; alone, the row is the header.
-                            property <length> side: g.notices.length > 1 ? 28px : 40px;
-                            width: self.side; height: self.side;
-                            if n.artwork.width > 0: Rectangle {
-                                border-radius: avatar.side / 2;
-                                clip: true;
-                                Image { source: n.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
-                            }
-                            // Badge only with a brand mark: a generic bell over the app's own icon says nothing.
-                            if n.artwork.width > 0 && (g.app.to-lowercase() == "whatsapp" || g.app.to-lowercase() == "instagram"): AppMark {
-                                app: g.app; glyph: avatar.side / 4;
-                                width: avatar.side * 0.45; height: self.width; x: avatar.side - self.width + 4px; y: self.x;
-                                border-radius: self.width / 2; border-width: 2px; border-color: Theme.card;
-                            }
-                            if n.artwork.width == 0: AppMark { app: g.app; glyph: avatar.side / 2; border-radius: avatar.side / 2; }
-                        }
-                        }
-                        VerticalLayout {
-                        spacing: 6px;
-                        horizontal-stretch: 1;
-                        alignment: start;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Heading { text: n.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; max-width: 300px; }
-                            if g.notices.length == 1 && g.app != n.title: Caption { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
-                            if n.time != "": Caption { text: "· " + n.time; vertical-alignment: center; horizontal-stretch: 0; }
-                            Rectangle { horizontal-stretch: 1; }
-                            // Quiet: swipe is the main way, the button keeps it reachable by mouse and keyboard.
-                            if n.clearable: IconButton {
-                                label: "Dismiss " + n.title;
-                                icon: IconSet.X;
-                                size: 14px;
-                                tint: Theme.fg2;
-                                clicked => { swipe.leave(swipe.width); }
-                            }
-                        }
-                        // Chat apps: bubbles, the phone owner's replies on the right, like the chat itself.
-                        if n.lines.length > 0: VerticalLayout {
-                            spacing: 4px;
-                            for l in n.lines: HorizontalLayout {
-                                alignment: l.mine ? end : start;
-                                Rectangle {
-                                    preferred-width: min(360px, max(l.image ? 20px : line-size.preferred-width, sender-size.preferred-width) + 20px);
-                                    min-width: 0;
-                                    horizontal-stretch: 0;
-                                    line-size := Text { text: l.text; visible: false; }
-                                    sender-size := Text { text: l.sender; font-size: 12px; font-weight: 600; visible: false; }
-                                    border-radius: 12px;
-                                    background: l.mine ? Theme.accent : Theme.line;
-                                    accessible-role: text;
-                                    accessible-label: (l.mine ? "You" : l.sender != "" ? l.sender : n.title) + ": " + (l.image ? "Image" : l.text);
-                                    VerticalLayout {
-                                        padding: 8px; padding-left: 10px; padding-right: 10px; spacing: 2px;
-                                        if l.sender != "": Text { text: l.sender; font-size: 12px; font-weight: 600; color: Theme.fg; accessible-role: none; }
-                                        if l.image: HorizontalLayout {
-                                            alignment: start;
-                                            Icon { icon: IconSet.Image; size: 20px; tint: l.mine ? white : Theme.fg; }
-                                        }
-                                        if !l.image: Text { text: l.text; wrap: word-wrap; color: l.mine ? white : Theme.fg; accessible-role: none; }
-                                    }
-                                }
-                            }
-                        }
-                        // Long bodies stop at about three lines and fade out; a click shows the whole text.
-                        if n.lines.length == 0: clamp := Pressable {
-                            property <length> limit: 54px;
-                            property <bool> open: root.open-notice == n.id;
-                            enabled: body.preferred-height > self.limit;
-                            height: self.open ? body.preferred-height : min(body.preferred-height, self.limit);
-                            border-radius: 4px;
-                            clip: true;
-                            accessible-role: button;
-                            accessible-label: !self.enabled ? n.body : self.open ? "Show less" : "Show full text";
-                            accessible-expandable: self.enabled;
-                            accessible-expanded: self.open;
-                            clicked => { root.open-notice = self.open ? "" : n.id; }
-                            body := Text {
-                                y: 0;
-                                width: parent.width;
-                                text: n.body;
-                                color: Theme.fg2;
-                                wrap: word-wrap;
-                            }
-                            if !clamp.open && body.preferred-height > clamp.limit: Rectangle {
-                                y: clamp.height - self.height;
-                                height: 24px;
-                                background: @linear-gradient(180deg, Theme.card.transparentize(100%) 0%, Theme.card 100%);
-                            }
-                        }
-                        // Actions sit under the text, like Android, so long bodies keep the full width.
-                        if root.replying != n.id && (n.reply-id != "" || n.action != ""): HorizontalLayout {
-                            alignment: start;
-                            spacing: 6px;
-                            if n.reply-id != "": TextButton { text: "Reply"; tone: ButtonTone.primary; clicked => { root.reply = ""; root.replying = n.id; } }
-                            if n.action != "": TextButton { text: n.action; clicked => { root.notice-action(n.id, n.action); } }
-                        }
-                        if root.replying == n.id: HorizontalLayout {
-                            spacing: 6px;
-                            opacity: 0;
-                            init => { self.opacity = 1; }
-                            animate opacity { duration: Theme.smooth; easing: ease-out; }
-                            Field { hint: "Reply…"; label: "Reply to " + n.title; text <=> root.reply; }
-                            TextButton { text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.replying = ""; } }
-                            TextButton { text: "Send"; tone: ButtonTone.primary; enabled: root.reply != ""; clicked => { root.reply-to-notice(n.reply-id, root.reply); root.replying = ""; } }
-                        }
-                        }
-                        }
-                        }
-                        }
-                    }
-                }
-            }
-            }
-            }
-        }
-    }
-}
-
-component FilesPane inherits ScrollView {
-    in property <[Transfer]> transfers;
-    in property <string> device-name;
-    in property <bool> can-browse;
-    callback action(DeviceAction);
-    callback open-folder(string);
-    VerticalLayout {
-        padding: 20px; spacing: 12px; alignment: start;
-        HorizontalLayout {
-            spacing: 8px; alignment: start;
-            IconButton {
-                label: "Send files";
-                icon: IconSet.Send;
-                size: 22px; width: 48px; height: 48px;
-                background: self.pressed ? Theme.button-primary : self.hovered ? Theme.accent : Theme.button-primary;
-                animate background { duration: Theme.quick; }
-                tint: white;
-                clicked => { root.action(DeviceAction.send-files); }
-            }
-            if root.can-browse: TextButton { text: "Browse Phone Storage…"; clicked => { root.action(DeviceAction.browse-storage); } }
-        }
-        Heading { text: "Transfers"; }
-        Caption { text: "Files received from " + root.device-name + " will be saved to Downloads."; wrap: word-wrap; }
-        if root.transfers.length == 0: EmptyState {
-            icon: IconSet.Folder;
-            title: "No transfers yet";
-            hint: "Send files to this device to start a transfer.";
-        }
-        if root.transfers.length > 0: Card {
-            VerticalLayout {
-                for t[i] in root.transfers: VerticalLayout {
-                    if i > 0: Divider { }
-                    TransferRow { item: t; open-folder(path) => { root.open-folder(path); } }
-                }
-            }
-        }
-    }
-}
-
-struct CommandPreview { id: string, name: string, detail: string }
-
-component CommandsPane inherits ScrollView {
-    in property <string> device-name;
-    in property <[CommandPreview]> commands;
-    callback run-command(string);
-    VerticalLayout {
-        padding: 20px; spacing: 12px; alignment: start;
-        Heading { text: "On this computer"; }
-        Caption { text: "Commands you make available to " + root.device-name + ". Only share commands you trust."; wrap: word-wrap; }
-        if root.commands.length == 0: EmptyState {
-            icon: IconSet.SquareTerminal;
-            title: "No commands yet";
-            hint: "Commands shared with this device will appear here.";
-        }
-        if root.commands.length > 0: Card {
-            VerticalLayout {
-                for c[i] in root.commands: VerticalLayout {
-                    if i > 0: Divider { }
-                    HorizontalLayout {
-                        padding: 12px; spacing: 8px;
-                        Icon {
-                            icon: IconSet.SquareTerminal;
-                            y: (parent.height - self.height) / 2;
-                        }
-                        VerticalLayout {
-                            alignment: center; spacing: 4px;
-                            Heading { text: c.name; }
-                            Caption { text: c.detail; }
-                        }
-                        TextButton { width: 72px; text: "Run"; accessible-label: "Run " + c.name; clicked => { root.run-command(c.id); } }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// Find a device to pair: by scanning the network, or by IP address.
-// The app scans only while this is open.
-component ConnectDialog inherits Rectangle {
-    in property <[Nearby]> nearby;
-    in property <LucideIcon> phone;
-    in-out property <int> tab;
-    in-out property <string> error;
-    callback close();
-    callback pair(string);
-    callback connect-address(string);
-    property <string> address;
-    background: #00000080;
-    // Fades in; the card grows from 96%, so the dialog appears instead of popping.
-    opacity: 0;
-    init => { self.opacity = 1; card.transform-scale = 1; }
-    animate opacity { duration: Theme.smooth; easing: ease-out; }
-    // A click on the backdrop closes; clicks on the card stay on the card.
-    TouchArea { clicked => { root.close(); } }
-    card := Rectangle {
-        transform-scale: 0.96;
-        animate transform-scale { duration: Theme.smooth; easing: ease-out; }
-        width: min(440px, root.width - 40px);
-        height: 380px;
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
-        background: Theme.bg;
-        border-radius: 12px;
-        border-width: 1px;
-        border-color: Theme.line;
-        accessible-role: groupbox;
-        accessible-label: "Connect a device";
-        TouchArea { }
-        VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
-            HorizontalLayout {
-                vertical-stretch: 0;
-                Heading { text: "Connect a Device"; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; }
-                TextButton { text: "Close"; tone: ButtonTone.quiet; clicked => { root.close(); } }
-            }
-            HorizontalLayout {
-                vertical-stretch: 0;
-                spacing: 6px;
-                alignment: start;
-                TextButton { text: "Scan"; tone: root.tab == 0 ? ButtonTone.primary : ButtonTone.secondary; clicked => { root.tab = 0; } }
-                TextButton { text: "Manual"; tone: root.tab == 1 ? ButtonTone.primary : ButtonTone.secondary; clicked => { root.tab = 1; root.error = ""; } }
-            }
-            if root.tab == 0: VerticalLayout {
-                vertical-stretch: 1;
-                spacing: 8px;
-                if root.nearby.length == 0: VerticalLayout {
-                    alignment: center;
-                    spacing: 12px;
-                    HorizontalLayout {
-                        alignment: center;
-                        Spinner { indeterminate: true; width: 32px; height: 32px; accessible-label: "Searching"; }
-                    }
-                    Text { text: "Searching…"; color: Theme.fg; font-size: 14px; horizontal-alignment: center; }
-                    Text { text: "Open KDE Connect on the other device."; color: Theme.fg2; horizontal-alignment: center; wrap: word-wrap; }
-                }
-                if root.nearby.length > 0: ScrollView {
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: 4px;
-                        for n in root.nearby: HorizontalLayout {
-                            padding: 6px;
-                            spacing: 10px;
-                            Icon { icon: root.phone; size: 20px; y: (parent.height - self.height) / 2; }
-                            Text { text: n.name; color: Theme.fg; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                            TextButton { text: "Pair"; tone: ButtonTone.primary; accessible-label: "Pair with " + n.name; clicked => { root.pair(n.id); } }
-                        }
-                    }
-                }
-            }
-            if root.tab == 1: VerticalLayout {
-                vertical-stretch: 1;
-                spacing: 8px;
-                alignment: start;
-                Text { text: "Enter the other device's IP address."; color: Theme.fg2; wrap: word-wrap; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Field {
-                        hint: "192.168.1.20";
-                        label: "IP address";
-                        text <=> root.address;
-                        accepted => { if root.address != "" { root.connect-address(root.address); } }
-                    }
-                    TextButton { text: "Connect"; tone: ButtonTone.primary; enabled: root.address != ""; clicked => { root.connect-address(root.address); } }
-                }
-                if root.error != "": Caption { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
-            }
-        }
-    }
-}
 
 export component MainWindow inherits Window {
     title: "Lasso";
@@ -1302,79 +63,35 @@ export component MainWindow inherits Window {
     callback dismiss-group(string);
     callback reply-to-notice(string, string);
     callback run-command(string);
-    in property <[CommandPreview]> commands: [
-        { id: "lock-screen", name: "Lock screen", detail: "Lock this computer" },
-        { id: "pause-media", name: "Pause media", detail: "Pause playback on this computer" },
-    ];
+    in property <[CommandPreview]> commands: Preview.commands;
     // Dev only: force a scheme for screenshots.
     public function set-dark(dark: bool) {
         Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
     }
 
-    in-out property <[Device]> devices: [
-        { name: "Pixel 9 Pro", connected: true, battery: 82, charging: true, network: "5G" },
-        { name: "Galaxy Tab S9", tablet: true, connected: true, battery: 47 },
-        { name: "OnePlus 12", last-seen: "Last seen 5 hours ago" },
-    ];
+    in-out property <[Device]> devices: Preview.devices;
     // Unread counts per device, in `pages` order.
-    in-out property <[[int]]> badges: [[1, 1, 0], [0, 0, 0], []];
-    in-out property <[Nearby]> nearby: [{ id: "preview-nearby", name: "Nothing Phone (2)" }];
-    in-out property <[Transfer]> transfers: [
-        { name: "IMG_2041.HEIC", detail: "From Pixel 9 Pro · 2.1 MB of 3.4 MB", progress: 0.61 },
-        { name: "Quarterly Report.pdf", detail: "To Pixel 9 Pro · 15.4 MB · 15 minutes ago", progress: 1, done: true, path: "/home/me/Documents/Quarterly Report.pdf" },
-        { name: "Boarding Pass.pdf", detail: "From Pixel 9 Pro · 820 KB · 1 hour ago", progress: 1, done: true, path: "/home/me/Downloads/Boarding Pass.pdf" },
-    ];
+    in-out property <[[int]]> badges: Preview.badges;
+    in-out property <[Nearby]> nearby: Preview.nearby;
+    in-out property <[Transfer]> transfers: Preview.transfers;
     in-out property <string> preview-feedback;
-    in property <[Conversation]> conversations: selected-device == 0 ? preview-conversations : [];
+    in property <[Conversation]> conversations: selected-device == 0 ? Preview.conversations : [];
+    in-out property <int> conversation-selection;
+    in property <string> conversations-device;
     // True until the phone sent its conversation list.
     in property <bool> conversations-loading;
     in property <[string]> sims: selected-device == 0 ? ["SIM 1", "SIM 2"] : [];
     in property <bool> can-browse-storage: selected-device == 0;
-    property <[Conversation]> preview-conversations: [
-        { thread: 1, name: "Alex Rivera", initials: "AR", avatar: "contact", number: "+1 202 555 0101", time: "4:17 PM", unread: 1, more: true,
-            preview: "Save me a seat", messages: [
-                { day: "Yesterday", body: "Did the slides come through?" },
-                { body: "Yep, opening them now.", sent: true },
-                { day: "Today", body: "Are we still on for 4?" },
-                { body: "Running ten minutes late. Save me a seat.", sent: true },
-            ] },
-        { thread: 2, name: "+1 202 555 0102", avatar: "person", number: "+1 202 555 0102", time: "2:18 PM",
-            preview: "Call me when you land", messages: [{ day: "Today", body: "Call me when you land." }] },
-        { thread: 3, name: "PermataBank", avatar: "sender", number: "PermataBank", time: "Yesterday", loading: true,
-            preview: "Selamat, rekening kamu telah aktif.", messages: [] },
-    ];
-    in-out property <[NoticeGroup]> notices: selected-device == 0 ? preview-notices : tablet-notices;
-    property <[NoticeGroup]> preview-notices: [
-        { app: "WhatsApp", time: "Now", clearable: true, expanded: true, artwork: @image-url("notification-avatar.svg"), notices: [
-            { id: "chat", app: "WhatsApp", title: "Alex Rivera", body: "Are we still on for 4?", time: "Now", reply-id: "alex", action: "Mark as read", clearable: true,
-                artwork: @image-url("notification-avatar.svg") },
-            { id: "chat-2", app: "WhatsApp", title: "Mom", body: "Call me when you land.", time: "2 min ago", reply-id: "mom", clearable: true },
-            { id: "chat-3", app: "WhatsApp", title: "Sam Chen", body: "Photos from Saturday are in the group.", time: "1 h ago", reply-id: "sam", clearable: true,
-                lines: [
-                    { text: "Did you get the photos?" },
-                    { image: true },
-                    { text: "Yes, they look great!", mine: true },
-                    { text: "Photos from Saturday are in the group." },
-                ] },
-        ] },
-        { app: "Calendar", time: "15 min ago", clearable: true, notices: [
-            { id: "design-review", app: "Calendar", title: "Design review", body: "Starts in 15 minutes.", time: "15 min ago", clearable: true },
-        ] },
-        { app: "Gmail", time: "20 min ago", clearable: true, notices: [
-            { id: "mail-1", app: "Gmail", title: "Priya Nair", body: "Quarterly report draft\nHi team, the draft is in the shared folder. Please review sections 2 and 3 before Friday. I added the new sales numbers, the updated forecast and a short summary of the open risks. Comments in the document are fine; I will merge them on Thursday evening. Thanks!", time: "20 min ago", clearable: true },
-        ] },
-    ];
-    property <[NoticeGroup]> tablet-notices: [
-        { app: "Calendar", time: "Now", notices: [{ id: "project-review", app: "Calendar", title: "Project review", body: "Tomorrow at 10:00 AM.", time: "Now", clearable: true }] },
-        { app: "Files", time: "5 min ago", notices: [{ id: "download", app: "Files", title: "Download complete", body: "Notes.pdf is ready.", time: "5 min ago", clearable: true }] },
-        { app: "Settings", time: "1 h ago", notices: [{ id: "update", app: "Settings", title: "System update", body: "An update is ready to install.", time: "1 h ago" }] },
-    ];
+    in-out property <[NoticeGroup]> notices: selected-device == 0 ? Preview.phone-notices : Preview.tablet-notices;
     in property <[Transfer]> device-transfers: selected-device == 0 ? transfers : [];
     in-out property <int> selected-device: 0;
     // 0 is the overview, n is pages[n - 1].
     in-out property <int> selected-section: 0;
     changed selected-device => { root.preview-feedback = ""; root.selection-changed(); }
-    changed selected-section => { root.preview-feedback = ""; }
+    changed selected-section => {
+        root.preview-feedback = "";
+        if root.selected-section != 1 { root.conversation-selection = 0; }
+    }
     in-out property <bool> playing: true;
     in property <bool> has-media: true;
     in property <string> track-title: "Midnight City";
@@ -1405,12 +122,6 @@ export component MainWindow inherits Window {
         triggered => { root.position-ms = min(root.length-ms, root.position-ms + 1000); }
     }
 
-    // ms -> "m:ss"
-    function clock(ms: float) -> string {
-        let s = floor(max(0, ms) / 1000);
-        floor(s / 60) + ":" + (mod(s, 60) < 10 ? "0" : "") + mod(s, 60)
-    }
-
     property <[Section]> pages: [
         { title: "Messages", icon: IconSet.MessageCircle },
         { title: "Files", icon: IconSet.Folder },
@@ -1419,435 +130,165 @@ export component MainWindow inherits Window {
     property <Device> device: devices[selected-device];
     property <LucideIcon> phone: IconSet.Smartphone;
     property <LucideIcon> tablet: IconSet.Tablet;
-    // True while the sidebar lists every device to switch between.
-    property <bool> picking-device;
-    // True while the sidebar asks to confirm unpairing the selected device.
-    property <bool> confirm-unpair;
 
     HorizontalLayout {
-        // Sidebar
+        Sidebar {
+            devices: root.devices;
+            device: root.device;
+            badges: root.badges;
+            pages: root.pages;
+            phone: root.phone;
+            tablet: root.tablet;
+            selected-device <=> root.selected-device;
+            selected-section <=> root.selected-section;
+            action(kind) => {
+                root.action(kind);
+                if kind == DeviceAction.unpair && !root.live { root.preview-feedback = "Unpairing is not connected in this preview."; }
+            }
+            connect-device => { root.connect-error = ""; root.connecting = true; }
+        }
+
         Rectangle {
-            width: 260px;
-            background: Theme.sidebar;
+            background: Theme.panel;
             VerticalLayout {
-                padding: 16px;
-                padding-top: 24px;
-                spacing: 4px;
-                // Device header grid: device icon (rings the phone) and name on row 0, the status line on row 1.
-                // With more than one device the name opens the device list.
-                GridLayout {
-                    spacing-vertical: 8px;
-                    // Puts the icon at 12px, in line with the status row.
-                    padding-left: 4px;
-                    padding-bottom: 12px;
-                    IconButton {
-                        row: 0;
-                        col: 0;
-                        label: "Ring phone";
-                        icon: root.device.tablet ? root.tablet : root.phone;
-                        size: 24px;
-                        // The tint also shows the connection; offline there is nothing to ring.
-                        tint: root.device.connected ? Theme.accent-fg : Theme.fg2;
-                        enabled: root.device.connected;
-                        clicked => { root.action(DeviceAction.find); }
-                    }
-                    Pressable {
-                        row: 0;
-                        col: 1;
-                        height: 40px;
-                        horizontal-stretch: 1;
-                        border-radius: 12px;
-                        enabled: root.devices.length > 1;
-                        background: self.hovered ? Theme.hover : transparent;
-                        animate background { duration: Theme.quick; }
-                        accessible-role: button;
-                        accessible-label: root.devices.length == 0 ? "No devices" : root.device.name + ", " + (root.device.connected ? "Connected" : root.device.last-seen);
-                        accessible-expandable: root.devices.length > 1;
-                        accessible-expanded: root.picking-device;
-                        clicked => { root.picking-device = !root.picking-device; }
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            spacing: 8px;
-                            FadeText { text: root.devices.length == 0 ? "No devices" : root.device.name; font-size: 18px; font-weight: 600; fade-to: Theme.sidebar; y: (parent.height - self.height) / 2; }
-                            if root.devices.length > 1: Icon {
-                                icon: IconSet.ChevronDown;
-                                transform-rotation: root.picking-device ? 180deg : 0deg;
-                                animate transform-rotation { duration: Theme.smooth; easing: ease-in-out; }
-                                size: 16px;
-                                y: (parent.height - self.height) / 2;
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        row: 1;
-                        col: 0;
-                        colspan: 2;
-                        // Fixed, so the row neither stretches while the phone has sent no status yet
-                        // nor jumps when it arrives.
-                        height: 16px;
-                        padding-left: 8px;
-                        spacing: 12px;
-                        alignment: start;
-                        // Connected is shown by the device icon tint; only the offline state needs text.
-                        if root.devices.length > 0 && !root.device.connected: Stat { icon: IconSet.Wifi; text: root.device.last-seen; }
-                        if root.device.connected && root.device.network != "": Stat { icon: IconSet.SignalHigh; text: root.device.network; }
-                        if root.device.connected && root.device.battery >= 0: Stat {
-                            icon: root.device.charging ? IconSet.BatteryCharging : IconSet.BatteryMedium;
-                            text: root.device.battery + "%";
-                            accessible-role: text;
-                            accessible-label: "Battery " + root.device.battery + "%" + (root.device.charging ? ", charging" : "");
-                            tint: root.device.battery <= 15 && !root.device.charging ? Theme.danger : Theme.fg2;
-                        }
-                    }
-                }
-                if root.picking-device: VerticalLayout {
-                    spacing: 2px;
-                    opacity: 0;
-                    init => { self.opacity = 1; }
-                    animate opacity { duration: Theme.smooth; easing: ease-out; }
-                    padding-bottom: 8px;
-                    for d[i] in root.devices: NavRow {
-                        title: d.name + (d.connected ? "" : " (offline)");
-                        icon: d.tablet ? root.tablet : root.phone;
-                        selected: root.selected-device == i;
-                        clicked => { root.selected-device = i; root.picking-device = false; root.confirm-unpair = false; }
-                    }
-                    Divider { }
-                }
-                Rectangle { height: 12px; }
-                NavRow {
-                    title: "Home";
-                    icon: IconSet.House;
-                    selected: root.selected-section == 0;
-                    clicked => { root.selected-section = 0; }
-                }
-                for s[j] in root.pages: NavRow {
-                    title: s.title;
-                    icon: s.icon;
-                    badge: root.badges[root.selected-device][j];
-                    selected: root.selected-section == j + 1;
-                    clicked => { root.selected-section = j + 1; }
-                }
-                Rectangle { vertical-stretch: 1; }
-                if root.devices.length > 0 && !root.confirm-unpair: NavRow {
-                    title: "Unpair";
-                    icon: IconSet.Unlink;
-                    accessible-role: button;
-                    accessible-label: "Unpair " + root.device.name;
-                    clicked => { root.confirm-unpair = true; }
-                }
-                if root.confirm-unpair: VerticalLayout {
+                for r in root.pair-requests: HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 20px;
                     spacing: 8px;
                     opacity: 0;
                     init => { self.opacity = 1; }
                     animate opacity { duration: Theme.smooth; easing: ease-out; }
-                    padding-bottom: 8px;
-                    Caption { text: "Unpair " + root.device.name + "? It must pair again to connect."; wrap: word-wrap; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-                        TextButton { text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.confirm-unpair = false; } }
-                        TextButton {
-                            text: "Unpair";
-                            tone: ButtonTone.primary;
-                            accessible-label: "Confirm unpair " + root.device.name;
-                            clicked => {
-                                root.confirm-unpair = false;
-                                root.action(DeviceAction.unpair);
-                                if !root.live { root.preview-feedback = "Unpairing is not connected in this preview."; }
-                            }
+                    Text {
+                        text: r.name + " wants to pair with this computer.";
+                        color: Theme.fg;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+                    TextButton { icon: IconSet.X; text: "Reject"; accessible-label: "Reject pairing with " + r.name; clicked => { root.reject-pairing(r.id); } }
+                    TextButton { icon: IconSet.Check; text: "Accept"; tone: ButtonTone.primary; accessible-label: "Accept pairing with " + r.name; clicked => { root.accept-pairing(r.id); } }
+                }
+
+                if root.devices.length > 0 && !root.device.connected: EmptyState {
+                    icon: root.device.tablet ? root.tablet : root.phone;
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.smooth; easing: ease-out; }
+                    title: "Device offline";
+                    hint: "Lasso reconnects when " + root.device.name + " is on the same network with KDE Connect open.";
+                }
+                if root.selected-section == 1 && root.device.connected: MessagesPane {
+                    conversations: root.conversations;
+                    selection <=> root.conversation-selection;
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.smooth; easing: ease-out; }
+                    sims: root.sims;
+                    loading: root.conversations-loading;
+                    send-message(number, body, sim) => {
+                        root.send-message(number, body, sim);
+                        if !root.live { root.preview-feedback = "Sending texts is not connected in this preview."; }
+                    }
+                    open-attachment(id) => {
+                        root.open-attachment(id);
+                        if !root.live { root.preview-feedback = "Attachment download is not connected in this preview."; }
+                    }
+                    open-thread(thread) => { root.open-thread(thread); }
+                    load-older(thread) => { root.load-older(thread); }
+                }
+                if root.selected-section == 2 && root.device.connected: FilesPane {
+                    device-name: root.device.name;
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.smooth; easing: ease-out; }
+                    transfers: root.device-transfers;
+                    can-browse: root.can-browse-storage;
+                    open-folder(path) => {
+                        root.open-folder(path);
+                        if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
+                    }
+                    action(kind) => {
+                        root.action(kind);
+                        if !root.live {
+                            root.preview-feedback = kind == DeviceAction.browse-storage
+                                ? "Phone storage browsing is not connected in this preview."
+                                : "File sending is not connected in this preview.";
                         }
                     }
                 }
-                Divider { }
-                Rectangle { height: 8px; }
-                NavRow {
-                    title: "Connect";
-                    icon: IconSet.CirclePlus;
-                    accessible-role: button;
-                    clicked => { root.connect-error = ""; root.connecting = true; }
-                }
-            }
-        }
-
-        // Detail
-        Rectangle {
-            background: Theme.panel;
-        VerticalLayout {
-            for r in root.pair-requests: HorizontalLayout {
-                padding: 10px;
-                padding-left: 20px;
-                spacing: 8px;
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: Theme.smooth; easing: ease-out; }
-                Text {
-                    text: r.name + " wants to pair with this computer.";
-                    color: Theme.fg;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    wrap: word-wrap;
-                }
-                TextButton { text: "Reject"; accessible-label: "Reject pairing with " + r.name; clicked => { root.reject-pairing(r.id); } }
-                TextButton { text: "Accept"; tone: ButtonTone.primary; accessible-label: "Accept pairing with " + r.name; clicked => { root.accept-pairing(r.id); } }
-            }
-
-            if root.devices.length > 0 && !root.device.connected: EmptyState {
-                icon: root.device.tablet ? root.tablet : root.phone;
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: Theme.smooth; easing: ease-out; }
-                title: "Device offline";
-                hint: "Lasso reconnects when " + root.device.name + " is on the same network with KDE Connect open.";
-            }
-            if root.selected-section == 1 && root.device.connected: MessagesPane {
-                conversations: root.conversations;
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: Theme.smooth; easing: ease-out; }
-                sims: root.sims;
-                loading: root.conversations-loading;
-                send-message(number, body, sim) => {
-                    root.send-message(number, body, sim);
-                    if !root.live { root.preview-feedback = "Sending texts is not connected in this preview."; }
-                }
-                open-attachment(id) => {
-                    root.open-attachment(id);
-                    if !root.live { root.preview-feedback = "Attachment download is not connected in this preview."; }
-                }
-                open-thread(thread) => { root.open-thread(thread); }
-                load-older(thread) => { root.load-older(thread); }
-            }
-            if root.selected-section == 2 && root.device.connected: FilesPane {
-                device-name: root.device.name;
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: Theme.smooth; easing: ease-out; }
-                transfers: root.device-transfers;
-                can-browse: root.can-browse-storage;
-                open-folder(path) => {
-                    root.open-folder(path);
-                    if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
-                }
-                action(kind) => {
-                    root.action(kind);
-                    if !root.live {
-                        root.preview-feedback = kind == DeviceAction.browse-storage
-                            ? "Phone storage browsing is not connected in this preview."
-                            : "File sending is not connected in this preview.";
+                if root.selected-section == 3 && root.device.connected: CommandsPane {
+                    device-name: root.device.name;
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.smooth; easing: ease-out; }
+                    commands: root.commands;
+                    run-command(id) => {
+                        root.run-command(id);
+                        if !root.live { root.preview-feedback = "Commands do not run in this preview."; }
                     }
                 }
-            }
-            if root.selected-section == 3 && root.device.connected: CommandsPane {
-                device-name: root.device.name;
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: Theme.smooth; easing: ease-out; }
-                commands: root.commands;
-                run-command(id) => {
-                    root.run-command(id);
-                    if !root.live { root.preview-feedback = "Commands do not run in this preview."; }
+                if root.preview-feedback != "": HorizontalLayout {
+                    padding: 10px; spacing: 8px;
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.smooth; easing: ease-out; }
+                    Caption { text: root.preview-feedback; vertical-alignment: center; wrap: word-wrap; }
+                    TextButton { icon: IconSet.X; text: "Close"; tone: ButtonTone.quiet; accessible-label: "Close message"; clicked => { root.preview-feedback = ""; } }
                 }
-            }
-            if root.preview-feedback != "": HorizontalLayout {
-                padding: 10px; spacing: 8px;
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: Theme.smooth; easing: ease-out; }
-                Caption { text: root.preview-feedback; vertical-alignment: center; wrap: word-wrap; }
-                TextButton { text: "Close"; tone: ButtonTone.quiet; accessible-label: "Close message"; clicked => { root.preview-feedback = ""; } }
-            }
 
-            if root.selected-section == 0 && root.devices.length == 0: EmptyState {
-                icon: root.phone;
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: Theme.smooth; easing: ease-out; }
-                title: "No devices yet";
-                hint: "Open KDE Connect on your phone, on the same network, and pair it with this computer.";
-            }
-            if root.selected-section == 0 && root.devices.length > 0 && root.device.connected: ScrollView {
-                opacity: 0;
-                init => { self.opacity = 1; }
-                animate opacity { duration: Theme.smooth; easing: ease-out; }
-                VerticalLayout {
-                        padding-left: 24px;
-                        padding-right: 24px;
-                        // The media card hangs from the top edge like a notch.
-                        padding-top: root.has-media ? 0 : 16px;
-                        padding-bottom: 28px;
-                        spacing: 20px;
-                        alignment: start;
+                if root.selected-section == 0 && root.devices.length == 0: EmptyState {
+                    icon: root.phone;
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.smooth; easing: ease-out; }
+                    title: "No devices yet";
+                    hint: "Open KDE Connect on your phone, on the same network, and pair it with this computer.";
+                }
+                if root.selected-section == 0 && root.devices.length > 0 && root.device.connected: HomePane {
+                    has-media: root.has-media;
+                    notices: root.notices;
+                    transfers: root.device-transfers;
+                    notice-action(id, label) => {
+                        root.notice-action(id, label);
+                        if !root.live { root.preview-feedback = "Notification actions are not connected in this preview."; }
+                    }
+                    dismiss-group(app) => {
+                        root.dismiss-group(app);
+                        if !root.live { root.preview-feedback = "Dismissing phone notifications is not connected in this preview."; }
+                    }
+                    dismiss-notice(id) => {
+                        root.dismiss-notice(id);
+                        if !root.live { root.preview-feedback = "Dismissing phone notifications is not connected in this preview."; }
+                    }
+                    reply-to-notice(id, body) => {
+                        root.reply-to-notice(id, body);
+                        if !root.live { root.preview-feedback = "Notification replies are not connected in this preview."; }
+                    }
+                    open-folder(path) => {
+                        root.open-folder(path);
+                        if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
+                    }
 
-                        // Now Playing
-                        if root.device.connected && root.has-media: Card {
-                            border-top-left-radius: 0;
-                            border-top-right-radius: 0;
-                            // Concave corners that curve the card into the top edge. Each is a square of
-                            // the same picture; a panel-coloured quarter disc then cuts the curve.
-                            CoverArt { x: -16px; y: 0; width: 16px; height: 16px; background: Theme.card; art: root.track-art; tint: root.track-tint; shift: 0; full-width: parent.width + 32px; full-height: parent.height; }
-                            Path { x: -16px; y: 0; width: 16px; height: 16px; fill: Theme.panel; commands: "M 0 0 A 16 16 0 0 1 16 16 L 0 16 Z"; }
-                            CoverArt { x: parent.width; y: 0; width: 16px; height: 16px; background: Theme.card; art: root.track-art; tint: root.track-tint; shift: parent.width + 16px; full-width: parent.width + 32px; full-height: parent.height; }
-                            Path { x: parent.width; y: 0; width: 16px; height: 16px; fill: Theme.panel; commands: "M 16 0 A 16 16 0 0 0 0 16 L 16 16 Z"; }
-                            CoverArt {
-                                bottom-radius: 16px;
-                                art: root.track-art;
-                                tint: root.track-tint;
-                                shift: 16px;
-                                full-width: parent.width + 32px;
-                                full-height: parent.height;
-                            }
-                            VerticalLayout {
-                                padding: 24px;
-                                padding-bottom: 16px;
-                                spacing: 6px;
-                                HorizontalLayout {
-                                spacing: 20px;
-                                // Cover beside the title and seek bar; the controls row keeps the full width.
-                                if root.track-art.width > 0: Rectangle {
-                                    width: 112px;
-                                    height: 112px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 12px;
-                                    clip: true;
-                                    Image {
-                                        source: root.track-art;
-                                        width: parent.width;
-                                        height: parent.height;
-                                        image-fit: cover;
-                                        accessible-role: none;
-                                    }
-                                }
-                                VerticalLayout {
-                                spacing: 6px;
-                                // Long titles fade out instead of pushing the controls.
-                                FadeText { text: root.track-title; text-color: Theme.fg; font-size: 20px; font-weight: 600; }
-                                // Same colour as the title, so it stays readable over the cover art.
-                                FadeText { text: root.track-subtitle; text-color: Theme.fg.transparentize(25%); font-size: 14px; }
-                                Rectangle { height: 18px; }
-                                // Seek bar: `pos` / `length` from kdeconnect.mpris (ms); seeking sends SetPosition.
-                                seek := AccentSlider {
-                                    changed dragging => { root.seeking = self.dragging; }
-                                    value <=> root.position-ms;
-                                    maximum: root.length-ms;
-                                    step: 5000;
-                                    enabled: root.can-seek;
-                                    label: "Playback position";
-                                    value-text: root.clock(self.value) + " of " + root.clock(root.length-ms);
-                                    committed(v) => { root.seek(round(v)); }
-                                }
-                                HorizontalLayout {
-                                    Caption { text: root.clock(seek.value); font-size: 12px; }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Caption { text: root.clock(root.length-ms); font-size: 12px; }
-                                }
-                                }
-                                }
-                                // Two overlaid rows, so the transport sits at the card's centre
-                                // whatever the volume control's width.
-                                Rectangle {
-                                    height: 56px;
-                                    HorizontalLayout {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        alignment: center;
-                                        spacing: 16px;
-                                        // Shown only when the phone's player reports shuffle / repeat.
-                                        if root.can-shuffle: IconButton {
-                                            label: root.shuffle ? "Shuffle on" : "Shuffle off";
-                                            icon: IconSet.Shuffle;
-                                            tint: root.shuffle ? Theme.accent-fg : Theme.fg2;
-                                            y: (parent.height - self.height) / 2;
-                                            clicked => { root.shuffle = !root.shuffle; root.set-shuffle(root.shuffle); }
-                                        }
-                                        IconButton { label: "Previous"; icon: IconSet.SkipBack; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.action(DeviceAction.previous); } }
-                                        IconButton {
-                                            label: root.playing ? "Pause" : "Play";
-                                            icon: root.playing ? IconSet.Pause : IconSet.Play;
-                                            size: 24px;
-                                            width: 56px;
-                                            height: 56px;
-                                            border-radius: 28px;
-                                            background: self.pressed ? Theme.line : self.hovered ? Theme.selected : Theme.raised;
-                                            animate background { duration: Theme.quick; }
-                                            transform-scale: self.pressed ? 0.94 : 1;
-                                            animate transform-scale { duration: Theme.quick; easing: ease-out; }
-                                            clicked => { root.playing = !root.playing; root.play-pause(); }
-                                        }
-                                        IconButton { label: "Next"; icon: IconSet.SkipForward; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.action(DeviceAction.next); } }
-                                        // Off -> all -> one, like YouTube Music.
-                                        if root.loop-status != "": IconButton {
-                                            label: root.loop-status == "None" ? "Repeat off" : root.loop-status == "Track" ? "Repeat one" : "Repeat all";
-                                            icon: root.loop-status == "Track" ? IconSet.Repeat1 : IconSet.Repeat;
-                                            tint: root.loop-status == "None" ? Theme.fg2 : Theme.accent-fg;
-                                            y: (parent.height - self.height) / 2;
-                                            clicked => {
-                                                root.loop-status = root.loop-status == "None" ? "Playlist" : root.loop-status == "Playlist" ? "Track" : "None";
-                                                root.set-loop(root.loop-status);
-                                            }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        alignment: end;
-                                        spacing: 10px;
-                                        // The speaker icons say what this is; screen readers get the slider label.
-                                        Icon { icon: IconSet.Volume; size: 18px; tint: Theme.fg; y: (parent.height - self.height) / 2; }
-                                        AccentSlider {
-                                            // Short, so it clears the centred transport when shuffle and repeat show.
-                                            width: 100px;
-                                            y: (parent.height - self.height) / 2;
-                                            value <=> root.volume;
-                                            label: "Media volume";
-                                            committed(v) => { root.set-volume(round(v)); }
-                                        }
-                                        Icon { icon: IconSet.Volume2; size: 18px; tint: Theme.fg; y: (parent.height - self.height) / 2; }
-                                    }
-                                }
-                            }
-                        }
-
-                        if root.device.connected && root.notices.length > 0: NotificationsPane {
-                            groups: root.notices;
-                            notice-action(id, label) => {
-                                root.notice-action(id, label);
-                                if !root.live { root.preview-feedback = "Notification actions are not connected in this preview."; }
-                            }
-                            dismiss-group(app) => {
-                                root.dismiss-group(app);
-                                if !root.live { root.preview-feedback = "Dismissing phone notifications is not connected in this preview."; }
-                            }
-                            dismiss-notice(id) => {
-                                root.dismiss-notice(id);
-                                if !root.live { root.preview-feedback = "Dismissing phone notifications is not connected in this preview."; }
-                            }
-                            reply-to-notice(id, body) => {
-                                root.reply-to-notice(id, body);
-                                if !root.live { root.preview-feedback = "Notification replies are not connected in this preview."; }
-                            }
-                        }
-
-                        // Recent Files
-                        if root.device-transfers.length > 0: Card {
-                            accessible-role: groupbox;
-                            accessible-label: "Recent files";
-                            VerticalLayout {
-                                padding-top: 6px;
-                                padding-bottom: 6px;
-                                for t[i] in root.device-transfers: VerticalLayout {
-                                    if i > 0: HorizontalLayout { padding-left: 24px; padding-right: 24px; Divider { } }
-                                    TransferRow {
-                                        item: t;
-                                        open-folder(path) => {
-                                            root.open-folder(path);
-                                            if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    if root.device.connected && root.has-media: NowPlaying {
+                        track-title: root.track-title;
+                        track-subtitle: root.track-subtitle;
+                        track-art: root.track-art;
+                        track-tint: root.track-tint;
+                        can-shuffle: root.can-shuffle;
+                        shuffle <=> root.shuffle;
+                        loop-status <=> root.loop-status;
+                        volume <=> root.volume;
+                        length-ms: root.length-ms;
+                        position-ms <=> root.position-ms;
+                        can-seek: root.can-seek;
+                        playing <=> root.playing;
+                        dragging-changed(dragging) => { root.seeking = dragging; }
+                        action(kind) => { root.action(kind); }
+                        play-pause => { root.play-pause(); }
+                        seek(v) => { root.seek(v); }
+                        set-volume(v) => { root.set-volume(v); }
+                        set-shuffle(v) => { root.set-shuffle(v); }
+                        set-loop(v) => { root.set-loop(v); }
                     }
                 }
             }
@@ -1872,34 +313,5 @@ export component MainWindow inherits Window {
             // Accepted: show the Scan tab, where the device appears.
             if root.connect-error == "" { root.connect-tab = 0; }
         }
-    }
-}
-
-export component Tray inherits SystemTrayIcon {
-    icon: Palette.color-scheme == ColorScheme.dark ? @image-url("tray-dark.svg") : @image-url("tray-light.svg");
-    tooltip: "Lasso · " + device-line;
-    title: "Lasso";
-
-    in property <string> device-line: "Pixel 9 Pro · 82%";
-    in property <string> media-line: "Midnight City — M83";
-    in property <bool> has-device: true;
-
-    callback open();
-    callback quit();
-    callback action(DeviceAction);
-    callback connect-device();
-    clicked => { open(); }
-
-    Menu {
-        MenuItem { title: device-line; enabled: false; }
-        if has-device: MenuItem { title: "Find"; activated => { action(DeviceAction.find); } }
-        if has-device: MenuItem { title: "Send File…"; activated => { action(DeviceAction.send-files); } }
-        if has-device: MenuItem { title: "Send Clipboard"; activated => { action(DeviceAction.clipboard); } }
-        if media-line != "": MenuSeparator { }
-        if media-line != "": MenuItem { title: media-line; enabled: false; }
-        MenuSeparator { }
-        MenuItem { title: "Connect a Device…"; activated => { connect-device(); } }
-        MenuItem { title: "Open Lasso"; activated => { open(); } }
-        MenuItem { title: "Quit"; activated => { quit(); } }
     }
 }

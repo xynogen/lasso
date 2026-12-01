@@ -1,12 +1,15 @@
 //! Engine events -> AppState -> window models, headless and without a network.
 
-use std::rc::Rc;
+mod support;
 
 use kdeconnect_core::{
-    device::{Device, DeviceId, DeviceState, PairState},
+    device::{DeviceId, DeviceState, PairState},
     event::{ConnectionEvent, RemoteCommand},
-    plugins::mpris::{Mpris, MprisPlayer, album_art_key},
-    plugins::notification::Notification,
+    plugins::{
+        mpris::{Mpris, MprisPlayer, album_art_key},
+        notification::Notification,
+        sms::{SmsMessage, SmsMessages},
+    },
     trust::TrustedDevice,
 };
 use lasso::{
@@ -14,21 +17,8 @@ use lasso::{
     state::{AppState, Changed},
     ui::{MainWindow, NoticeGroup},
 };
-use slint::{
-    Model, ModelRc, VecModel,
-    platform::{
-        Platform, PlatformError, WindowAdapter,
-        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
-    },
-};
-
-struct Headless(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(self.0.clone())
-    }
-}
+use slint::{Model, ModelRc, VecModel};
+use support::{TempFile, TestResult, connected, headless_window};
 
 const PNG_1X1: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -38,53 +28,85 @@ const PNG_1X1: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-fn notification(device: &str, id: &str, app: &str, cancel: bool) -> ConnectionEvent {
-    let n = Notification {
-        id: Some(id.into()),
-        app_name: Some(app.into()),
-        title: Some("Alex".into()),
-        text: Some("Are we still on for 4?".into()),
-        request_reply_id: Some("r1".into()),
-        is_clearable: Some(true),
-        is_cancel: Some(cancel),
-        ..Default::default()
-    };
-    ConnectionEvent::Notification((DeviceId(device.into()), n))
+fn phone_state() -> AppState {
+    let mut state = AppState::default();
+    state.apply(connected("p", "Pixel 9", PairState::Paired));
+    state
+}
+
+fn apply_and_refresh(ui: &MainWindow, state: &mut AppState, event: ConnectionEvent) {
+    let changed = state.apply(event);
+    live::refresh(ui, state, &changed);
+}
+
+fn notification(id: &str, app: &str, cancel: bool) -> ConnectionEvent {
+    ConnectionEvent::Notification((
+        DeviceId("p".into()),
+        Notification {
+            id: Some(id.into()),
+            app_name: Some(app.into()),
+            title: Some("Alex".into()),
+            text: Some("Are we still on for 4?".into()),
+            request_reply_id: Some("r1".into()),
+            is_clearable: Some(true),
+            is_cancel: Some(cancel),
+            ..Default::default()
+        },
+    ))
 }
 
 /// (app, notification IDs) per group, in display order.
 fn groups(ui: &MainWindow) -> Vec<(String, Vec<String>)> {
-    let groups = ui.get_notices();
-    (0..groups.row_count())
-        .filter_map(|i| groups.row_data(i))
-        .map(|g| {
-            let ids = (0..g.notices.row_count())
-                .filter_map(|i| g.notices.row_data(i))
-                .map(|n| n.id.to_string())
-                .collect();
-            (g.app.to_string(), ids)
+    ui.get_notices()
+        .iter()
+        .map(|group| {
+            let ids = group.notices.iter().map(|n| n.id.to_string()).collect();
+            (group.app.to_string(), ids)
         })
         .collect()
 }
 
-fn connected(id: &str, name: &str, state: PairState) -> ConnectionEvent {
-    let device = Device {
-        name: name.into(),
-        device_id: DeviceId(id.into()),
-        pair_state: state,
-        ..Default::default()
-    };
-    ConnectionEvent::Connected((DeviceId(id.into()), device))
+fn expected_groups(groups: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    groups
+        .iter()
+        .map(|(app, ids)| {
+            (
+                app.to_string(),
+                ids.iter().map(|id| id.to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
+fn sms(device: &str, thread_id: i64, id: i64, date: i64) -> ConnectionEvent {
+    ConnectionEvent::SmsMessages((
+        DeviceId(device.into()),
+        SmsMessages {
+            messages: vec![SmsMessage {
+                id,
+                thread_id,
+                date,
+                addresses: Vec::new(),
+                attachments: Vec::new(),
+                body: "Hello".into(),
+                message_type: 1,
+                read: 0,
+                sub_id: None,
+                event: None,
+            }],
+            version: Some(2),
+        },
+    ))
+}
+
+fn selected_thread(ui: &MainWindow) -> Option<i32> {
+    let row = usize::try_from(ui.get_conversation_selection()).ok()?;
+    ui.get_conversations().row_data(row).map(|c| c.thread)
 }
 
 #[test]
-fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
-    slint::platform::set_platform(Box::new(Headless(MinimalSoftwareWindow::new(
-        RepaintBufferType::NewBuffer,
-    ))))?;
-    let ui = MainWindow::new()?;
-    let all = Changed::all();
-
+fn devices_requests_and_commands_follow_the_selected_device() -> TestResult {
+    let ui = headless_window()?;
     let mut state = AppState::with_trusted(vec![TrustedDevice {
         id: "tab".into(),
         name: "Galaxy Tab".into(),
@@ -109,21 +131,18 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
                 command: "loginctl lock-session".into(),
             }],
         )),
-        notification("p", "wa:1", "WhatsApp", false),
-        notification("p", "tapo:1", "Tapo", false),
-        notification("p", "wa:2", "WhatsApp", false),
     ] {
         state.apply(event);
     }
-    live::refresh(&ui, &state, &all);
+    live::refresh(&ui, &state, &Changed::all());
 
-    let devices = ui.get_devices();
-    let names: Vec<_> = (0..devices.row_count())
-        .filter_map(|i| devices.row_data(i))
+    let devices: Vec<_> = ui
+        .get_devices()
+        .iter()
         .map(|d| (d.name.to_string(), d.connected, d.battery, d.charging))
         .collect();
     assert_eq!(
-        names,
+        devices,
         [
             ("Pixel 9".into(), true, 82, true),
             ("Galaxy Tab".into(), false, -1, false)
@@ -132,141 +151,178 @@ fn engine_events_fill_the_window() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert_eq!(ui.get_nearby().row_count(), 1);
     assert_eq!(
-        ui.get_pair_requests()
-            .row_data(0)
-            .map(|r| r.id.to_string())
-            .as_deref(),
-        Some("n")
+        ui.get_pair_requests().row_data(0).map(|r| r.id),
+        Some("n".into())
     );
     assert_eq!(
-        ui.get_commands()
-            .row_data(0)
-            .map(|c| c.id.to_string())
-            .as_deref(),
-        Some("k1")
+        ui.get_commands().row_data(0).map(|c| c.id),
+        Some("k1".into())
     );
     assert!(
         !ui.get_has_media(),
         "no fake track when the phone reports none"
     );
-    // Grouped by app like Android; the group with the newest notification first.
-    let expect = |v: &[(&str, &[&str])]| -> Vec<(String, Vec<String>)> {
-        v.iter()
-            .map(|(a, ids)| (a.to_string(), ids.iter().map(|s| s.to_string()).collect()))
-            .collect()
-    };
+
+    ui.set_selected_device(1);
+    live::refresh(&ui, &state, &Changed::all());
+    assert_eq!(
+        ui.get_commands().row_count(),
+        0,
+        "tablet data is not the phone's"
+    );
+    Ok(())
+}
+
+#[test]
+fn notifications_group_keep_open_groups_and_use_live_icons() -> TestResult {
+    let ui = headless_window()?;
+    let mut state = phone_state();
+    for event in [
+        notification("wa:1", "WhatsApp", false),
+        notification("tapo:1", "Tapo", false),
+        notification("wa:2", "WhatsApp", false),
+    ] {
+        state.apply(event);
+    }
+    live::refresh(&ui, &state, &Changed::all());
     assert_eq!(
         groups(&ui),
-        expect(&[("WhatsApp", &["wa:2", "wa:1"]), ("Tapo", &["tapo:1"])])
+        expected_groups(&[("WhatsApp", &["wa:2", "wa:1"]), ("Tapo", &["tapo:1"])])
     );
+
     let group = ui.get_notices().row_data(0).ok_or("no group")?;
     let notice = group.notices.row_data(0).ok_or("no notification row")?;
     assert_eq!(
         (notice.title.as_str(), notice.reply_id.as_str()),
         ("Alex", "r1")
     );
-    assert!(notice.clearable);
-    assert!(
-        group.clearable,
-        "a group with a clearable row offers Clear all"
-    );
+    assert!(notice.clearable && group.clearable);
     assert_eq!(
         group.artwork.size().width,
         0,
         "fallback without a phone icon"
     );
-    let icon = std::env::temp_dir().join(format!("lasso-notice-icon-{}.png", std::process::id()));
-    std::fs::write(&icon, PNG_1X1)?;
-    state.apply(ConnectionEvent::NotificationIcon((
-        DeviceId("p".into()),
-        "wa:1".into(),
-        icon.to_string_lossy().into_owned(),
-    )));
-    live::refresh(&ui, &state, &all);
+
+    let icon = TempFile::new("notice-icon.png", PNG_1X1)?;
+    apply_and_refresh(
+        &ui,
+        &mut state,
+        ConnectionEvent::NotificationIcon((
+            DeviceId("p".into()),
+            "wa:1".into(),
+            icon.path().to_string_lossy().into_owned(),
+        )),
+    );
+    let group = ui.get_notices().row_data(0).ok_or("no group")?;
     assert_eq!(
-        ui.get_notices()
-            .row_data(0)
-            .ok_or("no group")?
-            .artwork
-            .size()
-            .width,
+        group.artwork.size().width,
         1,
-        "use a notification picture as the group logo"
+        "notification picture is the group logo"
     );
 
-    // An opened group stays open when another notification arrives.
     ui.set_notices(ModelRc::new(VecModel::from(vec![NoticeGroup {
         expanded: true,
         ..group
     }])));
-    state.apply(notification("p", "tapo:2", "Tapo", false));
-    live::refresh(&ui, &state, &all);
-    let open: Vec<_> = (0..ui.get_notices().row_count())
-        .filter_map(|i| ui.get_notices().row_data(i))
+    apply_and_refresh(&ui, &mut state, notification("tapo:2", "Tapo", false));
+    let open: Vec<_> = ui
+        .get_notices()
+        .iter()
         .map(|g| (g.app.to_string(), g.expanded))
         .collect();
     assert_eq!(open, [("Tapo".into(), false), ("WhatsApp".into(), true)]);
 
-    // The phone removes them: rows and empty groups go.
     for id in ["wa:1", "wa:2"] {
-        state.apply(notification("p", id, "WhatsApp", true));
+        state.apply(notification(id, "WhatsApp", true));
     }
-    live::refresh(&ui, &state, &all);
-    assert_eq!(groups(&ui), expect(&[("Tapo", &["tapo:2", "tapo:1"])]));
+    live::refresh(&ui, &state, &Changed::all());
+    assert_eq!(
+        groups(&ui),
+        expected_groups(&[("Tapo", &["tapo:2", "tapo:1"])])
+    );
+    Ok(())
+}
 
-    // Album art: the phone's own picture, never an older track's, else the player logo.
-    let track = |title: &str, art: &str| {
+#[test]
+fn album_art_ignores_a_late_download_for_an_old_track() -> TestResult {
+    let ui = headless_window()?;
+    let mut state = phone_state();
+    let track = |title: &str, url: &str| {
         ConnectionEvent::Mpris((
             DeviceId("p".into()),
             Mpris::Info(MprisPlayer {
                 player: "Spotify".into(),
                 title: Some(title.into()),
-                album_art_url: Some(art.into()),
+                album_art_url: Some(url.into()),
                 ..Default::default()
             }),
         ))
     };
-    let art_ready = |art: &str| -> Result<ConnectionEvent, std::io::Error> {
-        // Cached like the engine names it; a 1x1 PNG, decoded by content as the real JPEGs are.
-        let path = std::env::temp_dir().join(format!("lasso-test_{}.art", album_art_key(art)));
-        std::fs::write(&path, PNG_1X1)?;
-        Ok(ConnectionEvent::Mpris((
+    let art_ready = |art: &TempFile| {
+        ConnectionEvent::Mpris((
             DeviceId("p".into()),
             Mpris::TransferringArt {
                 player: "Spotify".into(),
-                album_art_url: path.to_string_lossy().into_owned(),
+                album_art_url: art.path().to_string_lossy().into_owned(),
                 transferring_album_art: false,
             },
-        )))
+        ))
     };
-    state.apply(track("One", "content://art/1"));
-    live::refresh(&ui, &state, &all);
+    // The engine names a finished download by the art URL's key.
+    let first_art = TempFile::new(
+        &format!("art_{}.art", album_art_key("content://art/1")),
+        PNG_1X1,
+    )?;
+
+    // Replace the built-in preview devices, so media goes to the phone.
+    live::refresh(&ui, &state, &Changed::all());
+    apply_and_refresh(&ui, &mut state, track("One", "content://art/1"));
     assert_eq!(
         ui.get_track_art().size().width,
         0,
         "logo until the art arrives"
     );
-    state.apply(art_ready("content://art/1")?);
-    live::refresh(&ui, &state, &all);
+    apply_and_refresh(&ui, &mut state, art_ready(&first_art));
     assert_eq!(ui.get_track_art().size().width, 1, "the phone's picture");
     assert!(
         !ui.get_can_shuffle() && ui.get_loop_status().is_empty(),
         "no shuffle/repeat buttons when the peer does not report them"
     );
+
     state.apply(track("Two", "content://art/2"));
-    state.apply(art_ready("content://art/1")?);
-    live::refresh(&ui, &state, &all);
+    state.apply(art_ready(&first_art));
+    live::refresh(&ui, &state, &Changed::all());
     assert_eq!(
         ui.get_track_art().size().width,
         0,
-        "a late download for the old track is ignored"
+        "late old art is ignored"
     );
+    Ok(())
+}
 
-    // Selecting the tablet shows its (empty) data, not the phone's.
+#[test]
+fn incoming_sms_keeps_the_open_thread_selected() -> TestResult {
+    let ui = headless_window()?;
+    let mut state = phone_state();
+    state.apply(connected("t", "Tablet", PairState::Paired));
+    live::refresh(&ui, &state, &Changed::all());
+
+    apply_and_refresh(&ui, &mut state, sms("p", 1, 1, 20));
+    apply_and_refresh(&ui, &mut state, sms("p", 2, 2, 10));
+    assert_eq!(selected_thread(&ui), Some(1));
+
+    apply_and_refresh(&ui, &mut state, sms("p", 2, 3, 30));
+    assert_eq!(
+        ui.get_conversations().row_data(0).map(|c| c.thread),
+        Some(2)
+    );
+    assert_eq!(selected_thread(&ui), Some(1));
+
+    // Thread IDs belong to one device, not to the whole app.
+    state.apply(sms("t", 1, 4, 10));
+    state.apply(sms("t", 3, 5, 20));
     ui.set_selected_device(1);
-    live::refresh(&ui, &state, &all);
-    assert_eq!(ui.get_commands().row_count(), 0);
-    assert_eq!(ui.get_notices().row_count(), 0);
-    std::fs::remove_file(icon)?;
+    live::refresh(&ui, &state, &Changed::all());
+    assert_eq!(selected_thread(&ui), Some(3));
     Ok(())
 }

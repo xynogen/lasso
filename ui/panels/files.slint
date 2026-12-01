@@ -1,0 +1,46 @@
+import { ScrollView } from "std-widgets.slint";
+import { IconSet } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Caption, Card, Divider, EmptyState, Heading } from "../components/primitives.slint";
+import { IconButton, TextButton } from "../components/buttons.slint";
+import { TransferRow } from "../components/transfer-row.slint";
+import { DeviceAction, Transfer } from "../models.slint";
+
+export component FilesPane inherits ScrollView {
+    in property <[Transfer]> transfers;
+    in property <string> device-name;
+    in property <bool> can-browse;
+    callback action(DeviceAction);
+    callback open-folder(string);
+    VerticalLayout {
+        padding: 20px; spacing: 12px; alignment: start;
+        HorizontalLayout {
+            spacing: 8px; alignment: start;
+            IconButton {
+                label: "Send files";
+                icon: IconSet.Send;
+                size: 22px; width: 48px; height: 48px;
+                background: self.pressed ? Theme.button-primary : self.hovered ? Theme.accent : Theme.button-primary;
+                animate background { duration: Theme.quick; }
+                tint: white;
+                clicked => { root.action(DeviceAction.send-files); }
+            }
+            if root.can-browse: TextButton { icon: IconSet.FolderOpen; text: "Browse Phone Storage…"; clicked => { root.action(DeviceAction.browse-storage); } }
+        }
+        Heading { text: "Transfers"; }
+        Caption { text: "Files received from " + root.device-name + " will be saved to Downloads."; wrap: word-wrap; }
+        if root.transfers.length == 0: EmptyState {
+            icon: IconSet.Folder;
+            title: "No transfers yet";
+            hint: "Send files to this device to start a transfer.";
+        }
+        if root.transfers.length > 0: Card {
+            VerticalLayout {
+                for t[i] in root.transfers: VerticalLayout {
+                    if i > 0: Divider { }
+                    TransferRow { item: t; open-folder(path) => { root.open-folder(path); } }
+                }
+            }
+        }
+    }
+}

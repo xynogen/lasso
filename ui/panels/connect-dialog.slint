@@ -1,0 +1,102 @@
+import { ScrollView, Spinner } from "std-widgets.slint";
+import { IconSet, Icon as LucideIcon } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Caption, Heading, Icon } from "../components/primitives.slint";
+import { ButtonTone, TextButton } from "../components/buttons.slint";
+import { Field } from "../components/field.slint";
+import { Nearby } from "../models.slint";
+
+// Find a device to pair: by scanning the network, or by IP address.
+// The app scans only while this is open.
+export component ConnectDialog inherits Rectangle {
+    in property <[Nearby]> nearby;
+    in property <LucideIcon> phone;
+    in-out property <int> tab;
+    in-out property <string> error;
+    callback close();
+    callback pair(string);
+    callback connect-address(string);
+    property <string> address;
+    background: #00000080;
+    // Fades in; the card grows from 96%, so the dialog appears instead of popping.
+    opacity: 0;
+    init => { self.opacity = 1; card.transform-scale = 1; }
+    animate opacity { duration: Theme.smooth; easing: ease-out; }
+    // A click on the backdrop closes; clicks on the card stay on the card.
+    TouchArea { clicked => { root.close(); } }
+    card := Rectangle {
+        transform-scale: 0.96;
+        animate transform-scale { duration: Theme.smooth; easing: ease-out; }
+        width: min(440px, root.width - 40px);
+        height: 380px;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.bg;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.line;
+        accessible-role: groupbox;
+        accessible-label: "Connect a device";
+        TouchArea { }
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                vertical-stretch: 0;
+                Heading { text: "Connect a Device"; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; }
+                TextButton { icon: IconSet.X; text: "Close"; tone: ButtonTone.quiet; clicked => { root.close(); } }
+            }
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: 6px;
+                alignment: start;
+                TextButton { icon: IconSet.Scan; text: "Scan"; tone: root.tab == 0 ? ButtonTone.primary : ButtonTone.secondary; clicked => { root.tab = 0; } }
+                TextButton { icon: IconSet.Keyboard; text: "Manual"; tone: root.tab == 1 ? ButtonTone.primary : ButtonTone.secondary; clicked => { root.tab = 1; root.error = ""; } }
+            }
+            if root.tab == 0: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+                if root.nearby.length == 0: VerticalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Spinner { indeterminate: true; width: 32px; height: 32px; accessible-label: "Searching"; }
+                    }
+                    Text { text: "Searching…"; color: Theme.fg; font-size: 14px; horizontal-alignment: center; }
+                    Text { text: "Open KDE Connect on the other device."; color: Theme.fg2; horizontal-alignment: center; wrap: word-wrap; }
+                }
+                if root.nearby.length > 0: ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 4px;
+                        for n in root.nearby: HorizontalLayout {
+                            padding: 6px;
+                            spacing: 10px;
+                            Icon { icon: root.phone; size: 20px; y: (parent.height - self.height) / 2; }
+                            Text { text: n.name; color: Theme.fg; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            TextButton { icon: IconSet.Link; text: "Pair"; tone: ButtonTone.primary; accessible-label: "Pair with " + n.name; clicked => { root.pair(n.id); } }
+                        }
+                    }
+                }
+            }
+            if root.tab == 1: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+                alignment: start;
+                Text { text: "Enter the other device's IP address."; color: Theme.fg2; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Field {
+                        hint: "192.168.1.20";
+                        label: "IP address";
+                        text <=> root.address;
+                        accepted => { if root.address != "" { root.connect-address(root.address); } }
+                    }
+                    TextButton { icon: IconSet.Link; text: "Connect"; tone: ButtonTone.primary; enabled: root.address != ""; clicked => { root.connect-address(root.address); } }
+                }
+                if root.error != "": Caption { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+            }
+        }
+    }
+}

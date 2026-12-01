@@ -1,0 +1,27 @@
+import { Icon as LucideIcon } from "@lucide";
+
+export struct Section { title: string, icon: LucideIcon, badge: int }
+export struct Device { id: string, name: string, tablet: bool, connected: bool, battery: int, charging: bool, network: string, last-seen: string }
+export struct Nearby { id: string, name: string }
+// `path` is the local file; empty while a download is still running.
+export struct Transfer { name: string, detail: string, progress: float, done: bool, path: string }
+
+export struct ChatMessage { body: string, day: string, sent: bool, attachment: string }
+// `avatar` like the phone's Messages app: "contact" (initials), "person" (a number
+// without a contact), else "sender" (a named short-code sender, e.g. a bank).
+// `loading`: history page in flight. `more`: older messages can still be fetched.
+export struct Conversation { thread: int, name: string, initials: string, avatar: string, number: string, time: string, preview: string, unread: int,
+    loading: bool, more: bool, messages: [ChatMessage] }
+// One message of a chat notification; `sender` is set only for others in a group.
+// `image`: a picture message; the phone sends no picture, so the bubble shows an icon.
+export struct ChatLine { sender: string, text: string, mine: bool, image: bool }
+// `lines`: chat apps' messages, shown as bubbles; empty for other notifications.
+export struct PhoneNotice { id: string, app: string, title: string, body: string, lines: [ChatLine], time: string, reply-id: string, clearable: bool, action: string, artwork: image }
+// One app's notifications, newest first (Android-style group). `time` is the newest one's.
+// `clearable`: at least one notice in the group can be dismissed.
+// `keeps`: some rows cannot be cleared (music, downloads), so Clear all leaves the card.
+export struct NoticeGroup { app: string, time: string, artwork: image, expanded: bool, clearable: bool, keeps: bool, notices: [PhoneNotice] }
+
+export enum DeviceAction { find, clipboard, send-files, browse-storage, previous, next, unpair }
+
+export struct CommandPreview { id: string, name: string, detail: string }

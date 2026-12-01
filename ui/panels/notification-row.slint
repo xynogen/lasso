@@ -1,0 +1,190 @@
+import { IconSet } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Caption, Heading, Icon } from "../components/primitives.slint";
+import { ButtonTone, IconButton, Pressable, TextButton } from "../components/buttons.slint";
+import { Field } from "../components/field.slint";
+import { PhoneNotice } from "../models.slint";
+import { AppMark } from "app-mark.slint";
+
+// Swipe left or right to dismiss, like a phone notification.
+export component NotificationRow inherits SwipeGestureHandler {
+    in property <PhoneNotice> notice;
+    in property <string> app;
+    in property <bool> grouped;
+    in property <bool> clearing;
+    in property <int> index;
+    in-out property <string> replying;
+    in-out property <string> reply;
+    in-out property <string> open-notice;
+    callback dismiss-notice(string);
+    callback notice-action(string, string);
+    callback reply-to-notice(string, string);
+
+    property <length> offset: self.swiping ? self.current-position.x - self.pressed-position.x : 0;
+    // Set on dismiss: the row slides out and its height closes before it is removed,
+    // so a run of dismissals reads as one row leaving at a time.
+    property <bool> leaving;
+    property <length> exit-x;
+    // Leaving by swipe, the ✕ button, or Clear all on the card.
+    property <bool> out: self.leaving || (root.clearing && root.notice.clearable);
+    // Clear all staggers the rows so they read as closing one by one.
+    property <duration> stagger: root.clearing ? min(root.index, 6) * 40ms : 0ms;
+    function leave(to: length) {
+        self.exit-x = to;
+        self.leaving = true;
+        done.running = true;
+    }
+    enabled: root.notice.clearable && root.replying != root.notice.id && !self.out;
+    handle-swipe-left: true;
+    handle-swipe-right: true;
+    swiped => {
+        let dx = self.current-position.x - self.pressed-position.x;
+        if abs(dx) > self.width * 0.4 { self.leave(dx > 0 ? self.width : -self.width); }
+    }
+    done := Timer {
+        interval: 240ms;
+        running: false;
+        triggered => { self.running = false; root.dismiss-notice(root.notice.id); }
+    }
+    // The handler is not a layout: it takes its height from the row explicitly.
+    min-height: self.out ? 0 : row.min-height;
+    preferred-height: self.out ? 0 : row.preferred-height;
+    animate min-height, preferred-height { duration: 200ms; delay: self.stagger + 60ms; easing: ease-in; }
+    // Clips the row while its height closes, so it never paints over the next one.
+    Rectangle {
+        clip: true;
+        row := HorizontalLayout {
+            y: 0;
+            height: self.preferred-height;
+            x: root.leaving ? root.exit-x : root.out ? root.width : root.offset;
+            // No lag while the finger drags; animate the snap back and the exit.
+            animate x { duration: root.swiping ? 0ms : 180ms; delay: root.stagger; easing: ease-in; }
+            width: parent.width;
+            opacity: root.out ? 0 : 1 - min(0.7, abs(root.offset) / max(1px, root.width));
+            animate opacity { duration: 180ms; delay: root.stagger; }
+            // Grouped: with the avatar padding below, the 28 px avatar centres under the 36 px
+            // header icon and the row text starts where the header text does.
+            spacing: root.grouped ? 8px : 12px;
+            // The phone's picture (sender photo or app icon), round like Android, with
+            // the app as a badge. Without one: the app mark fills the circle.
+            // Wrapped: a fixed-height child would cap the whole row at 40 px.
+            VerticalLayout {
+                alignment: start;
+                padding-left: root.grouped ? 4px : 0px;
+                padding-right: self.padding-left;
+                avatar := Rectangle {
+                    // Under a group header the rows step down in size; alone, the row is the header.
+                    property <length> side: root.grouped ? 28px : 40px;
+                    width: self.side; height: self.side;
+                    if root.notice.artwork.width > 0: Rectangle {
+                        border-radius: avatar.side / 2;
+                        clip: true;
+                        Image { source: root.notice.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+                    }
+                    // Badge only with a brand mark: a generic bell over the app's own icon says nothing.
+                    if root.notice.artwork.width > 0 && (root.app.to-lowercase() == "whatsapp" || root.app.to-lowercase() == "instagram"): AppMark {
+                        app: root.app; glyph: avatar.side / 4;
+                        width: avatar.side * 0.45; height: self.width; x: avatar.side - self.width + 4px; y: self.x;
+                        border-radius: self.width / 2; border-width: 2px; border-color: Theme.card;
+                    }
+                    if root.notice.artwork.width == 0: AppMark { app: root.app; glyph: avatar.side / 2; border-radius: avatar.side / 2; }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                horizontal-stretch: 1;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Heading { text: root.notice.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; max-width: 300px; }
+                    if !root.grouped && root.app != root.notice.title: Caption { text: root.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
+                    if root.notice.time != "": Caption { text: "· " + root.notice.time; vertical-alignment: center; horizontal-stretch: 0; }
+                    Rectangle { horizontal-stretch: 1; }
+                    // Quiet: swipe is the main way, the button keeps it reachable by mouse and keyboard.
+                    if root.notice.clearable: IconButton {
+                        label: "Dismiss " + root.notice.title;
+                        icon: IconSet.X;
+                        size: 14px;
+                        tint: Theme.fg2;
+                        clicked => { root.leave(root.width); }
+                    }
+                }
+                // Chat apps: bubbles, the phone owner's replies on the right, like the chat itself.
+                if root.notice.lines.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    for l in root.notice.lines: HorizontalLayout {
+                        alignment: l.mine ? end : start;
+                        Rectangle {
+                            preferred-width: min(360px, max(l.image ? 20px : line-size.preferred-width, sender-size.preferred-width) + 20px);
+                            min-width: 0;
+                            horizontal-stretch: 0;
+                            line-size := Text { text: l.text; visible: false; }
+                            sender-size := Text { text: l.sender; font-size: 12px; font-weight: 600; visible: false; }
+                            border-radius: 12px;
+                            background: l.mine ? Theme.accent : Theme.line;
+                            accessible-role: text;
+                            accessible-label: (l.mine ? "You" : l.sender != "" ? l.sender : root.notice.title) + ": " + (l.image ? "Image" : l.text);
+                            VerticalLayout {
+                                padding: 8px; padding-left: 10px; padding-right: 10px; spacing: 2px;
+                                if l.sender != "": Text { text: l.sender; font-size: 12px; font-weight: 600; color: Theme.fg; accessible-role: none; }
+                                if l.image: HorizontalLayout {
+                                    alignment: start;
+                                    Icon { icon: IconSet.Image; size: 20px; tint: l.mine ? white : Theme.fg; }
+                                }
+                                if !l.image: Text { text: l.text; wrap: word-wrap; color: l.mine ? white : Theme.fg; accessible-role: none; }
+                            }
+                        }
+                    }
+                }
+                // Long bodies stop at about three lines and fade out; a click shows the whole text.
+                if root.notice.lines.length == 0: clamp := Pressable {
+                    property <length> limit: 54px;
+                    property <bool> open: root.open-notice == root.notice.id;
+                    enabled: body.preferred-height > self.limit;
+                    height: self.open ? body.preferred-height : min(body.preferred-height, self.limit);
+                    border-radius: 4px;
+                    clip: true;
+                    accessible-role: button;
+                    accessible-label: !self.enabled ? root.notice.body : self.open ? "Show less" : "Show full text";
+                    accessible-expandable: self.enabled;
+                    accessible-expanded: self.open;
+                    clicked => { root.open-notice = self.open ? "" : root.notice.id; }
+                    body := Text {
+                        y: 0;
+                        width: max(0px, parent.width - 20px);
+                        text: root.notice.body;
+                        color: Theme.fg2;
+                        wrap: word-wrap;
+                    }
+                    if !clamp.open && body.preferred-height > clamp.limit: Rectangle {
+                        y: clamp.height - self.height;
+                        height: 24px;
+                        background: @linear-gradient(180deg, Theme.card.transparentize(100%) 0%, Theme.card 100%);
+                    }
+                    if clamp.enabled: Icon {
+                        icon: clamp.open ? IconSet.ChevronUp : IconSet.ChevronDown;
+                        size: 14px;
+                        x: parent.width - self.width;
+                        y: (min(parent.height, clamp.limit) - self.height) / 2;
+                    }
+                }
+                // Actions sit under the text, like Android, so long bodies keep the full width.
+                if root.replying != root.notice.id && (root.notice.reply-id != "" || root.notice.action != ""): HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    if root.notice.reply-id != "": TextButton { icon: IconSet.Reply; text: "Reply"; tone: ButtonTone.primary; clicked => { root.reply = ""; root.replying = root.notice.id; } }
+                    if root.notice.action != "": TextButton { icon: IconSet.Zap; text: root.notice.action; clicked => { root.notice-action(root.notice.id, root.notice.action); } }
+                }
+                if root.replying == root.notice.id: HorizontalLayout {
+                    spacing: 6px;
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.smooth; easing: ease-out; }
+                    Field { hint: "Reply…"; label: "Reply to " + root.notice.title; text <=> root.reply; }
+                    TextButton { icon: IconSet.X; text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.replying = ""; } }
+                    TextButton { icon: IconSet.Send; text: "Send"; tone: ButtonTone.primary; enabled: root.reply != ""; clicked => { root.reply-to-notice(root.notice.reply-id, root.reply); root.replying = ""; } }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,57 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Card, Divider } from "../components/primitives.slint";
+import { TransferRow } from "../components/transfer-row.slint";
+import { NoticeGroup, Transfer } from "../models.slint";
+import { NotificationsPane } from "notifications.slint";
+
+export component HomePane inherits ScrollView {
+    in property <bool> has-media;
+    in property <[NoticeGroup]> notices;
+    in property <[Transfer]> transfers;
+    callback notice-action(string, string);
+    callback dismiss-group(string);
+    callback dismiss-notice(string);
+    callback reply-to-notice(string, string);
+    callback open-folder(string);
+
+    opacity: 0;
+    init => { self.opacity = 1; }
+    animate opacity { duration: Theme.smooth; easing: ease-out; }
+    VerticalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        // The media card hangs from the top edge like a notch.
+        padding-top: root.has-media ? 0 : 16px;
+        padding-bottom: 28px;
+        spacing: 20px;
+        alignment: start;
+
+        @children
+
+        if root.notices.length > 0: NotificationsPane {
+            groups: root.notices;
+            notice-action(id, label) => { root.notice-action(id, label); }
+            dismiss-group(app) => { root.dismiss-group(app); }
+            dismiss-notice(id) => { root.dismiss-notice(id); }
+            reply-to-notice(id, body) => { root.reply-to-notice(id, body); }
+        }
+
+        // Recent Files
+        if root.transfers.length > 0: Card {
+            accessible-role: groupbox;
+            accessible-label: "Recent files";
+            VerticalLayout {
+                padding-top: 6px;
+                padding-bottom: 6px;
+                for t[i] in root.transfers: VerticalLayout {
+                    if i > 0: HorizontalLayout { padding-left: 24px; padding-right: 24px; Divider { } }
+                    TransferRow {
+                        item: t;
+                        open-folder(path) => { root.open-folder(path); }
+                    }
+                }
+            }
+        }
+    }
+}

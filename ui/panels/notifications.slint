@@ -1,0 +1,193 @@
+import { IconSet } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Caption, Card, Divider, Heading, Icon } from "../components/primitives.slint";
+import { IconButton, Pressable } from "../components/buttons.slint";
+import { NoticeGroup } from "../models.slint";
+import { AppMark } from "app-mark.slint";
+import { NotificationRow } from "notification-row.slint";
+
+export component NotificationsPane inherits VerticalLayout {
+    in property <[NoticeGroup]> groups;
+    callback notice-action(string, string);
+    callback dismiss-notice(string);
+    // Every clearable notification of one app.
+    callback dismiss-group(string);
+    callback reply-to-notice(string, string);
+    // ID of the notification with an open reply box.
+    property <string> replying;
+    property <string> reply;
+    // ID of the notification whose full text is shown.
+    property <string> open-notice;
+
+    VerticalLayout {
+        spacing: 10px; alignment: start;
+        for g in root.groups: card := Card {
+            // Clear all: the clearable rows leave one after another, then the phone is told.
+            property <bool> clearing;
+            // Where a swiped card slides to; 0 when the ✕ button clears it.
+            property <length> exit-x;
+            clear-done := Timer {
+                interval: 480ms;
+                running: false;
+                // The card stays when it keeps rows (music, downloads), so reset for the next clear.
+                triggered => { self.running = false; root.dismiss-group(g.app); card.clearing = false; }
+            }
+            // Every row goes, so the card fades and closes too instead of leaving an empty shell.
+            property <bool> gone: self.clearing && !g.keeps;
+            opacity: self.gone ? 0 : 1;
+            animate opacity { duration: 200ms; delay: 200ms; }
+            // Card is not a layout: it takes its height from the content explicitly. The plain
+            // Rectangle in between stops the layout from overriding that height with its own.
+            min-height: self.gone ? 0 : content.min-height;
+            preferred-height: self.gone ? 0 : content.preferred-height;
+            animate min-height, preferred-height { duration: 220ms; delay: 240ms; easing: ease-in; }
+            Rectangle {
+                clip: true;
+                border-radius: 16px;
+                // Collapsed, the whole group swipes away as one. Expanded, each row has its own swipe.
+                group-swipe := SwipeGestureHandler {
+                    property <length> offset: self.swiping ? self.current-position.x - self.pressed-position.x : 0;
+                    enabled: g.notices.length > 1 && !g.expanded && g.clearable && !card.clearing;
+                    handle-swipe-left: true;
+                    handle-swipe-right: true;
+                    swiped => {
+                        let dx = self.current-position.x - self.pressed-position.x;
+                        if abs(dx) > self.width * 0.4 {
+                            card.exit-x = dx > 0 ? self.width : -self.width;
+                            card.clearing = true;
+                            clear-done.running = true;
+                        }
+                    }
+                    content := VerticalLayout {
+                        x: card.gone ? card.exit-x : group-swipe.offset;
+                        // No lag while the finger drags; animate the snap back and the exit.
+                        animate x { duration: group-swipe.swiping ? 0ms : 180ms; easing: ease-in; }
+                        y: 0;
+                        width: parent.width;
+                        height: self.preferred-height;
+                        opacity: 1 - min(0.7, abs(group-swipe.offset) / max(1px, group-swipe.width));
+                        padding: 12px; spacing: 8px;
+                        if g.notices.length > 1: HorizontalLayout {
+                            spacing: 8px;
+                            // The picture is drawn at the rows' 28 px; the 36 px box keeps the title in line.
+                            if g.artwork.width > 0: Rectangle {
+                                width: 36px; height: 36px;
+                                Rectangle {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 28px; height: 28px; border-radius: 6px; clip: true;
+                                    Image { source: g.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+                                }
+                            }
+                            if g.artwork.width == 0: AppMark { app: g.app; glyph: 20px; width: 36px; height: 36px; border-radius: 8px; }
+                            Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
+                            if g.time != "": Caption { text: "· " + g.time; vertical-alignment: center; horizontal-stretch: 0; }
+                            Rectangle { horizontal-stretch: 1; }
+                            if g.notices.length > 1: Pressable {
+                                width: 52px;
+                                height: 32px;
+                                border-radius: Theme.button-radius;
+                                border-width: 1px;
+                                border-color: Theme.button-outline;
+                                background: self.pressed ? Theme.line : self.hovered ? Theme.hover : Theme.button-secondary;
+                                animate background { duration: Theme.quick; }
+                                accessible-role: button;
+                                accessible-label: g.app + ", " + g.notices.length + " notifications";
+                                accessible-expandable: true;
+                                accessible-expanded: g.expanded;
+                                clicked => { g.expanded = !g.expanded; }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    Caption { text: g.notices.length; color: Theme.fg; font-size: 12px; vertical-alignment: center; }
+                                    Icon {
+                                        icon: IconSet.ChevronDown;
+                                        // Turns instead of swapping, so expand and collapse read as one motion.
+                                        transform-rotation: g.expanded ? 180deg : 0deg;
+                                        animate transform-rotation { duration: Theme.smooth; easing: ease-in-out; }
+                                        size: 14px;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                }
+                            }
+                            // Clears what the app allows; ongoing ones (music, downloads) stay.
+                            if g.notices.length > 1 && g.clearable: IconButton {
+                                label: "Clear all " + g.app + " notifications";
+                                icon: IconSet.X;
+                                tint: Theme.fg2;
+                                enabled: !card.clearing;
+                                clicked => { card.exit-x = 0; card.clearing = true; clear-done.running = true; }
+                            }
+                        }
+                        // Collapsed: one line per notification, like Android. A click expands.
+                        if g.notices.length > 1 && !g.expanded: Pressable {
+                            border-radius: 6px;
+                            background: self.hovered ? Theme.hover : transparent;
+                            animate background { duration: Theme.quick; }
+                            opacity: 0;
+                            init => { self.opacity = 1; }
+                            animate opacity { duration: Theme.smooth; easing: ease-out; }
+                            accessible-role: button;
+                            accessible-label: "Show all " + g.app + " notifications";
+                            clicked => { g.expanded = true; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Icon { icon: IconSet.ChevronDown; size: 14px; y: 2px; }
+                                // No spacing here: hidden rows (i >= 5) would still add gaps.
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    for n[i] in g.notices: VerticalLayout {
+                                        if i < 5: HorizontalLayout {
+                                            // The card already animates out. Only fade individual rows in mixed groups.
+                                            opacity: card.clearing && g.keeps && n.clearable ? 0 : 1;
+                                            animate opacity { duration: Theme.quick; }
+                                            padding-top: i > 0 ? 4px : 0px;
+                                            spacing: 8px;
+                                            alignment: start;
+                                            Heading { text: n.title; max-lines: 1; overflow: elide; horizontal-stretch: 0; max-width: 220px; }
+                                            if n.time != "": Caption { text: "· " + n.time; vertical-alignment: center; horizontal-stretch: 0; }
+                                            Text { text: n.body; color: Theme.fg2; max-lines: 1; overflow: elide; horizontal-stretch: 1; }
+                                        }
+                                    }
+                                    if g.notices.length > 5: VerticalLayout {
+                                        padding-top: 4px;
+                                        Caption {
+                                            text: "+" + (g.notices.length - 5) + " more";
+                                            opacity: card.clearing ? 0 : 1;
+                                            animate opacity { duration: 160ms; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if g.notices.length == 1 || g.expanded: VerticalLayout {
+                            spacing: 10px;
+                            // Sets the rows apart from the group header.
+                            padding-top: g.notices.length > 1 ? 4px : 0px;
+                            opacity: 0;
+                            init => { self.opacity = 1; }
+                            animate opacity { duration: Theme.smooth; easing: ease-out; }
+                            for n[i] in g.notices: VerticalLayout {
+                                spacing: 6px;
+                                if i > 0: Divider { }
+                                NotificationRow {
+                                    notice: n;
+                                    app: g.app;
+                                    grouped: g.notices.length > 1;
+                                    clearing: card.clearing;
+                                    index: i;
+                                    replying <=> root.replying;
+                                    reply <=> root.reply;
+                                    open-notice <=> root.open-notice;
+                                    dismiss-notice(id) => { root.dismiss-notice(id); }
+                                    notice-action(id, label) => { root.notice-action(id, label); }
+                                    reply-to-notice(id, message) => { root.reply-to-notice(id, message); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

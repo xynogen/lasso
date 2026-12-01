@@ -1,0 +1,64 @@
+import { IconSet } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Transfer } from "../models.slint";
+import { Caption, Heading, Icon } from "primitives.slint";
+import { IconButton } from "buttons.slint";
+
+export component TransferRow inherits HorizontalLayout {
+    in property <Transfer> item;
+    callback open-folder(string);
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    spacing: 12px;
+    Icon {
+        icon: item.name.to-lowercase().ends-with(".png") || item.name.to-lowercase().ends-with(".jpg") || item.name.to-lowercase().ends-with(".jpeg") || item.name.to-lowercase().ends-with(".heic") || item.name.to-lowercase().ends-with(".webp") ? IconSet.FileImage
+            : item.name.to-lowercase().ends-with(".pdf") || item.name.to-lowercase().ends-with(".txt") ? IconSet.FileText
+            : item.name.to-lowercase().ends-with(".zip") || item.name.to-lowercase().ends-with(".rar") ? IconSet.FileArchive
+            : item.name.to-lowercase().ends-with(".mp4") || item.name.to-lowercase().ends-with(".mov") ? IconSet.FilePlay
+            : item.name.to-lowercase().ends-with(".json") ? IconSet.FileCode : IconSet.File;
+        size: 22px; tint: Theme.fg; y: (parent.height - self.height) / 2;
+    }
+    VerticalLayout {
+        spacing: 4px;
+        alignment: center;
+        Heading { text: item.name; overflow: elide; }
+        if !item.done: Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.line;
+            Rectangle {
+                x: 0;
+                width: parent.width * item.progress;
+                border-radius: 2px;
+                background: Theme.accent;
+            }
+        }
+        Text { text: item.detail; color: Theme.fg2; overflow: elide; }
+    }
+    if item.path != "": IconButton {
+        label: "Show in folder";
+        icon: IconSet.Folder;
+        size: 22px;
+        y: (parent.height - self.height) / 2;
+        clicked => { root.open-folder(item.path); }
+    }
+    // Trailing status: a check or the progress number, right-aligned so rows line up.
+    // Icon or number with a spoken label, so status never relies on colour alone.
+    if item.done: Icon {
+        icon: IconSet.CircleCheck;
+        tint: Theme.ok;
+        size: 24px;
+        y: (parent.height - self.height) / 2;
+        accessible-role: image;
+        accessible-label: "Done";
+    }
+    if !item.done: Caption {
+        width: 36px;
+        text: round(item.progress * 100) + "%";
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}

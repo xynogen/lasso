@@ -1,0 +1,244 @@
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { IconSet } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Caption, Divider, EmptyState, Heading, Icon } from "../components/primitives.slint";
+import { ButtonTone, IconButton, Pressable, TextButton } from "../components/buttons.slint";
+import { Field } from "../components/field.slint";
+import { Conversation } from "../models.slint";
+
+// Round conversation picture, like the phone's Messages app: initials for a
+// contact, a person for an unknown number, a chat bubble for a named sender.
+component Avatar inherits Rectangle {
+    in property <Conversation> conversation;
+    in property <length> size: 36px;
+    width: size; height: size;
+    border-radius: size / 2;
+    background: Theme.line;
+    accessible-role: none;
+    if conversation.avatar == "contact": Text {
+        text: conversation.initials;
+        color: Theme.fg;
+        font-size: root.size * 0.36;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if conversation.avatar != "contact": Icon {
+        icon: conversation.avatar == "person" ? IconSet.User : IconSet.MessageSquareMore;
+        size: root.size * 0.5;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+export component MessagesPane inherits HorizontalLayout {
+    in property <[Conversation]> conversations;
+    // True until the phone sent its conversation list.
+    in property <bool> loading;
+    in property <[string]> sims;
+    callback send-message(string, string, int);
+    callback open-attachment(string);
+    // Lazy load: the first page when a thread opens, the next when its top is reached.
+    callback open-thread(int);
+    callback load-older(int);
+    property <int> selected-sim: 0;
+    in-out property <int> selection;
+    property <bool> composing;
+    property <Conversation> conversation: conversations.length > 0 ? conversations[selection] : {};
+    // The first thread opens on its own when the pane shows.
+    init => { if conversations.length > 0 { open-thread(conversation.thread); } }
+    changed conversation => {
+        if !conversation.loading { loading-older = false; }
+        if conversations.length > 0 { open-thread(conversation.thread); }
+    }
+    // True while an older page loads; the shown messages stay visible.
+    property <bool> loading-older;
+    property <string> draft;
+    property <string> recipient;
+
+    function matches(c: Conversation, query: string) -> bool {
+        let q = query.to-lowercase();
+        let searchable = (c.name + " " + c.number).to-lowercase();
+        q == "" || searchable.replace-all(q, "") != searchable
+    }
+
+    function send() {
+        if draft != "" && (!composing || recipient != "") {
+            send-message(composing ? recipient : conversation.number, draft, selected-sim);
+        }
+    }
+
+    Rectangle {
+        min-width: 220px; preferred-width: 280px; max-width: 320px;
+        background: Theme.sidebar;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                Heading { text: "Messages"; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
+                IconButton { label: "New message"; icon: IconSet.CirclePlus; tint: Theme.accent-fg; clicked => { root.composing = true; } }
+            }
+            search := Field { hint: "Search conversations"; label: "Search conversations by name or number"; }
+            ScrollView {
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 4px;
+                    // Skeleton rows pulse until the phone sends its conversation list.
+                    if root.loading: VerticalLayout {
+                        spacing: 4px;
+                        accessible-role: text;
+                        accessible-label: "Loading conversations";
+                        for w[i] in [110px, 140px, 90px, 125px, 100px]: HorizontalLayout {
+                            height: 62px;
+                            padding: 8px;
+                            spacing: 8px;
+                            opacity: 0.55 + 0.35 * sin(animation-tick() / 1100ms * 360deg - i * 40deg);
+                            Rectangle { width: 36px; height: 36px; border-radius: 18px; background: Theme.line; y: (parent.height - self.height) / 2; }
+                            VerticalLayout {
+                                alignment: center; spacing: 6px;
+                                Rectangle { width: w; height: 12px; border-radius: 6px; background: Theme.line; }
+                                Rectangle { width: w * 0.7; height: 10px; border-radius: 5px; background: Theme.line; }
+                            }
+                        }
+                    }
+                    // Recreated when loading ends, so the list fades in instead of popping.
+                    if !root.loading: Rectangle {
+                        opacity: 0;
+                        init => { self.opacity = 1; }
+                        animate opacity { duration: 220ms; easing: ease-out; }
+                    VerticalLayout {
+                    spacing: 4px;
+                    for c[i] in root.conversations: VerticalLayout {
+                        if root.matches(c, search.text): Pressable {
+                            height: 62px;
+                            border-radius: 8px;
+                            background: !root.composing && root.selection == i ? Theme.selected : self.hovered ? Theme.hover : transparent;
+                            animate background { duration: Theme.quick; }
+                            accessible-role: list-item;
+                            accessible-item-selected: !root.composing && root.selection == i;
+                            accessible-label: c.name + ", " + c.preview + (c.unread > 0 ? ", unread" : "");
+                            clicked => { root.selection = i; root.composing = false; }
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 8px;
+                                Avatar { conversation: c; size: 36px; y: (parent.height - self.height) / 2; }
+                                VerticalLayout {
+                                    alignment: center; spacing: 4px; horizontal-stretch: 1;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Heading { text: c.name; overflow: elide; horizontal-stretch: 1; }
+                                        Caption { text: c.time; horizontal-stretch: 0; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Caption { text: c.preview; overflow: elide; horizontal-stretch: 1; }
+                                        if c.unread > 0: Text { text: c.unread > 99 ? "99+" : c.unread; color: Theme.accent-fg; font-weight: 600; horizontal-stretch: 0; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+                    }
+                    if !root.loading && root.conversations.length == 0: Caption { text: "No conversations yet"; }
+                }
+            }
+        }
+    }
+    Rectangle { width: 1px; background: Theme.line; }
+
+    if !root.composing && !root.loading && root.conversations.length == 0: EmptyState {
+        icon: IconSet.MessageCircle;
+        title: "No messages yet";
+        hint: "Conversations from your connected phone will appear here.";
+    }
+    if root.composing || root.conversations.length > 0: VerticalLayout {
+        horizontal-stretch: 1;
+        HorizontalLayout {
+            padding: 12px; spacing: 8px;
+            if root.composing: Field {
+                hint: "To: phone number";
+                label: "Recipient phone number";
+                text <=> root.recipient;
+            }
+            if !root.composing: VerticalLayout {
+                alignment: center; spacing: 4px;
+                Heading { text: root.conversation.name; }
+                Caption { text: root.conversation.number; }
+            }
+            if root.sims.length > 1: ComboBox { model: root.sims; current-index <=> root.selected-sim; width: 104px; accessible-label: "Send using SIM"; }
+        }
+        Divider { }
+        ScrollView {
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding: 12px; spacing: 8px; alignment: start;
+                if !root.composing && root.conversation.more && !root.conversation.loading: HorizontalLayout {
+                    alignment: center;
+                    TextButton { icon: IconSet.History; text: "Load older messages"; tone: ButtonTone.quiet; clicked => { root.loading-older = true; root.load-older(root.conversation.thread); } }
+                }
+                // Skeleton bubbles pulse while a page of history loads.
+                if !root.composing && root.conversation.loading: VerticalLayout {
+                    spacing: 8px;
+                    accessible-role: text;
+                    accessible-label: "Loading messages";
+                    for w[i] in [180px, 240px, 140px, 210px]: HorizontalLayout {
+                        alignment: mod(i, 2) == 0 ? start : end;
+                        Rectangle {
+                            width: w; height: 34px; border-radius: 12px;
+                            background: Theme.line;
+                            // Staggered, so the pulse runs down the list.
+                            opacity: 0.55 + 0.35 * sin(animation-tick() / 1100ms * 360deg - i * 40deg);
+                            accessible-role: none;
+                        }
+                    }
+                }
+                // Hidden while a thread opens, then recreated, so the page fades in instead of popping.
+                // Older pages keep the list on screen.
+                if !root.composing && (!root.conversation.loading || root.loading-older): Rectangle {
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: 220ms; easing: ease-out; }
+                VerticalLayout {
+                    spacing: 8px;
+                    accessible-role: list;
+                    accessible-label: "Messages";
+                    for m in root.conversation.messages: VerticalLayout {
+                        spacing: 6px;
+                        if m.day != "": Caption { text: m.day; horizontal-alignment: center; }
+                        HorizontalLayout {
+                            alignment: m.sent ? end : start;
+                            Rectangle {
+                                preferred-width: min(280px, max(m.attachment != "" ? 150px : 0px, message-size.preferred-width + 20px));
+                                min-width: 0;
+                                horizontal-stretch: 0;
+                                message-size := Text { text: m.body; visible: false; }
+                                border-radius: 12px;
+                                background: m.sent ? Theme.accent : Theme.card;
+                                VerticalLayout {
+                                    padding: 10px; spacing: 6px;
+                                    // Read-only input, not Text: the body can be selected and copied (Ctrl+C).
+                                    TextInput {
+                                        text: m.body; read-only: true; single-line: false; wrap: word-wrap;
+                                        color: m.sent ? white : Theme.fg;
+                                        selection-background-color: m.sent ? white : Theme.accent;
+                                        selection-foreground-color: m.sent ? Theme.accent : white;
+                                        accessible-label: m.body;
+                                    }
+                                    if m.attachment != "": TextButton { icon: IconSet.Paperclip; text: "View attachment"; accessible-label: "View " + m.attachment; clicked => { root.open-attachment(m.attachment); } }
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+            }
+        }
+        Divider { }
+        HorizontalLayout {
+            padding: 12px; spacing: 8px;
+            Field { hint: "Text message"; label: "Text message"; text <=> root.draft; accepted => { root.send(); } }
+            TextButton { icon: IconSet.Send; text: "Send"; tone: ButtonTone.primary; enabled: root.draft != "" && (!root.composing || root.recipient != ""); clicked => { root.send(); } }
+        }
+    }
+}

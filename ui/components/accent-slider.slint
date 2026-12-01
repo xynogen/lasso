@@ -1,0 +1,75 @@
+import { Theme } from "../theme.slint";
+
+// Our own slider: the std one takes the OS accent (teal on COSMIC).
+// `committed` fires once per user change (release or key), so seeks are not spammed.
+export component AccentSlider inherits Rectangle {
+    in-out property <float> value;
+    in property <float> maximum: 100;
+    in property <float> step: 5;
+    in property <string> label;
+    in property <string> value-text: round(value);
+    in property <bool> enabled: true;
+    out property <bool> dragging: ta.pressed;
+    callback committed(float);
+    property <float> ratio: maximum > 0 ? clamp(value / maximum, 0, 1) : 0;
+    height: 24px;
+    opacity: enabled ? 1 : 0.5;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: value-text;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: maximum;
+    accessible-value-step: step;
+    accessible-enabled: enabled;
+    accessible-action-increment => { set(value + step); }
+    accessible-action-decrement => { set(value - step); }
+    forward-focus: fs;
+
+    function set(v: float) {
+        value = clamp(v, 0, maximum);
+        committed(value);
+    }
+
+    // A see-through track, so it stays visible over album art.
+    Rectangle { height: 4px; border-radius: 2px; background: Theme.fg.transparentize(78%); }
+    Rectangle {
+        x: 0;
+        width: root.width * ratio;
+        // Snaps while dragged (follows the pointer); glides on clicks, keys and phone updates.
+        animate width { duration: ta.pressed ? 0ms : Theme.smooth; easing: ease-out; }
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: (root.width - self.width) * ratio;
+        animate x { duration: ta.pressed ? 0ms : Theme.smooth; easing: ease-out; }
+        transform-scale: ta.pressed ? 1.15 : ta.has-hover ? 1.08 : 1;
+        animate transform-scale { duration: Theme.quick; }
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: white;
+        border-width: fs.has-focus ? 2px : 1px;
+        border-color: fs.has-focus ? Theme.accent-fg : #0000002E;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: #00000033;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { fs.focus(); }
+            // Commit the release position, so a plain click sends the new value too.
+            if e.kind == PointerEventKind.up { root.set(self.mouse-x / root.width * root.maximum); }
+        }
+        moved => { if self.pressed { root.value = clamp(self.mouse-x / root.width * root.maximum, 0, root.maximum); } }
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.set(root.value + root.step); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.set(root.value - root.step); return accept; }
+            reject
+        }
+    }
+}

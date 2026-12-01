@@ -1,0 +1,63 @@
+import { CommandPreview, Conversation, Device, Nearby, NoticeGroup, Transfer } from "models.slint";
+
+// Defaults used before the live adapter supplies models.
+export global Preview {
+    out property <[CommandPreview]> commands: [
+        { id: "lock-screen", name: "Lock screen", detail: "Lock this computer" },
+        { id: "pause-media", name: "Pause media", detail: "Pause playback on this computer" },
+    ];
+
+    out property <[Device]> devices: [
+        { name: "Pixel 9 Pro", connected: true, battery: 82, charging: true, network: "5G" },
+        { name: "Galaxy Tab S9", tablet: true, connected: true, battery: 47 },
+        { name: "OnePlus 12", last-seen: "Last seen 5 hours ago" },
+    ];
+
+    out property <[[int]]> badges: [[1, 1, 0], [0, 0, 0], []];
+    out property <[Nearby]> nearby: [{ id: "preview-nearby", name: "Nothing Phone (2)" }];
+    out property <[Transfer]> transfers: [
+        { name: "IMG_2041.HEIC", detail: "From Pixel 9 Pro · 2.1 MB of 3.4 MB", progress: 0.61 },
+        { name: "Quarterly Report.pdf", detail: "To Pixel 9 Pro · 15.4 MB · 15 minutes ago", progress: 1, done: true, path: "/home/me/Documents/Quarterly Report.pdf" },
+        { name: "Boarding Pass.pdf", detail: "From Pixel 9 Pro · 820 KB · 1 hour ago", progress: 1, done: true, path: "/home/me/Downloads/Boarding Pass.pdf" },
+    ];
+
+    out property <[Conversation]> conversations: [
+        { thread: 1, name: "Alex Rivera", initials: "AR", avatar: "contact", number: "+1 202 555 0101", time: "4:17 PM", unread: 1, more: true,
+            preview: "Save me a seat", messages: [
+                { day: "Yesterday", body: "Did the slides come through?" },
+                { body: "Yep, opening them now.", sent: true },
+                { day: "Today", body: "Are we still on for 4?" },
+                { body: "Running ten minutes late. Save me a seat.", sent: true },
+            ] },
+        { thread: 2, name: "+1 202 555 0102", avatar: "person", number: "+1 202 555 0102", time: "2:18 PM",
+            preview: "Call me when you land", messages: [{ day: "Today", body: "Call me when you land." }] },
+        { thread: 3, name: "PermataBank", avatar: "sender", number: "PermataBank", time: "Yesterday", loading: true,
+            preview: "Selamat, rekening kamu telah aktif.", messages: [] },
+    ];
+
+    out property <[NoticeGroup]> phone-notices: [
+        { app: "WhatsApp", time: "Now", clearable: true, expanded: true, artwork: @image-url("notification-avatar.svg"), notices: [
+            { id: "chat", app: "WhatsApp", title: "Alex Rivera", body: "Are we still on for 4?", time: "Now", reply-id: "alex", action: "Mark as read", clearable: true,
+                artwork: @image-url("notification-avatar.svg") },
+            { id: "chat-2", app: "WhatsApp", title: "Mom", body: "Call me when you land.", time: "2 min ago", reply-id: "mom", clearable: true },
+            { id: "chat-3", app: "WhatsApp", title: "Sam Chen", body: "Photos from Saturday are in the group.", time: "1 h ago", reply-id: "sam", clearable: true,
+                lines: [
+                    { text: "Did you get the photos?" },
+                    { image: true },
+                    { text: "Yes, they look great!", mine: true },
+                    { text: "Photos from Saturday are in the group." },
+                ] },
+        ] },
+        { app: "Calendar", time: "15 min ago", clearable: true, notices: [
+            { id: "design-review", app: "Calendar", title: "Design review", body: "Starts in 15 minutes.", time: "15 min ago", clearable: true },
+        ] },
+        { app: "Gmail", time: "20 min ago", clearable: true, notices: [
+            { id: "mail-1", app: "Gmail", title: "Priya Nair", body: "Quarterly report draft\nHi team, the draft is in the shared folder. Please review sections 2 and 3 before Friday. I added the new sales numbers, the updated forecast and a short summary of the open risks. Comments in the document are fine; I will merge them on Thursday evening. Thanks!", time: "20 min ago", clearable: true },
+        ] },
+    ];
+    out property <[NoticeGroup]> tablet-notices: [
+        { app: "Calendar", time: "Now", notices: [{ id: "project-review", app: "Calendar", title: "Project review", body: "Tomorrow at 10:00 AM.", time: "Now", clearable: true }] },
+        { app: "Files", time: "5 min ago", notices: [{ id: "download", app: "Files", title: "Download complete", body: "Notes.pdf is ready.", time: "5 min ago", clearable: true }] },
+        { app: "Settings", time: "1 h ago", notices: [{ id: "update", app: "Settings", title: "System update", body: "An update is ready to install.", time: "1 h ago" }] },
+    ];
+}

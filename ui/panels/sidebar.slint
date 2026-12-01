@@ -1,0 +1,175 @@
+import { IconSet, Icon as LucideIcon } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Caption, Divider, FadeText, Icon } from "../components/primitives.slint";
+import { ButtonTone, IconButton, NavRow, Pressable, TextButton } from "../components/buttons.slint";
+import { Device, DeviceAction, Section } from "../models.slint";
+
+// Icon plus text, for the device status line.
+component Stat inherits HorizontalLayout {
+    in property <LucideIcon> icon;
+    in property <string> text;
+    in property <color> tint: Theme.fg2;
+    spacing: 4px;
+    Icon { icon: root.icon; size: 14px; tint: root.tint; y: (parent.height - self.height) / 2; }
+    Text { text: root.text; color: root.tint; font-size: 12px; vertical-alignment: center; }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <[Device]> devices;
+    in property <Device> device;
+    in property <[[int]]> badges;
+    in property <[Section]> pages;
+    in property <LucideIcon> phone;
+    in property <LucideIcon> tablet;
+    in-out property <int> selected-device;
+    in-out property <int> selected-section;
+    callback action(DeviceAction);
+    callback connect-device();
+    // True while the sidebar lists every device to switch between.
+    property <bool> picking-device;
+    // True while the sidebar asks to confirm unpairing the selected device.
+    property <bool> confirm-unpair;
+
+    width: 260px;
+    background: Theme.sidebar;
+    VerticalLayout {
+        padding: 16px;
+        padding-top: 24px;
+        spacing: 4px;
+        // Device header grid: device icon (rings the phone) and name on row 0, the status line on row 1.
+        // With more than one device the name opens the device list.
+        GridLayout {
+            spacing-vertical: 8px;
+            // Puts the icon at 12px, in line with the status row.
+            padding-left: 4px;
+            padding-bottom: 12px;
+            IconButton {
+                row: 0;
+                col: 0;
+                label: "Ring phone";
+                icon: root.device.tablet ? root.tablet : root.phone;
+                size: 24px;
+                // The tint also shows the connection; offline there is nothing to ring.
+                tint: root.device.connected ? Theme.accent-fg : Theme.fg2;
+                enabled: root.device.connected;
+                clicked => { root.action(DeviceAction.find); }
+            }
+            Pressable {
+                row: 0;
+                col: 1;
+                height: 40px;
+                horizontal-stretch: 1;
+                border-radius: 12px;
+                enabled: root.devices.length > 1;
+                background: self.hovered ? Theme.hover : transparent;
+                animate background { duration: Theme.quick; }
+                accessible-role: button;
+                accessible-label: root.devices.length == 0 ? "No devices" : root.device.name + ", " + (root.device.connected ? "Connected" : root.device.last-seen);
+                accessible-expandable: root.devices.length > 1;
+                accessible-expanded: root.picking-device;
+                clicked => { root.picking-device = !root.picking-device; }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    FadeText { text: root.devices.length == 0 ? "No devices" : root.device.name; font-size: 18px; font-weight: 600; fade-to: Theme.sidebar; y: (parent.height - self.height) / 2; }
+                    if root.devices.length > 1: Icon {
+                        icon: IconSet.ChevronDown;
+                        transform-rotation: root.picking-device ? 180deg : 0deg;
+                        animate transform-rotation { duration: Theme.smooth; easing: ease-in-out; }
+                        size: 16px;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            HorizontalLayout {
+                row: 1;
+                col: 0;
+                colspan: 2;
+                // Fixed, so the row neither stretches while the phone has sent no status yet
+                // nor jumps when it arrives.
+                height: 16px;
+                padding-left: 8px;
+                spacing: 12px;
+                alignment: start;
+                // Connected is shown by the device icon tint; only the offline state needs text.
+                if root.devices.length > 0 && !root.device.connected: Stat { icon: IconSet.Wifi; text: root.device.last-seen; }
+                if root.device.connected && root.device.network != "": Stat { icon: IconSet.SignalHigh; text: root.device.network; }
+                if root.device.connected && root.device.battery >= 0: Stat {
+                    icon: root.device.charging ? IconSet.BatteryCharging : IconSet.BatteryMedium;
+                    text: root.device.battery + "%";
+                    accessible-role: text;
+                    accessible-label: "Battery " + root.device.battery + "%" + (root.device.charging ? ", charging" : "");
+                    tint: root.device.battery <= 15 && !root.device.charging ? Theme.danger : Theme.fg2;
+                }
+            }
+        }
+        if root.picking-device: VerticalLayout {
+            spacing: 2px;
+            opacity: 0;
+            init => { self.opacity = 1; }
+            animate opacity { duration: Theme.smooth; easing: ease-out; }
+            padding-bottom: 8px;
+            for d[i] in root.devices: NavRow {
+                title: d.name + (d.connected ? "" : " (offline)");
+                icon: d.tablet ? root.tablet : root.phone;
+                selected: root.selected-device == i;
+                clicked => { root.selected-device = i; root.picking-device = false; root.confirm-unpair = false; }
+            }
+            Divider { }
+        }
+        Rectangle { height: 12px; }
+        NavRow {
+            title: "Home";
+            icon: IconSet.House;
+            selected: root.selected-section == 0;
+            clicked => { root.selected-section = 0; }
+        }
+        for s[j] in root.pages: NavRow {
+            title: s.title;
+            icon: s.icon;
+            badge: root.badges[root.selected-device][j];
+            selected: root.selected-section == j + 1;
+            clicked => { root.selected-section = j + 1; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        if root.devices.length > 0 && !root.confirm-unpair: NavRow {
+            title: "Unpair";
+            icon: IconSet.Unlink;
+            accessible-role: button;
+            accessible-label: "Unpair " + root.device.name;
+            clicked => { root.confirm-unpair = true; }
+        }
+        if root.confirm-unpair: VerticalLayout {
+            spacing: 8px;
+            opacity: 0;
+            init => { self.opacity = 1; }
+            animate opacity { duration: Theme.smooth; easing: ease-out; }
+            padding-bottom: 8px;
+            Caption { text: "Unpair " + root.device.name + "? It must pair again to connect."; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                TextButton { icon: IconSet.X; text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.confirm-unpair = false; } }
+                TextButton {
+                    icon: IconSet.Unlink;
+                    text: "Unpair";
+                    tone: ButtonTone.primary;
+                    accessible-label: "Confirm unpair " + root.device.name;
+                    clicked => {
+                        root.confirm-unpair = false;
+                        root.action(DeviceAction.unpair);
+                    }
+                }
+            }
+        }
+        Divider { }
+        Rectangle { height: 8px; }
+        NavRow {
+            title: "Connect";
+            icon: IconSet.CirclePlus;
+            accessible-role: button;
+            clicked => { root.connect-device(); }
+        }
+    }
+}

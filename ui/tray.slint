@@ -1,0 +1,31 @@
+import { Palette } from "std-widgets.slint";
+import { DeviceAction } from "models.slint";
+
+export component Tray inherits SystemTrayIcon {
+    icon: Palette.color-scheme == ColorScheme.dark ? @image-url("tray-dark.svg") : @image-url("tray-light.svg");
+    tooltip: "Lasso · " + device-line;
+    title: "Lasso";
+
+    in property <string> device-line: "Pixel 9 Pro · 82%";
+    in property <string> media-line: "Midnight City — M83";
+    in property <bool> has-device: true;
+
+    callback open();
+    callback quit();
+    callback action(DeviceAction);
+    callback connect-device();
+    clicked => { open(); }
+
+    Menu {
+        MenuItem { title: device-line; enabled: false; }
+        if has-device: MenuItem { title: "Find"; activated => { action(DeviceAction.find); } }
+        if has-device: MenuItem { title: "Send File…"; activated => { action(DeviceAction.send-files); } }
+        if has-device: MenuItem { title: "Send Clipboard"; activated => { action(DeviceAction.clipboard); } }
+        if media-line != "": MenuSeparator { }
+        if media-line != "": MenuItem { title: media-line; enabled: false; }
+        MenuSeparator { }
+        MenuItem { title: "Connect a Device…"; activated => { connect-device(); } }
+        MenuItem { title: "Open Lasso"; activated => { open(); } }
+        MenuItem { title: "Quit"; activated => { quit(); } }
+    }
+}

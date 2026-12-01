@@ -1,0 +1,77 @@
+import { IconDisplay, Icon as LucideIcon } from "@lucide";
+import { Theme } from "../theme.slint";
+
+export component Icon inherits IconDisplay {
+    in property <color> tint: Theme.fg2;
+    stroke: tint;
+    size: 16px;
+    accessible-role: none;
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: 16px;
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+export component Caption inherits Text {
+    color: Theme.fg2;
+    font-size: 11px;
+}
+
+export component Heading inherits Text {
+    color: Theme.fg;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+// One line of text that fades out at the right edge when it does not fit.
+// `fade-to` must match the background behind it.
+export component FadeText inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color: Theme.fg;
+    in property <length> font-size: 13px;
+    in property <int> font-weight: 400;
+    in property <color> fade-to: Theme.card;
+    property <bool> overflows: label.preferred-width > self.width;
+    min-width: 0;
+    height: label.preferred-height;
+    clip: true;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    label := Text {
+        x: 0;
+        width: max(root.width, self.preferred-width);
+        text: root.text;
+        color: root.text-color;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+    if root.overflows: Rectangle {
+        x: root.width - self.width;
+        width: min(32px, root.width);
+        background: @linear-gradient(90deg, root.fade-to.transparentize(100%) 0%, root.fade-to 100%);
+    }
+}
+
+// Centered icon + title + hint, for pages with nothing to show.
+export component EmptyState inherits VerticalLayout {
+    in property <LucideIcon> icon;
+    in property <string> title;
+    in property <string> hint;
+    alignment: center;
+    spacing: 8px;
+    padding: 24px;
+    HorizontalLayout {
+        alignment: center;
+        Icon { icon: root.icon; size: 40px; }
+    }
+    Text { text: title; color: Theme.fg; font-size: 15px; font-weight: 600; horizontal-alignment: center; }
+    Caption { text: hint; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+}

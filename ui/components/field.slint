@@ -1,0 +1,34 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+// LineEdit with a dim hint. The style's own placeholder is almost as bright as
+// typed text, and LineEdit does not let us recolour it.
+export component Field inherits Rectangle {
+    in property <string> hint;
+    in property <string> label;
+    in-out property <string> text <=> edit.text;
+    callback accepted(string);
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-width: edit.min-width;
+    min-height: edit.min-height;
+    forward-focus: edit;
+    edit := LineEdit {
+        width: 100%;
+        height: 100%;
+        accessible-label: root.label + (root.hint == "" ? "" : ", " + root.hint);
+        accepted(t) => { root.accepted(t); }
+    }
+    // Text takes no input, so clicks reach the field below.
+    if root.text == "": Text {
+        x: 17px;
+        width: root.width - 34px;
+        height: root.height;
+        text: root.hint;
+        color: Theme.placeholder;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

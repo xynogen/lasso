@@ -1,0 +1,205 @@
+import { IconSet } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Caption, Card, FadeText, Icon } from "../components/primitives.slint";
+import { IconButton } from "../components/buttons.slint";
+import { AccentSlider } from "../components/accent-slider.slint";
+import { DeviceAction } from "../models.slint";
+
+// A window onto the Now Playing picture. The notch draws it in three pieces (card and two
+// corners); `shift` is this piece's x inside the full picture, so the pieces line up.
+component CoverArt inherits Rectangle {
+    in property <image> art;
+    in property <color> tint;
+    in property <length> shift;
+    in property <length> full-width;
+    in property <length> full-height;
+    // Bound here, not at the use: the clip only takes radii set on the element that sets `clip`.
+    in property <length> bottom-radius;
+    border-bottom-left-radius: root.bottom-radius;
+    border-bottom-right-radius: root.bottom-radius;
+    clip: true;
+    Rectangle {
+        x: -root.shift;
+        y: 0;
+        width: root.full-width;
+        height: root.full-height;
+        // The phone sends only full-size art; fade it in when it arrives.
+        // Inside `if`, so the picture's own size never stretches the card.
+        if root.art.width > 0: Image {
+            source: root.art;
+            width: parent.width;
+            height: parent.height;
+            image-fit: cover;
+            opacity: 0;
+            init => { self.opacity = 0.85; }
+            animate opacity { duration: 350ms; easing: ease-out; }
+            accessible-role: none;
+        }
+        // Keep a subtle cover-colour tint without muting the artwork.
+        if root.art.width > 0: Rectangle { background: root.tint.transparentize(90%); }
+        // Scrim, so the text and controls stay readable over a bright cover.
+        Rectangle {
+            background: @linear-gradient(180deg, Theme.card.transparentize(58%) 0%, Theme.card.transparentize(80%) 55%, Theme.card.transparentize(50%) 100%);
+        }
+    }
+}
+
+export component NowPlaying inherits Card {
+    in-out property <bool> playing;
+    in property <string> track-title;
+    in property <string> track-subtitle;
+    // Art the phone sent; empty until it arrives, then a generic music icon shows.
+    in property <image> track-art;
+    // Average colour of `track-art`; black when it is mostly white.
+    in property <color> track-tint;
+    // From kdeconnect.mpris `shuffle` / `loopStatus`; hidden when the peer does not report them.
+    // The stock Android app reports neither and ignores setShuffle / setLoopStatus.
+    in property <bool> can-shuffle;
+    in-out property <bool> shuffle;
+    // "None", "Track", "Playlist", or "" when unknown.
+    in-out property <string> loop-status;
+    in-out property <float> volume;
+    // From kdeconnect.mpris: `length` and `pos` in ms, `canSeek`.
+    in property <float> length-ms;
+    in-out property <float> position-ms;
+    in property <bool> can-seek;
+    callback dragging-changed(bool);
+    callback action(DeviceAction);
+    callback play-pause();
+    callback seek(int);
+    callback set-volume(int);
+    callback set-shuffle(bool);
+    callback set-loop(string);
+
+    // ms -> "m:ss"
+    function clock(ms: float) -> string {
+        let s = floor(max(0, ms) / 1000);
+        floor(s / 60) + ":" + (mod(s, 60) < 10 ? "0" : "") + mod(s, 60)
+    }
+
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+    // Concave corners that curve the card into the top edge. Each is a square of
+    // the same picture; a panel-coloured quarter disc then cuts the curve.
+    CoverArt { x: -16px; y: 0; width: 16px; height: 16px; background: Theme.card; art: root.track-art; tint: root.track-tint; shift: 0; full-width: parent.width + 32px; full-height: parent.height; }
+    Path { x: -16px; y: 0; width: 16px; height: 16px; fill: Theme.panel; commands: "M 0 0 A 16 16 0 0 1 16 16 L 0 16 Z"; }
+    CoverArt { x: parent.width; y: 0; width: 16px; height: 16px; background: Theme.card; art: root.track-art; tint: root.track-tint; shift: parent.width + 16px; full-width: parent.width + 32px; full-height: parent.height; }
+    Path { x: parent.width; y: 0; width: 16px; height: 16px; fill: Theme.panel; commands: "M 16 0 A 16 16 0 0 0 0 16 L 16 16 Z"; }
+    CoverArt {
+        bottom-radius: 16px;
+        art: root.track-art;
+        tint: root.track-tint;
+        shift: 16px;
+        full-width: parent.width + 32px;
+        full-height: parent.height;
+    }
+    VerticalLayout {
+        padding: 24px;
+        padding-bottom: 16px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 20px;
+            // Cover beside the title and seek bar; the controls row keeps the full width.
+            if root.track-art.width > 0: Rectangle {
+                width: 112px;
+                height: 112px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                clip: true;
+                Image {
+                    source: root.track-art;
+                    width: parent.width;
+                    height: parent.height;
+                    image-fit: cover;
+                    accessible-role: none;
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                // Long titles fade out instead of pushing the controls.
+                FadeText { text: root.track-title; text-color: Theme.fg; font-size: 20px; font-weight: 600; }
+                // Same colour as the title, so it stays readable over the cover art.
+                FadeText { text: root.track-subtitle; text-color: Theme.fg.transparentize(25%); font-size: 14px; }
+                Rectangle { height: 18px; }
+                // Seek bar: `pos` / `length` from kdeconnect.mpris (ms); seeking sends SetPosition.
+                seek := AccentSlider {
+                    changed dragging => { root.dragging-changed(self.dragging); }
+                    value <=> root.position-ms;
+                    maximum: root.length-ms;
+                    step: 5000;
+                    enabled: root.can-seek;
+                    label: "Playback position";
+                    value-text: root.clock(self.value) + " of " + root.clock(root.length-ms);
+                    committed(v) => { root.seek(round(v)); }
+                }
+                HorizontalLayout {
+                    Caption { text: root.clock(seek.value); font-size: 12px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Caption { text: root.clock(root.length-ms); font-size: 12px; }
+                }
+            }
+        }
+        // Two overlaid rows, so the transport sits at the card's centre
+        // whatever the volume control's width.
+        Rectangle {
+            height: 56px;
+            HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
+                alignment: center;
+                spacing: 16px;
+                // Shown only when the phone's player reports shuffle / repeat.
+                if root.can-shuffle: IconButton {
+                    label: root.shuffle ? "Shuffle on" : "Shuffle off";
+                    icon: IconSet.Shuffle;
+                    tint: root.shuffle ? Theme.accent-fg : Theme.fg2;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.shuffle = !root.shuffle; root.set-shuffle(root.shuffle); }
+                }
+                IconButton { label: "Previous"; icon: IconSet.SkipBack; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.action(DeviceAction.previous); } }
+                IconButton {
+                    label: root.playing ? "Pause" : "Play";
+                    icon: root.playing ? IconSet.Pause : IconSet.Play;
+                    size: 24px;
+                    width: 56px;
+                    height: 56px;
+                    border-radius: 28px;
+                    background: self.pressed ? Theme.line : self.hovered ? Theme.selected : Theme.raised;
+                    animate background { duration: Theme.quick; }
+                    transform-scale: self.pressed ? 0.94 : 1;
+                    animate transform-scale { duration: Theme.quick; easing: ease-out; }
+                    clicked => { root.playing = !root.playing; root.play-pause(); }
+                }
+                IconButton { label: "Next"; icon: IconSet.SkipForward; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.action(DeviceAction.next); } }
+                // Off -> all -> one, like YouTube Music.
+                if root.loop-status != "": IconButton {
+                    label: root.loop-status == "None" ? "Repeat off" : root.loop-status == "Track" ? "Repeat one" : "Repeat all";
+                    icon: root.loop-status == "Track" ? IconSet.Repeat1 : IconSet.Repeat;
+                    tint: root.loop-status == "None" ? Theme.fg2 : Theme.accent-fg;
+                    y: (parent.height - self.height) / 2;
+                    clicked => {
+                        root.loop-status = root.loop-status == "None" ? "Playlist" : root.loop-status == "Playlist" ? "Track" : "None";
+                        root.set-loop(root.loop-status);
+                    }
+                }
+            }
+            HorizontalLayout {
+                width: parent.width;
+                height: parent.height;
+                alignment: end;
+                spacing: 10px;
+                // The speaker icons say what this is; screen readers get the slider label.
+                Icon { icon: IconSet.Volume; size: 18px; tint: Theme.fg; y: (parent.height - self.height) / 2; }
+                AccentSlider {
+                    // Short, so it clears the centred transport when shuffle and repeat show.
+                    width: 100px;
+                    y: (parent.height - self.height) / 2;
+                    value <=> root.volume;
+                    label: "Media volume";
+                    committed(v) => { root.set-volume(round(v)); }
+                }
+                Icon { icon: IconSet.Volume2; size: 18px; tint: Theme.fg; y: (parent.height - self.height) / 2; }
+            }
+        }
+    }
+}

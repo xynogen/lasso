@@ -1,0 +1,152 @@
+import { Icon as LucideIcon } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Icon } from "primitives.slint";
+
+export enum ButtonTone { primary, secondary, quiet }
+
+// Base for every clickable surface: mouse, Tab focus, Space/Enter, and a visible focus ring.
+export component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked;
+    // Left/Right arrows; `right` is true for Right. Unhandled by default.
+    callback arrow-key(right: bool);
+    out property <bool> hovered: ta.has-hover;
+    out property <bool> pressed: ta.pressed;
+    forward-focus: fs;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    fs := FocusScope {
+        enabled: root.enabled;
+        width: 0;
+        height: 0;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Space || e.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            if e.text == Key.RightArrow || e.text == Key.LeftArrow {
+                root.arrow-key(e.text == Key.RightArrow);
+                return accept;
+            }
+            reject
+        }
+    }
+    // Drawn outside the shape so it stays visible on accent fills.
+    if fs.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.accent-fg;
+        opacity: 0;
+        init => { self.opacity = 1; }
+        animate opacity { duration: Theme.quick; }
+    }
+}
+
+export component TextButton inherits Pressable {
+    in property <string> text;
+    in property <LucideIcon> icon;
+    in property <ButtonTone> tone: ButtonTone.secondary;
+    in property <color> text-color: primary ? white : Theme.fg;
+    property <bool> primary: tone == ButtonTone.primary;
+    property <color> content-color: self.enabled ? self.text-color : Theme.fg2;
+    min-height: 32px;
+    vertical-stretch: 0;
+    horizontal-stretch: 0;
+    border-radius: Theme.button-radius;
+    border-width: self.enabled && tone == ButtonTone.secondary ? 1px : 0px;
+    border-color: Theme.button-outline;
+    background: !self.enabled ? Theme.line
+        : primary ? (self.pressed ? Theme.button-primary.darker(24%) : self.hovered ? Theme.button-primary.darker(12%) : Theme.button-primary)
+        : self.pressed ? Theme.line : self.hovered ? Theme.hover
+        : tone == ButtonTone.secondary ? Theme.button-secondary : transparent;
+    animate background { duration: Theme.quick; }
+    // A small press-in, so a click is felt before the result shows.
+    transform-scale: self.pressed ? 0.97 : 1;
+    animate transform-scale { duration: Theme.quick; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: text;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        spacing: 6px;
+        Icon { icon: root.icon; tint: root.content-color; y: (parent.height - self.height) / 2; }
+        Text {
+            text: root.text;
+            color: root.content-color;
+            font-weight: root.primary ? 600 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// One sidebar entry: a page (list item) or an action (set `accessible-role: button`).
+export component NavRow inherits Pressable {
+    in property <string> title;
+    in property <LucideIcon> icon;
+    in property <int> badge;
+    in property <bool> selected;
+    height: 44px;
+    border-radius: 10px;
+    background: selected ? Theme.selected : self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: list-item;
+    accessible-label: title + (badge > 0 ? ", " + badge + " unread" : "");
+    accessible-item-selected: selected;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 14px;
+        Icon { icon: root.icon; size: 20px; tint: root.selected ? Theme.accent-fg : Theme.fg; y: (parent.height - self.height) / 2; animate tint { duration: Theme.quick; } }
+        Text {
+            text: root.title;
+            color: Theme.fg;
+            font-size: 14px;
+            font-weight: root.selected ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.badge > 0: Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 20px;
+            width: max(20px, count.preferred-width + 12px);
+            border-radius: 10px;
+            background: Theme.accent;
+            count := Text {
+                text: root.badge > 99 ? "99+" : root.badge;
+                color: white;
+                font-size: 11px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+export component IconButton inherits Pressable {
+    in property <string> label;
+    in property <LucideIcon> icon;
+    in property <length> size: 16px;
+    in property <color> tint: Theme.fg;
+    width: size + 16px;
+    height: size + 16px;
+    border-radius: Theme.button-radius;
+    background: self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    transform-scale: self.pressed ? 0.92 : 1;
+    animate transform-scale { duration: Theme.quick; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: label;
+    Icon { icon: root.icon; size: root.size; tint: root.tint; }
+}
