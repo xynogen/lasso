@@ -535,7 +535,6 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
                 slint::Image::load_from_path(std::path::Path::new(&m.art_path)).unwrap_or_default();
             ui.set_track_tint(art_tint(&art));
             ui.set_track_art(art);
-            ui.set_art_loading(!m.art_url.is_empty() && m.art_path.is_empty());
         }
         let commands: Vec<CommandPreview> = device
             .map(|d| {

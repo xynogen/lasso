@@ -695,16 +695,31 @@ component NotificationsPane inherits VerticalLayout {
                             Heading { text: n.title; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
                             if g.expanded: Caption { text: n.time; vertical-alignment: center; }
                         }
-                        Text {
-                            text: n.body;
-                            color: Theme.fg2;
-                            wrap: word-wrap;
+                        // Long bodies stop at about three lines and fade out at the bottom.
+                        clamp := Rectangle {
+                            property <length> limit: 54px;
+                            height: min(body.preferred-height, self.limit);
+                            clip: true;
+                            body := Text {
+                                y: 0;
+                                width: parent.width;
+                                text: n.body;
+                                color: Theme.fg2;
+                                wrap: word-wrap;
+                            }
+                            if body.preferred-height > clamp.limit: Rectangle {
+                                y: clamp.height - self.height;
+                                height: 24px;
+                                background: @linear-gradient(180deg, Theme.card.transparentize(100%) 0%, Theme.card 100%);
+                            }
                         }
                         // Actions sit under the text, like Android, so long bodies keep the full width.
                         if root.replying != n.id && (n.reply-id != "" || n.clearable || n.action != ""): HorizontalLayout {
-                            alignment: start; spacing: 6px;
+                            spacing: 6px;
                             if n.reply-id != "": TextButton { text: "Reply"; tone: ButtonTone.primary; clicked => { root.reply = ""; root.replying = n.id; } }
                             if n.action != "": TextButton { text: n.action; clicked => { root.notice-action(n.id, n.action); } }
+                            // Dismiss sits at the far right, away from Reply and the app action.
+                            Rectangle { horizontal-stretch: 1; }
                             if n.clearable: TextButton {
                                 text: "Dismiss";
                                 text-color: Theme.button-muted-text;
@@ -1001,8 +1016,6 @@ export component MainWindow inherits Window {
     in property <string> track-subtitle: "M83 — Hurry Up, We're Dreaming";
     // Art the phone sent; empty until it arrives, then a generic music icon shows.
     in property <image> track-art;
-    // True while the phone has art for this track but it has not arrived yet.
-    in property <bool> art-loading;
     // Average colour of `track-art`; black when it is mostly white.
     in property <color> track-tint: black;
     // From kdeconnect.mpris `shuffle` / `loopStatus`; hidden when the peer does not report them.
@@ -1167,10 +1180,10 @@ export component MainWindow inherits Window {
                 TextButton { text: "Accept"; tone: ButtonTone.primary; accessible-label: "Accept pairing with " + r.name; clicked => { root.accept-pairing(r.id); } }
             }
 
-            if root.selected-section != 0 && !root.device.connected: EmptyState {
-                icon: root.pages[root.selected-section - 1].icon;
+            if root.devices.length > 0 && !root.device.connected: EmptyState {
+                icon: root.device.tablet ? root.tablet : root.phone;
                 title: "Device offline";
-                hint: "Reconnect " + root.device.name + " to open this page.";
+                hint: "Lasso reconnects when " + root.device.name + " is on the same network with KDE Connect open.";
             }
             if root.selected-section == 1 && root.device.connected: MessagesPane {
                 conversations: root.conversations;
@@ -1220,7 +1233,7 @@ export component MainWindow inherits Window {
                 title: "No devices yet";
                 hint: "Open KDE Connect on your phone, on the same network, and pair it with this computer.";
             }
-            if root.selected-section == 0 && root.devices.length > 0: ScrollView {
+            if root.selected-section == 0 && root.devices.length > 0 && root.device.connected: ScrollView {
                 VerticalLayout {
                         padding-left: 24px;
                         padding-right: 24px;
@@ -1229,26 +1242,11 @@ export component MainWindow inherits Window {
                         spacing: 20px;
                         alignment: start;
 
-                        if !root.device.connected: Caption {
-                            text: "Lasso reconnects when " + root.device.name + " is on the same network with KDE Connect open.";
-                            font-size: 12px;
-                            wrap: word-wrap;
-                            height: 40px;
-                            vertical-alignment: center;
-                        }
-
                         // Now Playing
                         if root.device.connected && root.has-media: Card {
                             clip: true;
                             // The phone's album art fills the card; the content sits on top of it.
-                            // Pulse while the art downloads (the phone sends only full size), then fade it in.
-                            if root.art-loading: Rectangle {
-                                background: Theme.fg;
-                                opacity: 0.03;
-                                init => { self.opacity = 0.1; }
-                                // `animate` honours the OS reduced-motion setting; then it stays a flat tint.
-                                animate opacity { duration: 700ms; easing: ease-in-out; iteration-count: -1; direction: alternate; }
-                            }
+                            // The phone sends only full-size art; fade it in when it arrives.
                             // Inside `if`, so the picture's own size never stretches the card.
                             if root.track-art.width > 0: Image {
                                 source: root.track-art;
