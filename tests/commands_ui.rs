@@ -31,7 +31,7 @@ fn run_button_emits_the_injected_command_id() -> Result<(), Box<dyn std::error::
     ui.on_run_command(move |id| events.borrow_mut().push(id));
     ui.show()?;
 
-    let position = LogicalPosition::new(932.0, 203.0);
+    let position = LogicalPosition::new(932.0, 103.0);
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position });
     ui.window().dispatch_event(WindowEvent::PointerPressed {

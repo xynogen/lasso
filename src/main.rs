@@ -18,6 +18,8 @@ fn main() -> AppResult {
     if let Some(path) = std::env::var_os("LASSO_SNAPSHOT") {
         window.on_action(|action| eprintln!("preview: {action:?}"));
         window.on_run_command(|id| eprintln!("preview: run-command {id}"));
+        window.on_dismiss_notice(|id| eprintln!("preview: dismiss-notice {id}"));
+        window.on_dismiss_group(|app| eprintln!("preview: dismiss-group {app}"));
         return snapshot(&window, path.into());
     }
     let tray = tray(&window)?;
@@ -88,7 +90,9 @@ fn snapshot(window: &MainWindow, path: PathBuf) -> AppResult {
     let weak = window.as_weak();
     let result = Rc::new(OnceCell::new());
     let output = result.clone();
-    slint::Timer::single_shot(Duration::from_millis(500), move || {
+    // Input tests (xdotool) need longer than the default 500 ms to drag and animate.
+    let wait = std::env::var("LASSO_SNAPSHOT_MS").map_or(Ok(500u64), |value| value.parse())?;
+    slint::Timer::single_shot(Duration::from_millis(wait), move || {
         let capture = || -> AppResult {
             let window = weak
                 .upgrade()

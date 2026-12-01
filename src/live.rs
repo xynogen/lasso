@@ -126,6 +126,8 @@ struct Shared {
 thread_local! {
     /// App state, owned by the UI thread.
     static STATE: RefCell<Option<Shared>> = const { RefCell::new(None) };
+    /// Art file (path, size, mtime) shown in the player, so other media updates skip the decode.
+    static ART_PATH: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn with_shared(f: impl FnOnce(&mut Shared)) {
@@ -206,6 +208,7 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
                 serde_json::json!({ "startBrowsing": true }),
             ),
         ),
+        DeviceAction::Unpair => send(engine, AppEvent::Unpair(device)),
     }
 }
 
@@ -359,39 +362,58 @@ fn bind_window(ui: &MainWindow, engine: Engine) {
     let weak = ui.as_weak();
     let e = engine.clone();
     ui.on_dismiss_notice(move |id| {
-        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(device) = selected_id(&ui) else {
             return;
         };
         send(
             &e,
             packet(
-                device,
+                device.clone(),
                 PacketType::NotificationRequest,
                 serde_json::json!({ "cancel": id.as_str() }),
             ),
         );
+        // Remove it now; waiting for the phone's cancel echo makes a swiped row bounce back.
+        with_shared(|s| {
+            if let Some(list) = s.state.notifications.get_mut(&device.0) {
+                list.retain(|n| n.id.as_deref() != Some(id.as_str()));
+            }
+            let changed = state::Changed {
+                notifications: true,
+                ..state::Changed::default()
+            };
+            refresh(&ui, &s.state, &changed);
+        });
     });
     let weak = ui.as_weak();
     let e = engine.clone();
     ui.on_dismiss_group(move |app| {
-        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(device) = selected_id(&ui) else {
             return;
         };
+        let clears = |n: &kdeconnect_core::plugins::notification::Notification| {
+            n.is_clearable == Some(true)
+                && n.app_name.as_deref().unwrap_or_default() == app.as_str()
+        };
         // From state, not the model: a collapsed group still clears every row.
+        // Removed now, like a single dismiss, so the animated card does not flash back.
         let mut ids = Vec::new();
         with_shared(|s| {
-            ids = s
-                .state
-                .notifications
-                .get(&device.0)
-                .into_iter()
-                .flatten()
-                .filter(|n| {
-                    n.is_clearable == Some(true)
-                        && n.app_name.as_deref().unwrap_or_default() == app.as_str()
-                })
-                .filter_map(|n| n.id.clone())
-                .collect();
+            if let Some(list) = s.state.notifications.get_mut(&device.0) {
+                ids = list
+                    .iter()
+                    .filter(|n| clears(n))
+                    .filter_map(|n| n.id.clone())
+                    .collect();
+                list.retain(|n| !clears(n));
+            }
+            let changed = state::Changed {
+                notifications: true,
+                ..state::Changed::default()
+            };
+            refresh(&ui, &s.state, &changed);
         });
         for id in ids {
             send(
@@ -576,11 +598,22 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
                     })
                     .into(),
             );
+            // Decoding full-size art blocks the UI; redo it only when the file changes.
+            // Size and mtime are part of the key: the phone's download writes the same
+            // path in chunks, and a half-written file must not stick.
             // A missing or broken file leaves the art empty, so the logo shows.
-            let art =
-                slint::Image::load_from_path(std::path::Path::new(&m.art_path)).unwrap_or_default();
-            ui.set_track_tint(art_tint(&art));
-            ui.set_track_art(art);
+            let key = std::fs::metadata(&m.art_path)
+                .map(|f| format!("{}|{}|{:?}", m.art_path, f.len(), f.modified().ok()))
+                .unwrap_or_default();
+            ART_PATH.with(|last| {
+                if *last.borrow() != key {
+                    let art = slint::Image::load_from_path(std::path::Path::new(&m.art_path))
+                        .unwrap_or_default();
+                    ui.set_track_tint(art_tint(&art));
+                    ui.set_track_art(art);
+                    last.replace(key);
+                }
+            });
         }
         let commands: Vec<CommandPreview> = device
             .map(|d| {
@@ -605,6 +638,10 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
             .map(|id| conversations(state, &id.0, chrono::Local::now()))
             .unwrap_or_default();
         ui.set_conversations(ModelRc::new(VecModel::from(list)));
+        // ponytail: a phone with no SMS at all may never answer, so its list keeps loading; add a timeout if that shows up.
+        ui.set_conversations_loading(
+            device.is_some_and(|d| d.connected && !state.messages.contains_key(&d.id)),
+        );
     }
     if changed.devices || changed.notifications {
         let list = selected
@@ -619,7 +656,10 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
             .map(|g| g.app)
             .collect();
         let groups = notice_groups(list, &open);
-        ui.set_notices(ModelRc::new(VecModel::from(groups)));
+        // In place: a fresh model would rebuild every card and replay its animations.
+        if let Err(groups) = sync_rows(&current, groups, |g| g.app.clone()) {
+            ui.set_notices(ModelRc::new(VecModel::from(groups)));
+        }
     }
     if changed.devices || changed.transfers {
         let transfers: Vec<Transfer> = state
@@ -739,6 +779,36 @@ fn initials(name: &str) -> String {
         .collect()
 }
 
+/// Update a `VecModel` in place so rows that stay keep their UI state and animations:
+/// rows whose key left are removed, new keys inserted, the rest overwritten.
+/// `Err` gives the rows back when the model is not a `VecModel` yet.
+fn sync_rows<T: Clone + 'static, K: PartialEq>(
+    model: &ModelRc<T>,
+    rows: Vec<T>,
+    key: impl Fn(&T) -> K,
+) -> Result<(), Vec<T>> {
+    let Some(vec) = model.as_any().downcast_ref::<VecModel<T>>() else {
+        return Err(rows);
+    };
+    let keys: Vec<K> = rows.iter().map(&key).collect();
+    for i in (0..vec.row_count()).rev() {
+        if vec.row_data(i).is_some_and(|r| !keys.contains(&key(&r))) {
+            vec.remove(i);
+        }
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if vec.row_data(i).is_some_and(|r| key(&r) == keys[i]) {
+            vec.set_row_data(i, row);
+        } else {
+            vec.insert(i, row);
+        }
+    }
+    while vec.row_count() > keys.len() {
+        vec.remove(vec.row_count() - 1);
+    }
+    Ok(())
+}
+
 /// Group by app like Android: groups in order of their newest notification.
 fn notice_groups(
     list: &[kdeconnect_core::plugins::notification::Notification],
@@ -758,6 +828,7 @@ fn notice_groups(
             let app: SharedString = app.into();
             ui::NoticeGroup {
                 clearable: rows.iter().any(|r| r.clearable),
+                keeps: rows.iter().any(|r| !r.clearable),
                 time: rows.first().map(|r| r.time.clone()).unwrap_or_default(),
                 artwork: rows
                     .iter()
@@ -780,6 +851,7 @@ fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::P
         app: app.into(),
         title: title.into(),
         body: notice_body(n).into(),
+        lines: ModelRc::new(VecModel::from(notice_lines(n))),
         time: state::relative_time(
             n.time.as_deref().and_then(|t| t.parse().ok()),
             state::now_ms(),
@@ -811,13 +883,62 @@ fn notice_body(n: &kdeconnect_core::plugins::notification::Notification) -> Stri
         Some(messages) if !messages.is_empty() => messages
             .iter()
             .map(|m| match &n.group_name {
-                Some(_) => format!("{}: {}", m.sender, m.content),
-                None => m.content.clone(),
+                Some(_) => format!("{}: {}", m.sender, chat_text(&m.content)),
+                None => chat_text(&m.content).to_owned(),
             })
             .collect::<Vec<_>>()
             .join("\n"),
         _ => n.text.clone().unwrap_or_default(),
     }
+}
+
+/// The phone sends a picture message as text only, so its content arrives blank.
+fn is_picture(content: &str) -> bool {
+    content.chars().all(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}' | '\u{FFFC}'
+            )
+    })
+}
+
+/// Text for a chat message where no icon can be drawn (the plain notification body).
+fn chat_text(content: &str) -> &str {
+    if is_picture(content) {
+        "Image"
+    } else {
+        content
+    }
+}
+
+/// Chat messages as bubbles: the phone owner's replies on the right.
+/// WhatsApp may use the latest sender (even "You") as the notification title.
+// ponytail: direction relies on sender labels until the phone supplies a self flag.
+fn notice_lines(n: &kdeconnect_core::plugins::notification::Notification) -> Vec<ui::ChatLine> {
+    let Some(messages) = n.conversation.as_deref() else {
+        return Vec::new();
+    };
+    messages
+        .iter()
+        .map(|m| {
+            let mine = ["You", "Anda", "Me"]
+                .iter()
+                .any(|label| m.sender.trim().eq_ignore_ascii_case(label));
+            ui::ChatLine {
+                sender: if n.group_name.is_some() && !mine {
+                    m.sender.as_str().into()
+                } else {
+                    SharedString::new()
+                },
+                // A picture message shows an icon instead of text.
+                image: is_picture(&m.content),
+                text: m.content.trim().into(),
+                mine,
+            }
+        })
+        .collect()
 }
 
 fn transfer_row(t: &kdeconnect_core::filetransfer::TransferInfo) -> Transfer {
@@ -1016,6 +1137,94 @@ mod tests {
             *d = Rgb8Pixel { r, g, b };
         }
         Image::from_rgb8(buf)
+    }
+
+    #[test]
+    fn sync_rows_keeps_matching_rows() {
+        use slint::{Model, ModelRc, VecModel};
+        let model = ModelRc::new(VecModel::from(vec![(1, "a"), (2, "b"), (3, "c")]));
+        super::sync_rows(&model, vec![(4, "d"), (1, "A"), (3, "C")], |r| r.0).unwrap();
+        assert_eq!(
+            model.iter().collect::<Vec<_>>(),
+            [(4, "d"), (1, "A"), (3, "C")]
+        );
+        super::sync_rows(&model, vec![], |r| r.0).unwrap();
+        assert_eq!(model.row_count(), 0);
+        let plain: ModelRc<(i32, &str)> = ModelRc::default();
+        assert!(super::sync_rows(&plain, vec![(1, "a")], |r| r.0).is_err());
+    }
+
+    #[test]
+    fn chat_replies_go_right() {
+        use kdeconnect_core::plugins::notification::{ConversationMessage, Notification};
+        let msg = |sender: &str, content: &str| ConversationMessage {
+            sender: sender.into(),
+            content: content.into(),
+        };
+        let sides = |n: &Notification| {
+            super::notice_lines(n)
+                .iter()
+                .map(|l| (l.mine, l.sender.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let dm = Notification {
+            title: Some("Sam".into()),
+            conversation: Some(vec![msg("Sam", "hi"), msg("Me", "yo"), msg("Sam", "ok")]),
+            ..Default::default()
+        };
+        assert_eq!(
+            sides(&dm),
+            [
+                (false, String::new()),
+                (true, String::new()),
+                (false, String::new())
+            ]
+        );
+        let own_title = Notification {
+            title: Some("You".into()),
+            conversation: Some(vec![
+                msg("Sam", "hi"),
+                msg("Sam", "sticker"),
+                msg("You", "ok"),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(
+            sides(&own_title).iter().map(|l| l.0).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        let group = Notification {
+            title: Some("Team".into()),
+            group_name: Some("Team".into()),
+            conversation: Some(vec![msg("Ana", "hi"), msg("You", "yo")]),
+            ..Default::default()
+        };
+        assert_eq!(
+            sides(&group),
+            [(false, "Ana".into()), (true, String::new())]
+        );
+        assert!(super::notice_lines(&Notification::default()).is_empty());
+        let picture = Notification {
+            conversation: Some(vec![
+                msg("Sam", ""),
+                msg("Sam", " \u{FFFC}"),
+                msg("Sam", "hi"),
+            ]),
+            ..Default::default()
+        };
+        let shown: Vec<_> = super::notice_lines(&picture)
+            .iter()
+            .map(|l| (l.image, l.text.to_string()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (true, String::new()),
+                (true, "\u{FFFC}".into()),
+                (false, "hi".into())
+            ]
+        );
+        assert_eq!(super::notice_body(&picture), "Image\nImage\nhi");
     }
 
     #[test]

@@ -16,7 +16,7 @@ trap 'rm -f "$raw"' EXIT
 # The click is deliberately on the preview only; the handler logs an ID and never executes a command.
 output=$(timeout 15s env -u WAYLAND_DISPLAY SLINT_BACKEND=winit-software LASSO_SNAPSHOT="$raw" \
     LASSO_DARK=1 LASSO_SELECT=0,3 LASSO_TABS=0 xvfb-run -a -s '-screen 0 1280x800x24' sh -c '
-        xdotool search --sync --onlyvisible --name "^Lasso$" mousemove --window %1 932 203 click 1 &
+        xdotool search --sync --onlyvisible --name "^Lasso$" mousemove --window %1 932 103 click 1 &
         click=$!
         ./target/debug/lasso && wait "$click"
     ' 2>&1) || { printf '%s\n' "$output" >&2; exit 1; }
