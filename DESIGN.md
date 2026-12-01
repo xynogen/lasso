@@ -81,7 +81,8 @@ Each capability has a list of backends, tried in order. This is the same idea as
 
 ### Notifications (on Home)
 
-- List of mirrored notifications: app, title, body, time. The phone's picture (sender photo, else app icon) shows as a round 40 px avatar left of the text, with an 18 px app badge at its lower right (like Android); chat notifications list each message on its own line, with the sender in groups.
+- List of mirrored notifications: app, title, body, time. Every row has a round 40 px picture left of the text. With the phone's picture (sender photo, else app icon), it fills the circle and an 18 px app badge sits at its lower right (like Android); without one, the app mark fills the circle as the fallback. Chat notifications list each message on its own line, with the sender in groups.
+- Desktop popups (Windows toasts) use the same phone picture as a round app logo; without one, Windows shows Lasso's icon.
 - App marks (`AppMark`): WhatsApp and Instagram use brand SVGs in `ui/icons/`, tinted `Theme.fg2`; other apps use Lucide (`Info` for Android System, else `Bell`).
 - File rows use the same type scale as notification rows: `Heading` title, 13 px secondary detail.
 - Inline reply when the phone allows it. "Copy Code" for one-time codes. Dismiss syncs back to the phone.

@@ -974,7 +974,7 @@ export component MainWindow inherits Window {
     ];
     in-out property <[NoticeGroup]> notices: selected-device == 0 ? preview-notices : tablet-notices;
     property <[NoticeGroup]> preview-notices: [
-        { app: "WhatsApp", time: "Now", clearable: true, expanded: true, notices: [
+        { app: "WhatsApp", time: "Now", clearable: true, notices: [
             { id: "chat", app: "WhatsApp", title: "Alex Rivera", body: "Are we still on for 4?", time: "Now", reply-id: "alex", action: "Mark as read", clearable: true,
                 artwork: @image-url("notification-avatar.svg") },
             { id: "chat-2", app: "WhatsApp", title: "Mom", body: "Call me when you land.", time: "2 min ago", reply-id: "mom", clearable: true },

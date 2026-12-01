@@ -44,7 +44,11 @@ Features:
   icon, once per hash) is saved to the cache as `<device>_<hash>.png`; the hash
   must be hex, at most 64 chars, and the payload at most 4 MB. A finished
   download is sent as `ConnectionEvent::NotificationIcon` and only attaches to
-  a notification that still exists.
+  a notification that still exists. The desktop popup waits for the download
+  and shows the picture; on Windows it goes through `tauri-winrt-notification`
+  (already in the tree via notify-rust) as a round app logo, since notify-rust
+  only places images below the text. `windows_app_id()` holds the AppUserModelID
+  registration shared with `toast()`.
 - `plugins/mpris.rs`: no 5 s now-playing poll. The phone pushes changes; the
   app ticks the position locally. `album_art_key(url)` names the cached art
   file, so the app can match a finished download to the current track.
