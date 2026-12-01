@@ -42,3 +42,7 @@ slint-build = "1.19.1"
 
 [lints]
 workspace = true
+
+# Debug builds of Slint's renderer and image decoders stutter; optimise dependencies only.
+[profile.dev.package."*"]
+opt-level = 2
