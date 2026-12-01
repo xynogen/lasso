@@ -76,6 +76,8 @@ Features:
   `CanControl` and a writable MPRIS `Volume` (0–1 mapped to KDE Connect's
   `setVolume` 0–100). It does not claim the requested volume until a phone
   update arrives; Android's media session can leave the volume unchanged.
+  Album art downloads to `<name>.art.part` and is renamed when complete, so a
+  reader never sees a half-written cover.
 - `plugin_interface.rs`: the finished album-art download
   (`Mpris::TransferringArt { transferring_album_art: false }`) also goes to
   the app, not only to the D-Bus MPRIS bridge.

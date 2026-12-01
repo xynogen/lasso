@@ -301,7 +301,14 @@ pub async fn download_album_art(
     let mut remote_addr = device.address;
     remote_addr.set_port(info.port);
 
-    receive_payload(&device.device_id, &remote_addr, &dest, None, None).await?;
+    // Write beside the final name, then rename: readers (`cached_album_art`, the UI)
+    // must never see a half-written cover, or the player shows none.
+    let part = dest.with_extension("art.part");
+    if let Err(err) = receive_payload(&device.device_id, &remote_addr, &part, None, None).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(err);
+    }
+    tokio::fs::rename(&part, &dest).await?;
 
     Ok(dest.to_string_lossy().into_owned())
 }
