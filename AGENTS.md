@@ -24,9 +24,8 @@
 - New `state::Changed` fields: build with `Changed::all()` or `..Changed::all()`.
 
 ## Read before
-- UI or visual change → `DESIGN.md` (button tones, accent colours, icon sources).
 - Engine change → `crates/kdeconnect-core/VENDOR.md`.
 
 ## Later
 - Run Command (`plugins/run_command.rs`): a paired phone can run any command in this computer's list (`sh -c` / `cmd /C`). Decide later: off by default per device, or remove the feature. Do not extend it until then.
-- Phone controls this computer (virtual input, presenter, system volume, this computer's media, ring this computer, screensaver inhibit, pause on call): parked by the owner. See the roadmap in `DESIGN.md`; do not start them unasked.
+- Phone controls this computer (virtual input, presenter, system volume, this computer's media, ring this computer, screensaver inhibit, pause on call): parked by the owner. Do not start them unasked.

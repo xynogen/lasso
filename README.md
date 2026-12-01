@@ -57,6 +57,5 @@ interface GUID. Add `DeviceInterfaceGUIDs` =
 
 ## More
 
-- `DESIGN.md`: design, architecture and the feature roadmap.
 - `AGENTS.md`: rules for working on the code.
 - `crates/kdeconnect-core/VENDOR.md`: changes to the vendored engine.
