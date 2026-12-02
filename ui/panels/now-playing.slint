@@ -46,6 +46,8 @@ component CoverArt inherits Rectangle {
 
 export component NowPlaying inherits Card {
     in-out property <bool> playing;
+    // Title and transport only: no seek bar, clock or volume. For a player on this computer.
+    in property <bool> simple;
     in property <string> track-title;
     in property <string> track-subtitle;
     // Art the phone sent; empty until it arrives, then a generic music icon shows.
@@ -86,7 +88,7 @@ export component NowPlaying inherits Card {
     CoverArt { x: parent.width; y: 0; width: 16px; height: 16px; background: Theme.card; art: root.track-art; tint: root.track-tint; shift: parent.width + 16px; full-width: parent.width + 32px; full-height: parent.height; }
     Path { x: parent.width; y: 0; width: 16px; height: 16px; fill: Theme.panel; commands: "M 16 0 A 16 16 0 0 0 0 16 L 16 16 Z"; }
     CoverArt {
-        bottom-radius: 16px;
+        bottom-radius: Theme.radius;
         art: root.track-art;
         tint: root.track-tint;
         shift: 16px;
@@ -120,23 +122,26 @@ export component NowPlaying inherits Card {
                 FadeText { text: root.track-title; text-color: Theme.fg; font-size: 20px; font-weight: 600; }
                 // Same colour as the title, so it stays readable over the cover art.
                 FadeText { text: root.track-subtitle; text-color: Theme.fg.transparentize(25%); font-size: 14px; }
-                Rectangle { height: 18px; }
-                // Seek bar: `pos` / `length` from kdeconnect.mpris (ms); seeking sends SetPosition.
-                seek := AccentSlider {
-                    changed dragging => { root.dragging-changed(self.dragging); }
-                    value <=> root.position-ms;
-                    maximum: root.length-ms;
-                    step: 5000;
-                    enabled: root.can-seek;
-                    label: "Playback position";
-                    value-text: root.clock(self.value) + " of " + root.clock(root.length-ms);
-                    committed(v) => { root.seek(round(v)); }
-                }
-                HorizontalLayout {
-                    // White over the cover in dark mode; the title colour on the white light card.
-                    Caption { text: root.clock(seek.value); font-size: 12px; color: Theme.dark ? white : Theme.fg; }
-                    Rectangle { horizontal-stretch: 1; }
-                    Caption { text: root.clock(root.length-ms); font-size: 12px; color: Theme.dark ? white : Theme.fg; }
+                if !root.simple: VerticalLayout {
+                    spacing: 6px;
+                    Rectangle { height: 18px; }
+                    // Seek bar: `pos` / `length` from kdeconnect.mpris (ms); seeking sends SetPosition.
+                    seek := AccentSlider {
+                        changed dragging => { root.dragging-changed(self.dragging); }
+                        value <=> root.position-ms;
+                        maximum: root.length-ms;
+                        step: 5000;
+                        enabled: root.can-seek;
+                        label: "Playback position";
+                        value-text: root.clock(self.value) + " of " + root.clock(root.length-ms);
+                        committed(v) => { root.seek(round(v)); }
+                    }
+                    HorizontalLayout {
+                        // White over the cover in dark mode; the title colour on the white light card.
+                        Caption { text: root.clock(seek.value); font-size: 12px; color: Theme.dark ? white : Theme.fg; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Caption { text: root.clock(root.length-ms); font-size: 12px; color: Theme.dark ? white : Theme.fg; }
+                    }
                 }
             }
         }
@@ -184,7 +189,7 @@ export component NowPlaying inherits Card {
                     }
                 }
             }
-            HorizontalLayout {
+            if !root.simple: HorizontalLayout {
                 width: parent.width;
                 height: parent.height;
                 alignment: end;

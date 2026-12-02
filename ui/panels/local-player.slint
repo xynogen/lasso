@@ -1,0 +1,49 @@
+import { IconSet } from "@lucide";
+import { Theme } from "../theme.slint";
+import { Caption, FadeText, Icon } from "../components/primitives.slint";
+import { IconButton } from "../components/buttons.slint";
+
+// Media bar at the bottom of the window. Shows the phone's player or one on this computer.
+export component LocalPlayer inherits Rectangle {
+    in property <string> title;
+    // Artist, or the player's name when the track has none.
+    in property <string> subtitle;
+    in property <bool> playing;
+    // True: the phone's player. False: a player on this computer.
+    in property <bool> on-phone;
+    in property <image> art;
+    callback previous();
+    callback play-pause();
+    callback next();
+
+    background: Theme.sidebar;
+    // Puts the top line level with the sidebar divider above Connect: 16 padding + 44 row + 4 + 8 + 4 + 1.
+    height: 77px;
+    accessible-role: groupbox;
+    accessible-label: root.on-phone ? "Playing on the phone" : "Playing on this computer";
+    // Inset 16 px on both sides, like the divider above Connect in the sidebar.
+    Rectangle { x: 16px; y: 0; width: root.width - 32px; height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        padding-left: Theme.page-padding; padding-right: Theme.page-padding + 8px; spacing: 12px;
+        if root.art.width > 0: Rectangle {
+            width: 40px; height: 40px; y: (parent.height - self.height) / 2;
+            border-radius: 6px; clip: true;
+            Image { source: root.art; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+        }
+        if root.art.width == 0: Icon { icon: root.on-phone ? IconSet.Smartphone : IconSet.Monitor; size: 18px; y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0;
+            FadeText { text: root.title; font-weight: 600; fade-to: Theme.sidebar; }
+            Caption { text: root.subtitle; overflow: elide; }
+        }
+        IconButton { label: "Previous track"; icon: IconSet.SkipBack; size: 20px; y: (parent.height - self.height) / 2; clicked => { root.previous(); } }
+        IconButton {
+            label: root.playing ? "Pause" : "Play";
+            icon: root.playing ? IconSet.Pause : IconSet.Play;
+            size: 20px;
+            y: (parent.height - self.height) / 2;
+            clicked => { root.play-pause(); }
+        }
+        IconButton { label: "Next track"; icon: IconSet.SkipForward; size: 20px; y: (parent.height - self.height) / 2; clicked => { root.next(); } }
+    }
+}

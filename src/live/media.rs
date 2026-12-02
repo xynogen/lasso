@@ -62,7 +62,7 @@ pub(super) fn refresh_media(ui: &MainWindow, media: Option<&Media>) {
 
 /// Average colour of the track art for the player tint. Black when there is no art
 /// or most of it is near-white, since a white tint would wash out the card.
-fn art_tint(art: &slint::Image) -> slint::Color {
+pub(super) fn art_tint(art: &slint::Image) -> slint::Color {
     let black = slint::Color::from_rgb_u8(0, 0, 0);
     let Some(buf) = art.to_rgb8() else {
         return black;

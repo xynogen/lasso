@@ -13,7 +13,7 @@
 - Only `src/live.rs` talks to the engine. UI panels take typed models and emit typed callbacks.
 - List every change to `crates/kdeconnect-core` in `crates/kdeconnect-core/VENDOR.md`.
 - Plugins must only receive packets from paired devices. Do not weaken the certificate checks in `transport.rs`.
-- No internet APIs (no cover-art or contact lookup services).
+- No internet APIs, with one exception the owner approved: `fetch_art` in `src/live/local_media.rs` asks the iTunes Search API for the cover of the track playing on this computer. It sends the artist and title to Apple. No other lookup (contacts, phone art) goes online.
 - Ask before system changes (apt, sudo).
 
 ## Traps

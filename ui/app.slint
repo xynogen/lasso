@@ -9,6 +9,7 @@ import { ConnectDialog } from "panels/connect-dialog.slint";
 import { FilesPane } from "panels/files.slint";
 import { HomePane } from "panels/home.slint";
 import { MessagesPane } from "panels/messages.slint";
+import { LocalPlayer } from "panels/local-player.slint";
 import { NowPlaying } from "panels/now-playing.slint";
 import { Sidebar } from "panels/sidebar.slint";
 import { Preview } from "preview.slint";
@@ -43,6 +44,18 @@ export component MainWindow inherits Window {
     callback accept-pairing(string);
     callback reject-pairing(string);
     callback play-pause();
+    // The bottom media bar. Rust picks the source (the phone first, else this computer) and
+    // fills these; the preview shows the phone's sample track.
+    in property <bool> bar-has-media: true;
+    in property <bool> bar-on-phone: true;
+    in property <string> bar-title: "Midnight City";
+    in property <string> bar-subtitle: "M83 — Hurry Up, We're Dreaming";
+    in-out property <bool> bar-playing: true;
+    in property <image> bar-art;
+    in property <color> bar-tint: black;
+    callback bar-previous();
+    callback bar-play-pause();
+    callback bar-next();
     callback set-volume(int);
     callback set-shuffle(bool);
     callback set-loop(string);
@@ -130,6 +143,8 @@ export component MainWindow inherits Window {
         { title: "Commands", icon: IconSet.SquareTerminal },
     ];
     property <Device> device: devices[selected-device];
+    // The Home page is showing; its top card holds the player, so the bottom bar stays out.
+    property <bool> home-pane: root.selected-section == 0 && root.devices.length > 0 && root.device.connected;
     property <LucideIcon> phone: IconSet.Smartphone;
     property <LucideIcon> tablet: IconSet.Tablet;
 
@@ -248,7 +263,7 @@ export component MainWindow inherits Window {
                     hint: "Open KDE Connect on your phone, on the same network, and pair it with this computer.";
                 }
                 if root.selected-section == 0 && root.devices.length > 0 && root.device.connected: HomePane {
-                    has-media: root.has-media;
+                    has-media: root.bar-has-media;
                     notices: root.notices;
                     transfers: root.device-transfers;
                     notice-action(id, label) => {
@@ -275,8 +290,8 @@ export component MainWindow inherits Window {
                     if root.device.connected && root.has-media: NowPlaying {
                         track-title: root.track-title;
                         track-subtitle: root.track-subtitle;
-                        track-art: root.track-art;
-                        track-tint: root.track-tint;
+                        track-art: root.bar-art;
+                        track-tint: root.bar-tint;
                         can-shuffle: root.can-shuffle;
                         shuffle <=> root.shuffle;
                         loop-status <=> root.loop-status;
@@ -293,6 +308,31 @@ export component MainWindow inherits Window {
                         set-shuffle(v) => { root.set-shuffle(v); }
                         set-loop(v) => { root.set-loop(v); }
                     }
+                    // Nothing on the phone: the same card shows the player on this computer.
+                    if !root.has-media && root.bar-has-media: NowPlaying {
+                        simple: true;
+                        track-title: root.bar-title;
+                        track-subtitle: root.bar-subtitle;
+                        track-art: root.bar-art;
+                        track-tint: root.bar-tint;
+                        playing <=> root.bar-playing;
+                        action(kind) => {
+                            if kind == DeviceAction.previous { root.bar-previous(); }
+                            if kind == DeviceAction.next { root.bar-next(); }
+                        }
+                        play-pause => { root.bar-play-pause(); }
+                    }
+                }
+
+                if !root.home-pane && root.bar-has-media: LocalPlayer {
+                    on-phone: root.bar-on-phone;
+                    art: root.bar-art;
+                    title: root.bar-title;
+                    subtitle: root.bar-subtitle;
+                    playing: root.bar-playing;
+                    previous => { root.bar-previous(); }
+                    play-pause => { root.bar-play-pause(); }
+                    next => { root.bar-next(); }
                 }
             }
         }

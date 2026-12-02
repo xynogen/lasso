@@ -4,8 +4,11 @@
 //! applied to `AppState` on the UI thread, which then refreshes the models.
 //! UI callbacks become `AppEvent`s sent to the engine.
 
+mod art;
+mod bar;
 mod callbacks;
 mod desktop;
+mod local_media;
 mod media;
 mod messages;
 mod models;
@@ -124,6 +127,26 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>) -> anyhow::Result<()> {
             refresh_tray(tray, &shared.state);
         }
     });
+    // One cover lookup shared by both sources: it asks iTunes and redraws the bar on an answer.
+    let weak = window.as_weak();
+    let covers = Arc::new(art::Covers::new(
+        Arc::new(art::Itunes),
+        Arc::new(move || {
+            let _ = weak.upgrade_in_event_loop(|ui| bar::show(&ui));
+        }),
+    ));
+    bar::install(
+        window,
+        bar::MediaBar::new(vec![
+            // The phone comes first: when it has a track, the bar shows it.
+            Box::new(bar::PhoneSource::new(
+                window,
+                engine.clone(),
+                covers.clone(),
+            )),
+            Box::new(local_media::ComputerSource::new(window, covers)),
+        ]),
+    );
     bind_window(window, engine.clone());
     if let Some(tray) = tray {
         bind_tray(tray, window, engine);

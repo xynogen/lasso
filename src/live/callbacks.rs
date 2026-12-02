@@ -48,17 +48,8 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
                 }
             });
         }
-        DeviceAction::Previous | DeviceAction::Next => {
-            let player = with_player(&device);
-            let action = if action == DeviceAction::Next {
-                MprisAction::Next
-            } else {
-                MprisAction::Previous
-            };
-            if let Some(player) = player {
-                send(engine, AppEvent::MprisAction((device, player, action)));
-            }
-        }
+        DeviceAction::Previous => player_action(engine, device, MprisAction::Previous),
+        DeviceAction::Next => player_action(engine, device, MprisAction::Next),
         DeviceAction::BrowseStorage => send(
             engine,
             packet(
@@ -68,6 +59,13 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
             ),
         ),
         DeviceAction::Unpair => send(engine, AppEvent::Unpair(device)),
+    }
+}
+
+/// Send a transport button to the phone's current player. Does nothing without one.
+pub(super) fn player_action(engine: &Engine, device: DeviceId, action: MprisAction) {
+    if let Some(player) = with_player(&device) {
+        send(engine, AppEvent::MprisAction((device, player, action)));
     }
 }
 
@@ -213,12 +211,7 @@ fn bind_media(ui: &MainWindow, engine: &Engine) {
         let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
             return;
         };
-        if let Some(player) = with_player(&device) {
-            send(
-                &e,
-                AppEvent::MprisAction((device, player, MprisAction::PlayPause)),
-            );
-        }
+        player_action(&e, device, MprisAction::PlayPause);
     });
     let weak = ui.as_weak();
     let e = engine.clone();

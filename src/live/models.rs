@@ -20,6 +20,7 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
     let device = selected.as_ref().and_then(|id| state.devices.get(&id.0));
     if changed.devices || changed.media {
         refresh_media(ui, selected.as_ref().and_then(|id| state.media.get(&id.0)));
+        super::bar::show(ui);
         let commands: Vec<CommandPreview> = device
             .map(|d| {
                 d.commands

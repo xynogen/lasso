@@ -31,8 +31,15 @@ serde_json = "1.0.150"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 # Already built for Slint; used for local SMS times.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+# Cover art from iTunes (approved by the owner; see AGENTS.md). `rustls-no-provider`, because the
+# default `rustls` feature adds the `ring` provider next to the engine's `aws-lc-rs`, and rustls
+# then panics when it picks one. The agent is given the engine's provider (see `fetch_art`).
+rustls = "0.23.42"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Controls for players on this computer; same version the engine uses.
+mpris = "2.1.0"
 ashpd = { version = "0.13.12", features = ["file_chooser", "open_uri"] }
 
 [target.'cfg(windows)'.dependencies]
