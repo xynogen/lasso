@@ -1,7 +1,7 @@
 import { ComboBox, ScrollView } from "std-widgets.slint";
 import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
-import { Caption, Divider, EmptyState, Heading, Icon } from "../components/primitives.slint";
+import { Caption, Divider, EmptyState, Heading, Icon, PageHeader } from "../components/primitives.slint";
 import { ButtonTone, IconButton, Pressable, TextButton } from "../components/buttons.slint";
 import { Field } from "../components/field.slint";
 import { Conversation } from "../models.slint";
@@ -74,10 +74,7 @@ export component MessagesPane inherits HorizontalLayout {
         VerticalLayout {
             padding: 12px;
             spacing: 8px;
-            HorizontalLayout {
-                Heading { text: "Messages"; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
-                IconButton { label: "New message"; icon: IconSet.CirclePlus; tint: Theme.accent-fg; clicked => { root.composing = true; } }
-            }
+            PageHeader { title: "Messages"; IconButton { label: "New message"; icon: IconSet.CirclePlus; tint: Theme.accent-fg; clicked => { root.composing = true; } } }
             search := Field { hint: "Search conversations"; label: "Search conversations by name or number"; }
             ScrollView {
                 VerticalLayout {

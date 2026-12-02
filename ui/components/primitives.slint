@@ -1,4 +1,5 @@
 import { IconDisplay, Icon as LucideIcon } from "@lucide";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 
 export component Icon inherits IconDisplay {
@@ -10,7 +11,7 @@ export component Icon inherits IconDisplay {
 
 export component Card inherits Rectangle {
     background: Theme.card;
-    border-radius: 16px;
+    border-radius: Theme.radius;
 }
 
 export component Divider inherits Rectangle {
@@ -27,6 +28,24 @@ export component Heading inherits Text {
     color: Theme.fg;
     font-size: 13px;
     font-weight: 600;
+}
+
+// The title of a page. Controls for the page go inside, after the title.
+export component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    spacing: 8px;
+    // As tall as a button, so the title sits at the same height on every page.
+    min-height: 32px;
+    Heading { text: root.title; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
+    @children
+}
+
+// The frame every scrolling page shares.
+export component Page inherits ScrollView {
+    VerticalLayout {
+        padding: Theme.page-padding; spacing: Theme.page-spacing; alignment: start;
+        @children
+    }
 }
 
 // One line of text that fades out at the right edge when it does not fit.

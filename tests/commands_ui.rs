@@ -10,7 +10,7 @@ use slint::{
 use support::{TestResult, headless_window};
 
 const COMMANDS_TAB: LogicalPosition = LogicalPosition::new(90.0, 288.0);
-const RUN_BUTTON: LogicalPosition = LogicalPosition::new(932.0, 103.0);
+const RUN_BUTTON: LogicalPosition = LogicalPosition::new(940.0, 140.0);
 
 fn click(ui: &lasso::ui::MainWindow, position: LogicalPosition) {
     ui.window()

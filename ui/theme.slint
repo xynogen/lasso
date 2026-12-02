@@ -20,6 +20,10 @@ export global Theme {
     // 3:1+ against card and bg in both schemes (non-text contrast).
     out property <color> ok: dark ? #32D74B : #1E8E3E;
     out property <color> danger: #E5484D;
+    // Shared layout: card corners, and the padding and gap of every page.
+    out property <length> radius: 16px;
+    out property <length> page-padding: 24px;
+    out property <length> page-spacing: 16px;
     out property <length> button-radius: 8px;
     out property <color> button-primary: #265FE4;
     out property <color> button-secondary: dark ? #252C3C : #F0F2F6;

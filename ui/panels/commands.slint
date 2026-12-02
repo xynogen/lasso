@@ -1,39 +1,35 @@
-import { ScrollView } from "std-widgets.slint";
 import { IconSet } from "@lucide";
-import { Caption, Card, Divider, EmptyState, Heading, Icon } from "../components/primitives.slint";
+import { Caption, Card, Divider, EmptyState, Heading, Icon, Page, PageHeader } from "../components/primitives.slint";
 import { TextButton } from "../components/buttons.slint";
 import { CommandPreview } from "../models.slint";
 
-export component CommandsPane inherits ScrollView {
+export component CommandsPane inherits Page {
     in property <string> device-name;
     in property <[CommandPreview]> commands;
     callback run-command(string);
-    VerticalLayout {
-        padding: 20px; spacing: 12px; alignment: start;
-        Heading { text: "On this computer"; }
-        Caption { text: "Commands you make available to " + root.device-name + ". Only share commands you trust."; wrap: word-wrap; }
-        if root.commands.length == 0: EmptyState {
-            icon: IconSet.SquareTerminal;
-            title: "No commands yet";
-            hint: "Commands shared with this device will appear here.";
-        }
-        if root.commands.length > 0: Card {
-            VerticalLayout {
-                for c[i] in root.commands: VerticalLayout {
-                    if i > 0: Divider { }
-                    HorizontalLayout {
-                        padding: 12px; spacing: 8px;
-                        Icon {
-                            icon: IconSet.SquareTerminal;
-                            y: (parent.height - self.height) / 2;
-                        }
-                        VerticalLayout {
-                            alignment: center; spacing: 4px;
-                            Heading { text: c.name; }
-                            Caption { text: c.detail; }
-                        }
-                        TextButton { min-width: 72px; icon: IconSet.Play; text: "Run"; accessible-label: "Run " + c.name; clicked => { root.run-command(c.id); } }
+    PageHeader { title: "Commands"; }
+    Caption { text: "Commands you make available to " + root.device-name + ". Only share commands you trust."; wrap: word-wrap; }
+    if root.commands.length == 0: EmptyState {
+        icon: IconSet.SquareTerminal;
+        title: "No commands yet";
+        hint: "Commands shared with this device will appear here.";
+    }
+    if root.commands.length > 0: Card {
+        VerticalLayout {
+            for c[i] in root.commands: VerticalLayout {
+                if i > 0: Divider { }
+                HorizontalLayout {
+                    padding: 12px; spacing: 8px;
+                    Icon {
+                        icon: IconSet.SquareTerminal;
+                        y: (parent.height - self.height) / 2;
                     }
+                    VerticalLayout {
+                        alignment: center; spacing: 4px; horizontal-stretch: 1;
+                        Heading { text: c.name; }
+                        Caption { text: c.detail; }
+                    }
+                    TextButton { min-width: 72px; horizontal-stretch: 0; icon: IconSet.Play; text: "Run"; accessible-label: "Run " + c.name; clicked => { root.run-command(c.id); } }
                 }
             }
         }

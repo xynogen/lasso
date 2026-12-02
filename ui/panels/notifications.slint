@@ -43,7 +43,7 @@ export component NotificationsPane inherits VerticalLayout {
             animate min-height, preferred-height { duration: 220ms; delay: 240ms; easing: ease-in; }
             Rectangle {
                 clip: true;
-                border-radius: 16px;
+                border-radius: Theme.radius;
                 // Collapsed, the whole group swipes away as one. Expanded, each row has its own swipe.
                 group-swipe := SwipeGestureHandler {
                     property <length> offset: self.swiping ? self.current-position.x - self.pressed-position.x : 0;

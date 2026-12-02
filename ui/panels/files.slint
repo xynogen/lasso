@@ -1,7 +1,6 @@
-import { ScrollView } from "std-widgets.slint";
 import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
-import { Caption, Card, Divider, Heading, Icon } from "../components/primitives.slint";
+import { Caption, Card, Divider, Heading, Icon, Page, PageHeader } from "../components/primitives.slint";
 import { Pressable, TextButton } from "../components/buttons.slint";
 import { TransferRow } from "../components/transfer-row.slint";
 import { DeviceAction, Transfer } from "../models.slint";
@@ -14,7 +13,7 @@ component DropZone inherits Pressable {
     in property <int> hovered-files;
     property <bool> active: hovered-files > 0;
     height: 168px;
-    border-radius: 16px;
+    border-radius: Theme.radius;
     border-width: active ? 2px : 1px;
     border-color: active || self.hovered ? Theme.accent-fg : Theme.line;
     background: active ? Theme.accent.transparentize(85%) : self.hovered ? Theme.hover : Theme.card;
@@ -42,37 +41,33 @@ component DropZone inherits Pressable {
     }
 }
 
-export component FilesPane inherits ScrollView {
+export component FilesPane inherits Page {
     in property <[Transfer]> transfers;
     in property <string> device-name;
     in property <bool> can-browse;
     in property <int> hovered-files;
     callback action(DeviceAction);
     callback open-folder(string);
-    VerticalLayout {
-        padding: 20px; spacing: 16px; alignment: start;
-        HorizontalLayout {
-            spacing: 8px;
-            Heading { text: "Files"; font-size: 18px; vertical-alignment: center; horizontal-stretch: 1; }
-            if root.can-browse: TextButton { icon: IconSet.FolderOpen; text: "Browse phone storage"; clicked => { root.action(DeviceAction.browse-storage); } }
-        }
-        DropZone {
-            device-name: root.device-name;
-            hovered-files: root.hovered-files;
-            clicked => { root.action(DeviceAction.send-files); }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Heading { text: "Transfers"; vertical-alignment: center; horizontal-stretch: 1; }
-            Caption { text: "Received files go to Downloads"; vertical-alignment: center; }
-        }
-        if root.transfers.length == 0: Caption { text: "Nothing sent or received yet."; font-size: 12px; }
-        if root.transfers.length > 0: Card {
-            VerticalLayout {
-                for t[i] in root.transfers: VerticalLayout {
-                    if i > 0: Divider { }
-                    TransferRow { item: t; open-folder(path) => { root.open-folder(path); } }
-                }
+    PageHeader {
+        title: "Files";
+        if root.can-browse: TextButton { icon: IconSet.FolderOpen; text: "Browse phone storage"; clicked => { root.action(DeviceAction.browse-storage); } }
+    }
+    DropZone {
+        device-name: root.device-name;
+        hovered-files: root.hovered-files;
+        clicked => { root.action(DeviceAction.send-files); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Heading { text: "Transfers"; vertical-alignment: center; horizontal-stretch: 1; }
+        Caption { text: "Received files go to Downloads"; vertical-alignment: center; }
+    }
+    if root.transfers.length == 0: Caption { text: "Nothing sent or received yet."; font-size: 12px; }
+    if root.transfers.length > 0: Card {
+        VerticalLayout {
+            for t[i] in root.transfers: VerticalLayout {
+                if i > 0: Divider { }
+                TransferRow { item: t; open-folder(path) => { root.open-folder(path); } }
             }
         }
     }
