@@ -1,0 +1,3 @@
+# Leave half of the 12 threads free so the desktop does not lag during builds.
+[build]
+jobs = 6
