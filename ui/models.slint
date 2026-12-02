@@ -27,7 +27,7 @@ export enum DeviceAction { find, send-files, browse-storage, unpair }
 
 // One file or folder on the phone. `path` is passed back to open or download it.
 // `progress` is -1 until a download starts; `saved` is the local copy once done.
-export enum FileKind { folder, drive, image, video, audio, document, archive, other }
+export enum FileKind { folder, drive, image, video, audio, pdf, document, spreadsheet, code, archive, other }
 export struct PhoneFile { name: string, path: string, kind: FileKind, detail: string, progress: float, saved: string }
 // The open phone folder. `crumbs` starts with the phone's name (the storage roots)
 // and ends with the folder on screen.

@@ -143,9 +143,10 @@ fn file_kind(name: &str, is_dir: bool, at_roots: bool) -> FileKind {
         }
         Some("mp4" | "mkv" | "webm" | "mov" | "3gp" | "avi") => FileKind::Video,
         Some("mp3" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "wav" | "amr") => FileKind::Audio,
-        Some(
-            "pdf" | "txt" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "md" | "csv",
-        ) => FileKind::Document,
+        Some("pdf") => FileKind::Pdf,
+        Some("txt" | "doc" | "docx" | "ppt" | "pptx" | "odt" | "md") => FileKind::Document,
+        Some("xls" | "xlsx" | "ods" | "csv") => FileKind::Spreadsheet,
+        Some("json" | "xml" | "html" | "css" | "js" | "ts" | "py" | "rs") => FileKind::Code,
         Some("zip" | "rar" | "7z" | "tar" | "gz" | "apk") => FileKind::Archive,
         _ => FileKind::Other,
     }
@@ -241,4 +242,24 @@ pub(super) fn refresh_tray(tray: &Tray, state: &AppState) {
     };
     tray.set_device_line(line);
     tray.set_has_device(device.is_some());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_icons_follow_the_extension_unless_the_entry_is_a_folder() {
+        for (name, expected) in [
+            ("Trip.PDF", FileKind::Pdf),
+            ("Notes.docx", FileKind::Document),
+            ("Budget.xlsx", FileKind::Spreadsheet),
+            ("data.json", FileKind::Code),
+            ("README", FileKind::Other),
+        ] {
+            assert_eq!(file_kind(name, false, false), expected);
+        }
+        assert_eq!(file_kind("Trip.PDF", true, false), FileKind::Folder);
+        assert_eq!(file_kind("Trip.PDF", true, true), FileKind::Drive);
+    }
 }

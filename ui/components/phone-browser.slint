@@ -88,14 +88,26 @@ export component PhoneBrowser inherits VerticalLayout {
                             height: 32px;
                             y: (parent.height - self.height) / 2;
                             border-radius: 8px;
-                            background: (dir ? Theme.accent : Theme.fg2).transparentize(85%);
-                            Icon {
+                            property <color> pdf-color: Theme.dark ? #FF9DA0 : #A3252B;
+                            background: (dir ? Theme.accent : f.kind == FileKind.pdf ? self.pdf-color : Theme.fg2).transparentize(85%);
+                            if f.kind == FileKind.pdf: Text {
+                                text: "PDF";
+                                color: parent.pdf-color;
+                                font-size: 10px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                            if f.kind != FileKind.pdf: Icon {
                                 icon: f.kind == FileKind.drive ? IconSet.HardDrive
                                     : f.kind == FileKind.folder ? IconSet.Folder
                                     : f.kind == FileKind.image ? IconSet.FileImage
                                     : f.kind == FileKind.video ? IconSet.FileVideo
                                     : f.kind == FileKind.audio ? IconSet.FileAudio
                                     : f.kind == FileKind.document ? IconSet.FileText
+                                    : f.kind == FileKind.spreadsheet ? IconSet.FileSpreadsheet
+                                    : f.kind == FileKind.code ? IconSet.FileCode
                                     : f.kind == FileKind.archive ? IconSet.FileArchive : IconSet.File;
                                 size: 18px;
                                 tint: dir ? Theme.accent-fg : Theme.fg;
