@@ -5,7 +5,6 @@ use kdeconnect_core::{
     plugins::{
         mpris::{MprisAction, MprisLoopStatus, MprisRequest},
         run_command::RunCommandRequest,
-        sftp::SftpRequest,
     },
 };
 use std::sync::Arc;
@@ -49,17 +48,13 @@ fn device_action(
                 }
             });
         }
+        // Lists the storage roots; the phone starts its server on this first request.
         DeviceAction::BrowseStorage => send(
             engine,
-            packet(
+            AppEvent::ListPhoneFolder {
                 device,
-                ProtocolPacket::from_body(
-                    PacketType::SftpRequest,
-                    &SftpRequest {
-                        start_browsing: true,
-                    },
-                ),
-            ),
+                path: String::new(),
+            },
         ),
         DeviceAction::Unpair => send(engine, AppEvent::Unpair(device)),
     }

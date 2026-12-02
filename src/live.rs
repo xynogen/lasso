@@ -44,38 +44,10 @@ use crate::{
 /// How the window talks to the engine.
 pub type Engine = Arc<UnboundedSender<AppEvent>>;
 
-/// Releases what the engine leaves on the system (sshfs mounts) before exit.
-pub struct Shutdown(Engine);
-
-impl Shutdown {
-    /// Ask the engine to unmount, and wait for it. The engine bounds the unmount
-    /// itself; this wait adds a margin so a stuck engine cannot hold up exit.
-    pub fn run(self) {
-        let (done, finished) = tokio::sync::oneshot::channel();
-        if self.0.send(AppEvent::Shutdown(done)).is_err() {
-            return;
-        }
-        // ponytail: 20 s, just over sftp's 15 s unmount budget; raise both together.
-        let wait = std::time::Duration::from_secs(20);
-        let (tx, rx) = std_mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(finished.blocking_recv());
-        });
-        if rx.recv_timeout(wait).is_err() {
-            tracing::warn!("engine did not finish shutdown in time; exiting anyway");
-        }
-    }
-}
-
 /// Start the engine and bind the window and tray to it. `os` is everything the operating system
 /// does for the app (dialogs, players, notifications); pass `platform::native()` or a fake.
-/// Returns once the engine is up, or the error that stopped it. Call the returned
-/// [`Shutdown`] after the UI loop ends.
-pub fn start(
-    window: &MainWindow,
-    tray: Option<&Tray>,
-    os: Arc<dyn Os>,
-) -> anyhow::Result<Shutdown> {
+/// Returns once the engine is up, or the error that stopped it.
+pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyhow::Result<()> {
     let (ready_tx, ready_rx) = std_mpsc::channel::<anyhow::Result<Engine>>();
     let ui_weak = window.as_weak();
     let tray_weak = tray.map(Tray::as_weak);
@@ -161,7 +133,7 @@ pub fn start(
     if let Some(tray) = tray {
         bind_tray(tray, window, engine.clone(), os);
     }
-    Ok(Shutdown(engine))
+    Ok(())
 }
 
 /// Put the media bar, the Home player card and the tray line on the phone first, then on this computer's

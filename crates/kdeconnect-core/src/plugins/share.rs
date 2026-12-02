@@ -144,10 +144,7 @@ impl ShareRequest {
         progress: &mut FileTransfer,
     ) -> anyhow::Result<PathBuf> {
         validate_filename(&request.filename)?;
-        let download_dir = dirs::download_dir().unwrap_or_else(|| {
-            warn!("[share] cannot find Downloads dir, falling back to /tmp");
-            PathBuf::from("/tmp")
-        });
+        let download_dir = download_dir();
         tokio::fs::create_dir_all(&download_dir).await?;
         let temporary = tempfile::Builder::new()
             .prefix(".kdeconnect-")
@@ -187,7 +184,16 @@ impl ShareRequest {
     }
 }
 
-fn validate_filename(filename: &str) -> anyhow::Result<()> {
+/// Where received files go.
+pub(crate) fn download_dir() -> PathBuf {
+    dirs::download_dir().unwrap_or_else(|| {
+        warn!("[share] cannot find Downloads dir, falling back to /tmp");
+        PathBuf::from("/tmp")
+    })
+}
+
+/// A bare file name from the network: no path, so it cannot leave Downloads.
+pub(crate) fn validate_filename(filename: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         !filename.is_empty()
             && filename != "."
@@ -198,7 +204,8 @@ fn validate_filename(filename: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn persist_received(
+/// Move a finished download to `directory`, never over an existing file.
+pub(crate) fn persist_received(
     mut temporary: tempfile::NamedTempFile,
     directory: &Path,
     filename: &str,

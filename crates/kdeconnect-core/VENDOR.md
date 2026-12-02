@@ -218,6 +218,17 @@ Engine rework (see `.pi/plans/engine-rework.md`):
 - Volume changes of players on this computer reach the phone at once
   (`mpris.rs`, `Event::VolumeChanged`) instead of on the 2 s poll, so the
   phone's slider no longer jumps back.
+- Phone storage without sshfs (`plugins/sftp.rs`, new deps `russh`,
+  `russh-sftp`). `Storage` speaks SFTP to the phone's server directly:
+  `AppEvent::ListPhoneFolder` answers with `ConnectionEvent::PhoneFolder`,
+  `AppEvent::DownloadPhoneFile` saves to Downloads with transfer progress and
+  cancel. Lazy: the start request goes out on first use; one session per device
+  is reused, closed after 60 s idle and on disconnect. Security: the SSH server
+  key must equal the key of the paired certificate (Android reuses it), and the
+  phone's `ip` field is ignored for the paired link's address. Decodes Android's
+  `errorMessage` and `serverRunning` replies (the old `SftpInfo` rejected them
+  as "missing field ip"). Removed: sshfs mounting, `Mounts`, the preflight
+  global, and `AppEvent::Shutdown` (nothing outlives the process now).
 - File transfers can be cancelled (`filetransfer.rs`): `Transfers` in the registry
   holds a cancel switch per running transfer; `AppEvent::CancelTransfer(id)` flips
   it. Waiting for the connection and copying both stop; the state becomes

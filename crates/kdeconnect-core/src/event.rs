@@ -83,9 +83,17 @@ pub enum AppEvent {
         player: String,
         cover: Option<std::path::PathBuf>,
     },
-    /// Release what outlives the process (sshfs mounts), then reply. The engine
-    /// keeps running; the app exits after the reply.
-    Shutdown(tokio::sync::oneshot::Sender<()>),
+    /// List a folder on the phone; an empty path lists its storage roots. The
+    /// answer comes back as `ConnectionEvent::PhoneFolder`.
+    ListPhoneFolder {
+        device: DeviceId,
+        path: String,
+    },
+    /// Copy a phone file to Downloads; progress arrives as file transfer events.
+    DownloadPhoneFile {
+        device: DeviceId,
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -113,12 +121,12 @@ pub enum ConnectionEvent {
     PairingRequested((DeviceId, String)),
     /// Phone sent its command list via kdeconnect.runcommand.
     RunCommandListReceived((DeviceId, Vec<RemoteCommand>)),
-    /// SFTP browse (mount/preflight) failed for a device. Payload is
-    /// (device_id, user-facing message).
-    SftpBrowseFailed((DeviceId, String)),
-    /// SFTP mount state changed: true right after a successful mount,
-    /// false after an unmount (manual or automatic on disconnect).
-    SftpMountStateChanged((DeviceId, bool)),
+    /// A phone folder's entries, or the error that stopped the listing.
+    PhoneFolder {
+        device: DeviceId,
+        path: String,
+        entries: Result<Vec<crate::plugins::sftp::Entry>, String>,
+    },
     /// A full-resolution MMS attachment finished downloading to local
     /// cache. Payload is (device_id, filename/unique_identifier, saved
     /// path) — filename doubles as the correlation key since upstream

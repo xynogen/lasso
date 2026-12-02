@@ -454,9 +454,45 @@ impl KdeConnectCore {
                     }
                 }
             }
-            AppEvent::Shutdown(done) => {
-                plugins::sftp::unmount_all(&self.plugin_registry.mounts).await;
-                let _ = done.send(());
+            AppEvent::ListPhoneFolder { device, path } => {
+                let Some((phone, ask)) = self.phone_storage(&device) else {
+                    return;
+                };
+                let storage = self.plugin_registry.storage.clone();
+                let events = self.conn_tx.clone();
+                tokio::spawn(async move {
+                    let entries = storage
+                        .list(&phone, &path, ask)
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                    let _ = events.send(ConnectionEvent::PhoneFolder {
+                        device,
+                        path,
+                        entries,
+                    });
+                });
+            }
+            AppEvent::DownloadPhoneFile { device, path } => {
+                let Some((phone, ask)) = self.phone_storage(&device) else {
+                    return;
+                };
+                let name = path.rsplit('/').next().unwrap_or_default();
+                let mut progress = FileTransfer::new(
+                    &device.0,
+                    name,
+                    "download",
+                    0,
+                    self.conn_tx.clone(),
+                    &self.plugin_registry.transfers,
+                );
+                let storage = self.plugin_registry.storage.clone();
+                tokio::spawn(async move {
+                    let result = storage.download(&phone, &path, &mut progress, ask).await;
+                    if let Ok(saved) = &result {
+                        progress.set_path(saved);
+                    }
+                    progress.finish(&result);
+                });
             }
             AppEvent::Scan(on) => {
                 self.udp_transport.set_discovering(on);
@@ -734,26 +770,55 @@ impl KdeConnectCore {
     }
 
     /// Forget a device on unpair. Like KDE Connect, only its `trusted_devices`
-    /// entry goes; per-device files in `~/.config/kdeconnect/<id>/` stay. Its
-    /// sshfs mount is released in the background, so a slow unmount never
-    /// stalls the event loop.
+    /// entry goes; per-device files in `~/.config/kdeconnect/<id>/` stay.
     fn cleanup_device_data(&mut self, device_id: &DeviceId) {
         self.plugin_registry.device_gone(device_id);
         if let Err(e) = self.trust.untrust(device_id) {
             tracing::warn!("[cleanup] cannot remove {device_id} from trusted_devices: {e:#}");
         }
-        let mounts = self.plugin_registry.mounts.clone();
-        let id = device_id.0.clone();
-        let name = self
-            .device_manager
-            .get_device(device_id)
-            .map(|d| d.name.clone())
-            .unwrap_or_default();
-        tokio::spawn(async move {
-            if let Err(e) = plugins::sftp::unmount(&mounts, &id, &name).await {
-                tracing::warn!("[cleanup] cannot unmount {id}: {e:#}");
-            }
+    }
+
+    /// What a storage session needs for a connected, paired phone with the SFTP
+    /// plugin on: its address and certificate, and a way to send the start
+    /// request (only called when no session is open). The request goes through
+    /// the gate like every packet.
+    fn phone_storage(
+        &self,
+        device: &DeviceId,
+    ) -> Option<(plugins::sftp::Phone, impl FnOnce() + Send + 'static)> {
+        let found = self.device_manager.get_device(device);
+        let usable = found.is_some_and(|_| {
+            self.links.contains_key(device)
+                && self.device_manager.is_paired(device)
+                && self
+                    .plugin_registry
+                    .is_plugin_enabled(device, plugin_config::PluginId::Sftp)
         });
+        let Some(found) = found.filter(|_| usable) else {
+            let _ = self.conn_tx.send(ConnectionEvent::PhoneFolder {
+                device: device.clone(),
+                path: String::new(),
+                entries: Err("The phone is not connected, or file access is off.".into()),
+            });
+            return None;
+        };
+        let phone = plugins::sftp::Phone {
+            id: device.clone(),
+            ip: found.address.ip(),
+            certificate: found.certificate.clone(),
+        };
+        let packet = ProtocolPacket::from_body(
+            PacketType::SftpRequest,
+            &plugins::sftp::SftpRequest {
+                start_browsing: true,
+            },
+        );
+        let events = self.event_tx.clone();
+        let id = device.clone();
+        let ask = move || {
+            let _ = events.send(CoreEvent::SendPacket { device: id, packet });
+        };
+        Some((phone, ask))
     }
 
     /// Broadcasts a connection-state event to the app and the MPRIS D-Bus bridge.

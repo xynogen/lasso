@@ -1,131 +1,45 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+//! Phone storage, read over the phone's own SFTP server without mounting anything.
+//!
+//! Lazy: nothing happens until the app lists a folder. The first request asks the
+//! phone to start its server (`kdeconnect.sftp.request`), waits for the login it
+//! sends back (`kdeconnect.sftp`), and opens one SSH session. Later requests reuse
+//! that session, so a folder costs one SFTP round trip. A session idle for
+//! [`IDLE`] closes, and so does a device's session when it disconnects.
+//!
+//! The phone's SSH server uses the key of its pairing certificate, so the server
+//! key is checked against that certificate: only the paired phone gets the
+//! password, even if someone else answers on its address.
 
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use russh::{
+    client,
+    keys::{
+        PublicKey,
+        ssh_key::public::{EcdsaPublicKey, KeyData},
+    },
+};
+use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
-use tokio::sync::Mutex as AsyncMutex;
-use tracing::{info, warn};
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tracing::{debug, info, warn};
 
-/// How long a single sshfs mount attempt may take end-to-end. sshfs itself
-/// gives up connecting after `ConnectTimeout`; this is the backstop for a
-/// hang anywhere else (DNS, auth exchange, FUSE setup).
-const MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::{
+    device::DeviceId,
+    filetransfer::{FileTransfer, copy_payload},
+    plugins::share::{download_dir, persist_received, validate_filename},
+};
 
-/// How long a health probe (`stat` on the mount point) may take before the
-/// mount is declared stale. A live LAN sshfs answers in milliseconds; a dead
-/// one blocks until its own timeouts fire, which is exactly what we can't
-/// afford on the browse-click path.
-const HEALTH_TIMEOUT_SECS: &str = "3";
-
-/// Backstop timeout for the small auxiliary host commands (reading
-/// /proc/mounts, health probe, unmount, rmdir). These are normally
-/// instantaneous, but every one of them goes through `flatpak-spawn --host`
-/// when sandboxed, and any of `flatpak-spawn`, the shell, or a syscall
-/// against a wedged FUSE mount can hang. Since these run on the interactive
-/// browse/list paths, a hang here freezes the UI — so we always bound them.
-const AUX_CMD_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Overall budget for unmounting everything on shutdown. Individual unmounts
-/// are already bounded by `AUX_CMD_TIMEOUT`; this caps the *total* so a
-/// process with several wedged mounts still exits promptly and the phone
-/// registers the disconnect without a long delay.
-const SHUTDOWN_UNMOUNT_BUDGET: Duration = Duration::from_secs(15);
-
-/// This process's SFTP mounts. Cheap to clone; clones share one table.
-///
-/// `points` maps device ID to the mount point this process created or adopted.
-/// It is a cache: the host's mount table is the truth, and every user-facing
-/// query re-checks it (the user can unmount from the file manager at any time).
-/// `locks` serialises each device's mount lifecycle, so a double-click on
-/// "Browse" or a duplicate `kdeconnect.sftp` cannot race two `sshfs` processes
-/// onto one mount point.
-#[derive(Clone, Default)]
-pub struct Mounts(Arc<StdMutex<MountTable>>);
-
-#[derive(Default)]
-struct MountTable {
-    points: HashMap<String, PathBuf>,
-    locks: HashMap<String, Arc<AsyncMutex<()>>>,
-}
-
-impl Mounts {
-    fn table(&self) -> std::sync::MutexGuard<'_, MountTable> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Get (or create) the serialisation lock for one device.
-    fn op_lock(&self, device_id: &str) -> Arc<AsyncMutex<()>> {
-        self.table()
-            .locks
-            .entry(device_id.to_string())
-            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-            .clone()
-    }
-
-    fn register(&self, device_id: &str, mount_point: &Path) {
-        self.table()
-            .points
-            .insert(device_id.to_string(), mount_point.to_path_buf());
-    }
-
-    fn unregister(&self, device_id: &str) {
-        self.table().points.remove(device_id);
-    }
-
-    fn known(&self) -> Vec<(String, PathBuf)> {
-        self.table()
-            .points
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
-    }
-
-    /// The mount point to use: the one already in use, else a free name under
-    /// `~/KDE Connect/`.
-    fn mount_point_for(&self, device_id: &str, device_name: &str) -> PathBuf {
-        let table = self.table();
-        match table.points.get(device_id) {
-            Some(existing) => existing.clone(),
-            None => free_mount_point(device_id, device_name, &table.points),
-        }
-    }
-}
-
-/// `kdeconnect.sftp` — login info the phone sends in response to a
-/// `kdeconnect.sftp.request { startBrowsing: true }`.
-#[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct SftpInfo {
-    pub ip: String,
-    pub port: u16,
-    pub user: String,
-    pub password: String,
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub multi_paths: Option<Vec<String>>,
-}
-
-/// Hand-written so the one-time password never reaches a log.
-impl std::fmt::Debug for SftpInfo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SftpInfo")
-            .field("ip", &self.ip)
-            .field("port", &self.port)
-            .field("user", &self.user)
-            .field("password", &"<hidden>")
-            .field("path", &self.path)
-            .field("multi_paths", &self.multi_paths)
-            .finish()
-    }
-}
+/// How long the phone may take to start its server and send the login.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+/// A session nobody used for this long is closed; the next request reopens it.
+const IDLE: Duration = Duration::from_secs(60);
 
 /// Outgoing `kdeconnect.sftp.request`: ask the phone to start its SFTP server.
 #[derive(Serialize, Clone, Copy, Debug)]
@@ -134,609 +48,423 @@ pub struct SftpRequest {
     pub start_browsing: bool,
 }
 
-impl SftpInfo {
-    /// Mount the phone's SFTP share with `sshfs` (FUSE) and open it in the
-    /// file manager — the same mechanism the official kdeconnect-kde daemon
-    /// uses. Every command runs via `host_command()`: inside a Flatpak
-    /// sandbox a FUSE mount made in-sandbox lives in the sandbox's own
-    /// mount namespace and is invisible to the host, so mounting/opening
-    /// has to happen as real host processes via `flatpak-spawn --host`.
-    /// Outside a sandbox this is just a plain `Command::new`.
-    ///
-    /// The mount point lives under `$HOME/KDE Connect/<device name>`, not
-    /// XDG_RUNTIME_DIR: GIO's mount-display heuristic hides mounts whose
-    /// path is under `/run` or contains a dot-directory, but shows mounts
-    /// under the home directory — which is what puts the device in the file
-    /// manager sidebar with its own unmount/eject button.
-    pub async fn browse(
-        &self,
-        ours: &Mounts,
-        device_id: &str,
-        device_name: &str,
-    ) -> anyhow::Result<PathBuf> {
-        preflight().await?;
+/// Incoming `kdeconnect.sftp`. Android sends the login after a request, an
+/// `errorMessage` when it cannot serve (no storage permission, no IP), and
+/// `serverRunning: false` when the plugin loads.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum SftpReply {
+    Server(SftpServer),
+    Error {
+        #[serde(rename = "errorMessage")]
+        error_message: String,
+    },
+    Status {
+        #[serde(rename = "serverRunning")]
+        server_running: bool,
+    },
+}
 
-        // `user` becomes the leading characters of the "user@host:path"
-        // argument sshfs receives. A value starting with '-' would make
-        // that whole argument look like an option instead of the host
-        // string to sshfs's parser — reject it rather than hand a
-        // phone-controlled string a chance to be read as an sshfs/ssh flag.
-        if self.user.starts_with('-') {
-            anyhow::bail!("rejecting sftp user starting with '-': {}", self.user);
-        }
+/// The phone's SFTP login. `ip` is ignored: Lasso connects to the address of the
+/// paired connection, so a phone cannot point it at another host.
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpServer {
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub multi_paths: Vec<String>,
+    #[serde(default)]
+    pub path_names: Vec<String>,
+}
 
-        // Serialise the whole mount lifecycle for this device so a second
-        // browse (double-click, or a duplicate sftp packet) can't race a
-        // second sshfs onto the same point.
-        let lock = ours.op_lock(device_id);
-        let _guard = lock.lock().await;
+/// Hand-written so the one-time password never reaches a log.
+impl std::fmt::Debug for SftpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SftpServer")
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &"<hidden>")
+            .field("multi_paths", &self.multi_paths)
+            .finish()
+    }
+}
 
-        let mount_point = ours.mount_point_for(device_id, device_name);
-        let mount_point_str = mount_point.to_string_lossy().into_owned();
-
-        let mounts = host_mount_points().await;
-
-        // A previous version mounted under XDG_RUNTIME_DIR; if such a mount
-        // is still around from before an upgrade, retire it rather than
-        // leaving two mounts of the same phone.
-        let legacy = legacy_mount_point(device_id);
-        let legacy_str = legacy.to_string_lossy().into_owned();
-        if mounts.iter().any(|m| m == &legacy_str) {
-            info!("[sftp] unmounting legacy mount at {}", legacy_str);
-            let _ = force_unmount(&legacy_str).await;
-        }
-
-        if mounts.iter().any(|m| m == &mount_point_str) {
-            if is_healthy(&mount_point_str).await {
-                info!("[sftp] {} already mounted", mount_point_str);
-                ours.register(device_id, &mount_point);
-                open(&mount_point_str).await?;
-                return Ok(mount_point);
-            }
-            // Stale mount ("Transport endpoint is not connected" after the
-            // phone dropped off wifi, etc.) — force it out and remount.
-            // Best-effort: if the unmount reports an error (e.g. the mount is
-            // busy in a file manager) we still fall through to the remount.
-            // force_unmount already tries a lazy (-z) unmount, which detaches
-            // the wedged mount so a fresh sshfs can take the point over,
-            // rather than dead-ending the whole browse on a cleanup hiccup.
-            warn!(
-                "[sftp] {} is mounted but unresponsive, remounting",
-                mount_point_str
-            );
-            if let Err(e) = force_unmount(&mount_point_str).await {
-                warn!(
-                    "[sftp] force-unmount of stale {} failed ({}); attempting remount anyway",
-                    mount_point_str, e
-                );
-            }
-        }
-
-        run(host_command("mkdir").args(["-p", &mount_point_str])).await?;
-
-        let path = self
+impl SftpServer {
+    /// The storage roots the phone shares (internal storage, SD card), by name.
+    fn roots(&self) -> Vec<Entry> {
+        let mut roots: Vec<Entry> = self
             .multi_paths
-            .as_ref()
-            .and_then(|p| p.first())
-            .cloned()
-            .or_else(|| self.path.clone())
-            .unwrap_or_else(|| "/".to_string());
-
-        info!(
-            "[sftp] mounting {}@{}:{} -> {}",
-            self.user, self.ip, self.port, mount_point_str
-        );
-
-        // A recognisable fsname so the mount is identifiable in the mount
-        // table; strip anything that could break `-o` comma parsing.
-        let fsname: String = device_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .iter()
+            .enumerate()
+            .map(|(i, path)| Entry {
+                name: self
+                    .path_names
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_else(|| path.clone()),
+                path: path.clone(),
+                is_dir: true,
+                size: 0,
+                modified: None,
+            })
             .collect();
-
-        let mut child = host_command("sshfs")
-            .arg(format!("{}@{}:{}", self.user, self.ip, path))
-            .arg(&mount_point_str)
-            .args([
-                "-p",
-                &self.port.to_string(),
-                // Each browse session spins up a brand-new ephemeral SSH
-                // host key on the phone, so there's nothing meaningful to
-                // pin — host checking would just prompt-and-fail every time.
-                "-o",
-                "StrictHostKeyChecking=no",
-                "-o",
-                "UserKnownHostsFile=/dev/null",
-                "-o",
-                "password_stdin",
-                // Fail fast instead of hanging the browse click when the
-                // phone is unreachable.
-                "-o",
-                "ConnectTimeout=10",
-                // Detect a dead peer within ~45s instead of leaving the
-                // mount wedged indefinitely, and transparently re-establish
-                // the session when the phone comes back (sshfs keeps the
-                // stdin-supplied password in memory for reconnects).
-                "-o",
-                "reconnect",
-                "-o",
-                "ServerAliveInterval=15",
-                "-o",
-                "ServerAliveCountMax=3",
-                // Cache file data between opens as long as the file is
-                // unchanged — repeated browsing/thumbnailing over the phone
-                // link is the slow path worth caching.
-                "-o",
-                "auto_cache",
-                "-o",
-                "follow_symlinks",
-                "-o",
-                &format!("fsname=kdeconnect-{}", fsname),
-            ])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            // If we can't hand sshfs the password it will block on the prompt
-            // forever; kill it and clean up rather than leaking a hung
-            // process that only surfaces at MOUNT_TIMEOUT.
-            let write = async {
-                stdin
-                    .write_all(format!("{}\n", self.password).as_bytes())
-                    .await?;
-                stdin.flush().await
-            };
-            if let Err(e) = write.await {
-                let _ = child.kill().await;
-                cleanup_mount_dir(&mount_point_str).await;
-                return Err(e.into());
-            }
-            // Close the pipe so sshfs sees EOF after the password line.
-            drop(stdin);
+        if roots.is_empty() {
+            let path = self.path.clone().unwrap_or_else(|| "/".into());
+            roots.push(Entry {
+                name: path.clone(),
+                path,
+                is_dir: true,
+                size: 0,
+                modified: None,
+            });
         }
+        roots
+    }
+}
 
-        // Drain stderr concurrently so a chatty sshfs can't fill the pipe
-        // and deadlock against our wait() below.
-        let stderr_pipe = child.stderr.take();
-        let stderr_task = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(mut stderr) = stderr_pipe {
-                let _ = stderr.read_to_end(&mut buf).await;
-            }
-            buf
-        });
+/// One file or folder on the phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    /// Full path on the phone; pass it back to list a folder or download a file.
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    /// Seconds since the Unix epoch.
+    pub modified: Option<u64>,
+}
 
-        // sshfs daemonizes once the mount is live, so a successful wait()
-        // returns quickly; the timeout only fires when something wedged.
-        let status = match tokio::time::timeout(MOUNT_TIMEOUT, child.wait()).await {
-            Ok(res) => res?,
-            Err(_) => {
-                let _ = child.kill().await;
-                cleanup_mount_dir(&mount_point_str).await;
-                anyhow::bail!(
-                    "sshfs did not finish mounting within {}s",
-                    MOUNT_TIMEOUT.as_secs()
-                );
+/// What a session needs to know about the phone, taken from the paired link.
+#[derive(Clone)]
+pub struct Phone {
+    pub id: DeviceId,
+    pub ip: IpAddr,
+    /// DER certificate of the paired connection.
+    pub certificate: Vec<u8>,
+}
+
+/// Phone storage sessions, one per device. Cheap to clone; clones share them.
+#[derive(Clone, Default)]
+pub struct Storage(Arc<Inner>);
+
+#[derive(Default)]
+struct Inner {
+    slots: Mutex<HashMap<DeviceId, Arc<AsyncMutex<Slot>>>>,
+    /// A request waiting for the phone's `kdeconnect.sftp` answer.
+    waiting: Mutex<HashMap<DeviceId, oneshot::Sender<Result<SftpServer, String>>>>,
+}
+
+#[derive(Default)]
+struct Slot {
+    open: Option<Arc<Session>>,
+    /// Bumped on each use; the idle timer closes the session only if unchanged.
+    uses: u64,
+}
+
+struct Session {
+    sftp: SftpSession,
+    roots: Vec<Entry>,
+    /// Keeps the SSH connection open while the SFTP channel is in use.
+    ssh: client::Handle<PairedKey>,
+}
+
+impl Storage {
+    /// The phone's answer to a request. Unasked answers are dropped.
+    pub fn deliver(&self, device: &DeviceId, reply: SftpReply) {
+        let answer = match reply {
+            SftpReply::Server(server) => Ok(server),
+            SftpReply::Error { error_message } => Err(error_message),
+            SftpReply::Status { server_running } => {
+                debug!("[sftp] {device} server running: {server_running}");
+                return;
             }
         };
-
-        if !status.success() {
-            let stderr = stderr_task.await.unwrap_or_default();
-            cleanup_mount_dir(&mount_point_str).await;
-            anyhow::bail!("sshfs failed: {}", String::from_utf8_lossy(&stderr).trim());
-        }
-
-        ours.register(device_id, &mount_point);
-        open(&mount_point_str).await?;
-        Ok(mount_point)
-    }
-}
-
-/// Unmount a device's share. Returns Ok(true) if a live mount was actually
-/// unmounted, Ok(false) if there was nothing mounted.
-pub async fn unmount(ours: &Mounts, device_id: &str, device_name: &str) -> anyhow::Result<bool> {
-    let lock = ours.op_lock(device_id);
-    let _guard = lock.lock().await;
-
-    let mount_point = ours.mount_point_for(device_id, device_name);
-    let mount_point_str = mount_point.to_string_lossy().into_owned();
-
-    let mounts = host_mount_points().await;
-
-    // Also retire a pre-upgrade legacy mount if one is lying around.
-    let legacy = legacy_mount_point(device_id);
-    let legacy_str = legacy.to_string_lossy().into_owned();
-    let mut unmounted = false;
-    if mounts.iter().any(|m| m == &legacy_str) {
-        force_unmount(&legacy_str).await?;
-        unmounted = true;
-    }
-
-    if mounts.iter().any(|m| m == &mount_point_str) {
-        force_unmount(&mount_point_str).await?;
-        unmounted = true;
-    }
-
-    ours.unregister(device_id);
-    cleanup_mount_dir(&mount_point_str).await;
-    Ok(unmounted)
-}
-
-/// Unmount every share this process knows about — called on service
-/// shutdown, after which the mounts would only go stale. Bounded overall so
-/// a single wedged mount can't hold up process exit (the phone should see
-/// the disconnect promptly).
-pub async fn unmount_all(ours: &Mounts) {
-    let entries = ours.known();
-    if entries.is_empty() {
-        return;
-    }
-    let work = async {
-        let mounts = host_mount_points().await;
-        for (device_id, mount_point) in entries {
-            let mount_point_str = mount_point.to_string_lossy().into_owned();
-            if mounts.iter().any(|m| m == &mount_point_str) {
-                info!("[sftp] unmounting {} on shutdown", mount_point_str);
-                let _ = force_unmount(&mount_point_str).await;
+        let waiter = lock(&self.0.waiting).remove(device);
+        match waiter {
+            Some(waiter) => {
+                let _ = waiter.send(answer);
             }
-            ours.unregister(&device_id);
-            cleanup_mount_dir(&mount_point_str).await;
-        }
-    };
-    if tokio::time::timeout(SHUTDOWN_UNMOUNT_BUDGET, work)
-        .await
-        .is_err()
-    {
-        warn!("[sftp] shutdown unmount exceeded its time budget; exiting anyway");
-    }
-}
-
-/// Specific, actionable reasons `browse()` can't proceed — surfaced to the
-/// user as-is, so each variant's message names the actual fix rather than a
-/// generic "mount failed".
-#[derive(Debug, Clone)]
-pub enum BrowsePreflightError {
-    /// `sshfs` isn't on the host. A missing-package problem — no sandbox
-    /// permission fixes this.
-    SshfsMissing,
-    /// `flatpak-spawn --host` itself failed. Usually means the
-    /// `org.freedesktop.Flatpak` D-Bus name was revoked (e.g. in Flatseal).
-    FlatpakSpawnUnavailable,
-}
-
-impl std::fmt::Display for BrowsePreflightError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::SshfsMissing => write!(
-                f,
-                "sshfs is not installed on this system. Install it (e.g. `sudo apt install sshfs` or `sudo dnf install fuse-sshfs`) to browse device files."
-            ),
-            Self::FlatpakSpawnUnavailable => write!(
-                f,
-                "Can't reach the host to mount the device. Check that this app's \"org.freedesktop.Flatpak\" permission hasn't been revoked (e.g. in Flatseal)."
-            ),
-        }
-    }
-}
-
-impl std::error::Error for BrowsePreflightError {}
-
-/// One-way latch: once the environment checks pass they can't un-pass
-/// within this process's lifetime, so don't re-spawn two host processes on
-/// every browse click. Failures are NOT cached — the user may install sshfs
-/// and retry immediately.
-static PREFLIGHT_PASSED: AtomicBool = AtomicBool::new(false);
-
-async fn preflight() -> Result<(), BrowsePreflightError> {
-    if PREFLIGHT_PASSED.load(Ordering::Relaxed) {
-        return Ok(());
-    }
-
-    if in_flatpak() {
-        let reachable = Command::new("flatpak-spawn")
-            .args(["--host", "true"])
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !reachable {
-            return Err(BrowsePreflightError::FlatpakSpawnUnavailable);
+            None => debug!("[sftp] unasked answer from {device}"),
         }
     }
 
-    let has_sshfs = host_command("sh")
-        .args(["-c", "command -v sshfs"])
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !has_sshfs {
-        return Err(BrowsePreflightError::SshfsMissing);
+    /// Close the device's session (disconnect, unpair).
+    pub fn forget(&self, device: &DeviceId) {
+        lock(&self.0.slots).remove(device);
+        lock(&self.0.waiting).remove(device);
     }
 
-    PREFLIGHT_PASSED.store(true, Ordering::Relaxed);
-    Ok(())
-}
-
-/// True when running inside a Flatpak sandbox.
-fn in_flatpak() -> bool {
-    Path::new("/.flatpak-info").exists()
-}
-
-/// Builds a command that runs on the host when sandboxed (via
-/// `flatpak-spawn --host`, already permitted by
-/// `--talk-name=org.freedesktop.Flatpak` in the manifest) and runs directly
-/// otherwise.
-fn host_command(program: &str) -> Command {
-    if in_flatpak() {
-        let mut cmd = Command::new("flatpak-spawn");
-        cmd.arg("--host").arg(program);
-        cmd
-    } else {
-        Command::new(program)
+    /// A folder's entries, folders first, then by name. An empty `path` lists the
+    /// storage roots. `ask` sends the start request to the phone.
+    pub async fn list(
+        &self,
+        phone: &Phone,
+        path: &str,
+        ask: impl FnOnce(),
+    ) -> anyhow::Result<Vec<Entry>> {
+        let session = self.session(phone, ask).await?;
+        if path.is_empty() {
+            return Ok(session.roots.clone());
+        }
+        let mut entries: Vec<Entry> = session
+            .sftp
+            .read_dir(path)
+            .await?
+            .filter(|e| e.file_name() != "." && e.file_name() != "..")
+            .map(|e| {
+                let meta = e.metadata();
+                Entry {
+                    path: join(path, &e.file_name()),
+                    name: e.file_name(),
+                    is_dir: meta.is_dir(),
+                    size: meta.len(),
+                    modified: meta.mtime.map(u64::from),
+                }
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(entries)
     }
-}
 
-fn mounts_base_dir() -> PathBuf {
-    // Deliberately a *visible* directory in $HOME: GIO hides mounts whose
-    // path contains a dot-component, and showing up in the file manager
-    // sidebar (with an eject button) is the whole point of this location.
-    // The directory only exists while something is mounted — unmount
-    // removes it again.
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("KDE Connect")
-}
+    /// Copy a phone file to Downloads, reporting progress on `progress` (which
+    /// also carries the cancel switch). Returns the saved path.
+    pub(crate) async fn download(
+        &self,
+        phone: &Phone,
+        path: &str,
+        progress: &mut FileTransfer,
+        ask: impl FnOnce(),
+    ) -> anyhow::Result<PathBuf> {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        validate_filename(name)?;
+        let session = self.session(phone, ask).await?;
+        let file = session.sftp.open(path).await?;
+        let dir = download_dir();
+        tokio::fs::create_dir_all(&dir).await?;
+        let temporary = tempfile::Builder::new()
+            .prefix(".kdeconnect-")
+            .tempfile_in(&dir)?;
+        let mut out = tokio::fs::File::create(temporary.path()).await?;
+        copy_payload(file, &mut out, None, Some(progress)).await?;
+        let saved = persist_received(temporary, &dir, name)?;
+        info!("[sftp] saved {path} to {}", saved.display());
+        Ok(saved)
+    }
 
-fn legacy_mount_point(device_id: &str) -> PathBuf {
-    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(runtime_dir)
-        .join("kdeconnect-sftp")
-        .join(device_id)
-}
-
-/// The directory basename doubles as the label the file manager shows for
-/// the mount, so it's the device's human name — sanitized, since it comes
-/// from the network.
-fn sanitize_name(device_id: &str, device_name: &str) -> String {
-    let cleaned: String = device_name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' || c == '.' {
-                c
-            } else {
-                '-'
+    /// The device's open session, or a new one. Concurrent callers share one connect.
+    async fn session(&self, phone: &Phone, ask: impl FnOnce()) -> anyhow::Result<Arc<Session>> {
+        let slot = lock(&self.0.slots)
+            .entry(phone.id.clone())
+            .or_default()
+            .clone();
+        let mut guard = slot.lock().await;
+        guard.uses += 1;
+        let session = match &guard.open {
+            Some(open) if !open.ssh.is_closed() => open.clone(),
+            _ => {
+                let open = Arc::new(self.open(phone, ask).await?);
+                guard.open = Some(open.clone());
+                open
             }
+        };
+        let uses = guard.uses;
+        drop(guard);
+        tokio::spawn(async move {
+            tokio::time::sleep(IDLE).await;
+            let mut guard = slot.lock().await;
+            if guard.uses == uses && guard.open.take().is_some() {
+                debug!("[sftp] closed an idle session");
+            }
+        });
+        Ok(session)
+    }
+
+    async fn open(&self, phone: &Phone, ask: impl FnOnce()) -> anyhow::Result<Session> {
+        let (tx, rx) = oneshot::channel();
+        lock(&self.0.waiting).insert(phone.id.clone(), tx);
+        ask();
+        let server = match tokio::time::timeout(ANSWER_TIMEOUT, rx).await {
+            Ok(Ok(answer)) => answer.map_err(anyhow::Error::msg)?,
+            Ok(Err(_)) => anyhow::bail!("The phone disconnected"),
+            Err(_) => {
+                lock(&self.0.waiting).remove(&phone.id);
+                anyhow::bail!("The phone did not answer. Is file access allowed in KDE Connect?")
+            }
+        };
+        let config = Arc::new(client::Config::default());
+        let key = PairedKey {
+            certificate: phone.certificate.clone(),
+        };
+        let mut ssh = client::connect(config, (phone.ip, server.port), key).await?;
+        let auth = ssh
+            .authenticate_password(server.user.clone(), server.password.clone())
+            .await?;
+        anyhow::ensure!(auth.success(), "The phone refused the login");
+        let channel = ssh.channel_open_session().await?;
+        channel.request_subsystem(true, "sftp").await?;
+        let sftp = SftpSession::new(channel.into_stream()).await?;
+        info!("[sftp] session open for {}", phone.id);
+        Ok(Session {
+            sftp,
+            roots: server.roots(),
+            ssh,
         })
-        .collect::<String>()
-        .trim()
-        .trim_matches('.')
-        .to_string();
-    if cleaned.is_empty() {
-        // By characters: a byte slice panics inside a multi-byte character.
-        let short: String = device_id.chars().take(8).collect();
-        format!("device-{short}")
-    } else {
-        cleaned
     }
 }
 
-/// A mount point for this device, unless another known device already uses its
-/// name: two phones with the same human name get a device-ID suffix.
-fn free_mount_point(
-    device_id: &str,
-    device_name: &str,
-    known: &HashMap<String, PathBuf>,
-) -> PathBuf {
-    let candidate = mounts_base_dir().join(sanitize_name(device_id, device_name));
-    let taken_by_other = known
-        .iter()
-        .any(|(id, path)| id != device_id && *path == candidate);
-    if !taken_by_other {
-        return candidate;
-    }
-    let suffix: String = device_id.chars().take(6).collect();
-    mounts_base_dir().join(format!(
-        "{} ({})",
-        sanitize_name(device_id, device_name),
-        suffix
-    ))
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Reads the host's `/proc/mounts` (via `host_command`, so this is the
-/// host's mount table even when sandboxed) rather than depending on the
-/// `mountpoint` binary just to answer a question the kernel already tracks.
-/// Returns unescaped mount-point paths — the kernel octal-escapes spaces
-/// (`\040`) etc., and our mount points contain device names.
-async fn host_mount_points() -> Vec<String> {
-    let fut = host_command("cat").arg("/proc/mounts").output();
-    let output = match tokio::time::timeout(AUX_CMD_TIMEOUT, fut).await {
-        Ok(Ok(o)) if o.status.success() => o,
-        Ok(_) => return Vec::new(),
-        Err(_) => {
-            warn!("[sftp] reading /proc/mounts timed out");
-            return Vec::new();
+fn join(dir: &str, name: &str) -> String {
+    format!("{}/{name}", dir.trim_end_matches('/'))
+}
+
+/// Accepts only the SSH server key of the paired phone's certificate.
+struct PairedKey {
+    certificate: Vec<u8>,
+}
+
+impl client::Handler for PairedKey {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } = key else {
+            return Ok(false);
+        };
+        let ok = same_key(key, &self.certificate);
+        if !ok {
+            warn!("[sftp] server key does not match the paired certificate");
         }
+        Ok(ok)
+    }
+}
+
+/// True when `key` is the public key inside the DER certificate.
+fn same_key(key: &PublicKey, certificate: &[u8]) -> bool {
+    use x509_parser::public_key::PublicKey as X509Key;
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(certificate) else {
+        return false;
     };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|l| l.split_whitespace().nth(1).map(unescape_mount_path))
-        .collect()
-}
-
-/// Undo the octal escaping /proc/mounts applies to whitespace and
-/// backslashes in paths (`\040` space, `\011` tab, `\012` newline,
-/// `\134` backslash).
-///
-/// Works at the byte level and reassembles UTF-8 only at the end: device
-/// names can be non-ASCII (Cyrillic, emoji, …), and the kernel escapes
-/// individual *bytes*, so a multi-byte character can appear as several
-/// `\NNN` escapes. Decoding each escape straight to `char` would corrupt
-/// those, making the path fail to match our own mount point and breaking
-/// both remount detection and unmount.
-fn unescape_mount_path(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\'
-            && i + 4 <= bytes.len()
-            && let Ok(oct) = u8::from_str_radix(&s[i + 1..i + 4], 8)
-        {
-            out.push(oct);
-            i += 4;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
+    let Ok(spki) = cert.public_key().parsed() else {
+        return false;
+    };
+    fn digits(bytes: &[u8]) -> &[u8] {
+        let start = bytes.iter().position(|b| *b != 0).unwrap_or(bytes.len());
+        &bytes[start..]
     }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// A mount can be present in the mount table yet dead ("Transport endpoint
-/// is not connected"). Probe it with a time-boxed stat so the answer comes
-/// back fast either way.
-async fn is_healthy(mount_point: &str) -> bool {
-    let fut = host_command("timeout")
-        .args([HEALTH_TIMEOUT_SECS, "stat", "--", mount_point])
-        .output();
-    match tokio::time::timeout(AUX_CMD_TIMEOUT, fut).await {
-        Ok(Ok(o)) => o.status.success(),
-        // Command error or an outer timeout (flatpak-spawn itself wedged):
-        // treat as unhealthy so the caller remounts rather than trusting a
-        // mount we can't verify.
+    match (key.key_data(), spki) {
+        (KeyData::Ecdsa(ec @ EcdsaPublicKey::NistP256(_)), X509Key::EC(point)) => {
+            ec.as_sec1_bytes() == point.data()
+        }
+        (KeyData::Rsa(rsa), X509Key::RSA(x509)) => {
+            digits(rsa.n().as_bytes()) == digits(x509.modulus)
+                && digits(rsa.e().as_bytes()) == digits(x509.exponent)
+        }
         _ => false,
     }
-}
-
-/// Unmount via fusermount (the unprivileged FUSE path), falling back to a
-/// lazy unmount if the mount point is busy — e.g. a file manager still has
-/// it open, which is exactly the situation after auto-unmount-on-disconnect.
-async fn force_unmount(mount_point: &str) -> anyhow::Result<()> {
-    const SCRIPT: &str = r#"
-if command -v fusermount3 >/dev/null 2>&1; then FM=fusermount3; else FM=fusermount; fi
-"$FM" -u -- "$1" 2>/dev/null || "$FM" -u -z -- "$1"
-"#;
-    let fut = host_command("sh")
-        .args(["-c", SCRIPT, "sh", mount_point])
-        .output();
-    let output = match tokio::time::timeout(AUX_CMD_TIMEOUT, fut).await {
-        Ok(res) => res?,
-        Err(_) => anyhow::bail!("unmount of {} timed out", mount_point),
-    };
-    if !output.status.success() {
-        anyhow::bail!(
-            "unmount of {} failed: {}",
-            mount_point,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(())
-}
-
-/// Remove the (now empty) mount directory, and the shared base directory if
-/// this was the last mount. `rmdir` only — never delete contents.
-async fn cleanup_mount_dir(mount_point: &str) {
-    let base = mounts_base_dir().to_string_lossy().into_owned();
-    let fut = host_command("sh")
-        .args([
-            "-c",
-            r#"rmdir -- "$1" 2>/dev/null; rmdir -- "$2" 2>/dev/null; true"#,
-            "sh",
-            mount_point,
-            &base,
-        ])
-        .status();
-    let _ = tokio::time::timeout(AUX_CMD_TIMEOUT, fut).await;
-}
-
-async fn run(cmd: &mut Command) -> anyhow::Result<()> {
-    let output = cmd.output().await?;
-    if !output.status.success() {
-        anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
-    }
-    Ok(())
-}
-
-async fn open(mount_point: &str) -> anyhow::Result<()> {
-    host_command("xdg-open").arg(mount_point).spawn()?;
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn p256() -> (rcgen::KeyPair, Vec<u8>) {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["phone".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        (key, cert.der().to_vec())
+    }
+
+    fn ssh_key(key: &rcgen::KeyPair) -> PublicKey {
+        KeyData::Ecdsa(EcdsaPublicKey::from_sec1_bytes(key.public_key_raw()).unwrap()).into()
+    }
+
+    /// The password goes only to the phone that owns the paired certificate.
     #[test]
-    fn unescape_space() {
-        assert_eq!(
-            unescape_mount_path("/home/user/KDE\\040Connect/Pixel\\0407"),
-            "/home/user/KDE Connect/Pixel 7"
+    fn only_the_paired_phones_key_is_accepted() {
+        let (phone, certificate) = p256();
+        let (stranger, _) = p256();
+        assert!(same_key(&ssh_key(&phone), &certificate));
+        assert!(!same_key(&ssh_key(&stranger), &certificate));
+        assert!(!same_key(&ssh_key(&phone), b"not a certificate"));
+    }
+
+    #[test]
+    fn android_replies_decode() {
+        let reply = |json| serde_json::from_value::<SftpReply>(json).unwrap();
+        assert!(matches!(
+            reply(serde_json::json!({ "serverRunning": false })),
+            SftpReply::Status {
+                server_running: false
+            }
+        ));
+        assert!(matches!(
+            reply(serde_json::json!({ "errorMessage": "Permissions missing" })),
+            SftpReply::Error { .. }
+        ));
+        let SftpReply::Server(server) = reply(serde_json::json!({
+            "ip": "10.0.0.2", "port": 1739, "user": "kdeconnect", "password": "secret",
+            "path": "/", "multiPaths": ["/storage/emulated/0", "/storage/1234"],
+            "pathNames": ["Internal storage", "SD card"]
+        })) else {
+            panic!("not a server login");
+        };
+        assert!(!format!("{:?}", SftpReply::Server(server.clone())).contains("secret"));
+        let roots = server.roots();
+        assert_eq!(roots[1].name, "SD card");
+        assert_eq!(roots[1].path, "/storage/1234");
+    }
+
+    #[test]
+    fn a_login_without_multi_paths_uses_its_path() {
+        let server: SftpServer = serde_json::from_value(serde_json::json!({
+            "port": 1739, "user": "kdeconnect", "password": "p", "path": "/sdcard"
+        }))
+        .unwrap();
+        assert_eq!(server.roots()[0].path, "/sdcard");
+        assert_eq!(join("/sdcard/", "a.jpg"), "/sdcard/a.jpg");
+    }
+
+    #[tokio::test]
+    async fn an_answer_reaches_only_the_request_waiting_for_it() {
+        let storage = Storage::default();
+        let phone = DeviceId("p".into());
+        let (tx, rx) = oneshot::channel();
+        lock(&storage.0.waiting).insert(phone.clone(), tx);
+        storage.deliver(
+            &phone,
+            SftpReply::Status {
+                server_running: true,
+            },
         );
-    }
-
-    #[test]
-    fn unescape_plain() {
-        assert_eq!(
-            unescape_mount_path("/run/user/1000/doc"),
-            "/run/user/1000/doc"
+        storage.deliver(
+            &phone,
+            SftpReply::Error {
+                error_message: "no permission".into(),
+            },
         );
-    }
-
-    #[test]
-    fn unescape_backslash() {
-        assert_eq!(unescape_mount_path("a\\134b"), "a\\b");
-    }
-
-    #[test]
-    fn unescape_multibyte_utf8() {
-        // The kernel escapes non-printable/whitespace bytes octally but a
-        // multi-byte UTF-8 char's raw bytes appear verbatim in /proc/mounts.
-        // Decoding must reassemble them into the original string, not one
-        // Latin-1 char per byte.
-        let name = "Мой телефон";
-        let path = format!("/home/u/KDE\\040Connect/{}", name);
-        assert_eq!(
-            unescape_mount_path(&path),
-            format!("/home/u/KDE Connect/{}", name)
+        assert_eq!(rx.await.unwrap().unwrap_err(), "no permission");
+        storage.deliver(
+            &phone,
+            SftpReply::Error {
+                error_message: "late".into(),
+            },
         );
-    }
-
-    #[test]
-    fn sanitize_keeps_normal_names() {
-        assert_eq!(sanitize_name("id", "Pixel 7 Pro"), "Pixel 7 Pro");
-    }
-
-    #[test]
-    fn sanitize_replaces_path_chars() {
-        assert_eq!(sanitize_name("id", "evil/../name"), "evil-..-name");
-    }
-
-    #[test]
-    fn sanitize_empty_falls_back_to_id() {
-        assert_eq!(sanitize_name("abcdef1234", "///"), "---");
-        assert_eq!(sanitize_name("abcdef1234", ""), "device-abcdef12");
-    }
-
-    #[test]
-    fn fallback_name_never_splits_a_character() {
-        assert_eq!(sanitize_name("abcdefgé12", ""), "device-abcdefgé");
-        assert_eq!(sanitize_name("é", ""), "device-é");
-    }
-
-    #[test]
-    fn two_phones_with_one_name_get_separate_mount_points() {
-        let mounts = Mounts::default();
-        let first = mounts.mount_point_for("aaaaaa11", "Pixel");
-        mounts.register("aaaaaa11", &first);
-        let second = mounts.mount_point_for("bbbbbb22", "Pixel");
-        assert_ne!(first, second);
-        assert!(second.ends_with("Pixel (bbbbbb)"), "{second:?}");
-        assert_eq!(mounts.mount_point_for("aaaaaa11", "Renamed"), first, "kept");
-
-        mounts.unregister("aaaaaa11");
-        assert!(mounts.known().is_empty());
     }
 }

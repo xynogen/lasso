@@ -18,7 +18,7 @@ use crate::{
         connectivity_report::ConnectivityReport,
         mpris::{Mpris, MprisRequest},
         ping::Ping,
-        sftp::SftpInfo,
+        sftp::SftpReply,
         telephony::TelephonyPacket,
     },
     protocol::{PacketPayloadTransferInfo, PacketType, ProtocolPacket},
@@ -42,7 +42,7 @@ enum Incoming {
     RunCommand(plugins::run_command::RunCommand),
     RunCommandRequest(plugins::run_command::RunCommandRequest),
     Share(plugins::share::ShareRequest),
-    Sftp(SftpInfo),
+    Sftp(SftpReply),
     SmsAttachmentFile(plugins::sms::SmsAttachmentFile),
     SmsMessages(plugins::sms::SmsMessages),
     #[cfg(target_os = "linux")]
@@ -144,8 +144,8 @@ pub struct PluginRegistry {
     volume: HashMap<DeviceId, plugins::systemvolume::PaConnection>,
     /// Pauses local players during a call; `None` until the MPRIS thread runs.
     pub call: Option<plugins::mpris::CallSignal>,
-    /// Phone storage this process mounted with sshfs.
-    pub mounts: plugins::sftp::Mounts,
+    /// Phone storage sessions, opened on first use.
+    pub storage: plugins::sftp::Storage,
     /// Covers offered to the phone for players on this computer.
     pub art: plugins::local_art::LocalArt,
     /// Running file transfers, so the user can cancel one.
@@ -167,10 +167,9 @@ impl PluginRegistry {
 
     /// The device is gone or unpaired: stop its per-connection workers.
     pub fn device_gone(&mut self, device: &DeviceId) {
+        self.storage.forget(device);
         #[cfg(target_os = "linux")]
         self.volume.remove(device);
-        #[cfg(not(target_os = "linux"))]
-        let _ = device;
     }
 
     /// Returns true if the plugin is currently enabled for this device.
@@ -370,26 +369,7 @@ impl PluginRegistry {
             Incoming::SystemVolumeRequest(request) => {
                 request.handle(&device, self.volume.get(&device.device_id));
             }
-            Incoming::Sftp(info) => {
-                let device_id = device.device_id.clone();
-                let device_name = device.name.clone();
-                let mounts = self.mounts.clone();
-                tokio::spawn(async move {
-                    match info.browse(&mounts, &device_id.0, &device_name).await {
-                        Ok(_) => {
-                            let _ = connection_tx
-                                .send(ConnectionEvent::SftpMountStateChanged((device_id, true)));
-                        }
-                        Err(e) => {
-                            warn!("[sftp] browse failed: {}", e);
-                            let _ = connection_tx.send(ConnectionEvent::SftpBrowseFailed((
-                                device_id,
-                                e.to_string(),
-                            )));
-                        }
-                    }
-                });
-            }
+            Incoming::Sftp(reply) => self.storage.deliver(&device.device_id, reply),
             Incoming::Telephony(pkt) => pkt.received_packet(&device, self.call.as_ref()).await,
             Incoming::Ignored => debug!("[dispatch] no handler for {packet_type:?}"),
         }
