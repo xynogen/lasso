@@ -1,10 +1,14 @@
-use std::time::Instant;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use pin_project::pin_project;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::mpsc::{self},
+    sync::{mpsc, watch},
     time::{Duration, Interval, interval},
 };
 
@@ -101,10 +105,31 @@ pub struct TransferInfo {
     pub error: String,
 }
 
+/// Cancel switches of the transfers still running, by `transfer_id`. A clone shares the table.
+#[derive(Clone, Default)]
+pub struct Transfers(Arc<Mutex<HashMap<String, watch::Sender<bool>>>>);
+
+impl Transfers {
+    fn table(&self) -> std::sync::MutexGuard<'_, HashMap<String, watch::Sender<bool>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stop a running transfer. Returns false when it already ended.
+    pub fn cancel(&self, transfer_id: &str) -> bool {
+        self.table()
+            .get(transfer_id)
+            .is_some_and(|switch| switch.send(true).is_ok())
+    }
+}
+
 pub(crate) struct FileTransfer {
     progress: TransferInfo,
     events: mpsc::UnboundedSender<ConnectionEvent>,
     last_update: Instant,
+    cancel: watch::Receiver<bool>,
+    transfers: Transfers,
 }
 
 impl FileTransfer {
@@ -114,10 +139,14 @@ impl FileTransfer {
         direction: &str,
         total_bytes: u64,
         events: mpsc::UnboundedSender<ConnectionEvent>,
+        transfers: &Transfers,
     ) -> Self {
+        let transfer_id = uuid::Uuid::new_v4().to_string();
+        let (switch, cancel) = watch::channel(false);
+        transfers.table().insert(transfer_id.clone(), switch);
         let transfer = Self {
             progress: TransferInfo {
-                transfer_id: uuid::Uuid::new_v4().to_string(),
+                transfer_id,
                 device_id: device_id.to_owned(),
                 filename: filename.to_owned(),
                 direction: direction.to_owned(),
@@ -129,6 +158,8 @@ impl FileTransfer {
             },
             events,
             last_update: Instant::now(),
+            cancel,
+            transfers: transfers.clone(),
         };
         transfer.report();
         transfer
@@ -156,9 +187,15 @@ impl FileTransfer {
         }
     }
 
+    /// The switch to watch while waiting on the network; see [`until_cancelled`].
+    pub fn cancel_signal(&self) -> watch::Receiver<bool> {
+        self.cancel.clone()
+    }
+
     pub fn finish<T>(&mut self, result: &anyhow::Result<T>) {
         match result {
             Ok(_) => self.progress.state = "completed".into(),
+            Err(_) if *self.cancel.borrow() => self.progress.state = "cancelled".into(),
             Err(error) => {
                 self.progress.state = "failed".into();
                 self.progress.error = error.to_string();
@@ -172,33 +209,58 @@ impl FileTransfer {
     }
 }
 
+impl Drop for FileTransfer {
+    fn drop(&mut self) {
+        self.transfers.table().remove(&self.progress.transfer_id);
+    }
+}
+
+/// Run `work` until it ends or the user cancels the transfer.
+pub(crate) async fn until_cancelled<T>(
+    mut cancel: watch::Receiver<bool>,
+    work: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::select! {
+        result = work => result,
+        _ = cancel.wait_for(|cancelled| *cancelled) => anyhow::bail!("Cancelled"),
+    }
+}
+
 pub(crate) async fn copy_payload(
     input: impl AsyncRead + Unpin,
     output: &mut (impl AsyncWrite + Unpin),
     expected_size: Option<u64>,
     mut progress: Option<&mut FileTransfer>,
 ) -> anyhow::Result<()> {
-    let mut input = input.take(expected_size.unwrap_or(u64::MAX));
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut received = 0u64;
-    loop {
-        let bytes =
-            tokio::time::timeout(Duration::from_secs(30), input.read(&mut buffer)).await??;
-        if bytes == 0 {
-            break;
+    let cancel = progress.as_ref().map(|p| p.cancel_signal());
+    let copy = async {
+        let mut input = input.take(expected_size.unwrap_or(u64::MAX));
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut received = 0u64;
+        loop {
+            let bytes =
+                tokio::time::timeout(Duration::from_secs(30), input.read(&mut buffer)).await??;
+            if bytes == 0 {
+                break;
+            }
+            tokio::time::timeout(Duration::from_secs(30), output.write_all(&buffer[..bytes]))
+                .await??;
+            received += bytes as u64;
+            if let Some(progress) = progress.as_deref_mut() {
+                progress.advance(bytes as u64);
+            }
         }
-        tokio::time::timeout(Duration::from_secs(30), output.write_all(&buffer[..bytes])).await??;
-        received += bytes as u64;
-        if let Some(progress) = progress.as_deref_mut() {
-            progress.advance(bytes as u64);
-        }
+        anyhow::ensure!(
+            expected_size.is_none_or(|size| received == size),
+            "Incomplete payload: received {received} bytes, expected {expected_size:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(30), output.flush()).await??;
+        Ok(())
+    };
+    match cancel {
+        Some(cancel) => until_cancelled(cancel, copy).await,
+        None => copy.await,
     }
-    anyhow::ensure!(
-        expected_size.is_none_or(|size| received == size),
-        "Incomplete payload: received {received} bytes, expected {expected_size:?}"
-    );
-    tokio::time::timeout(Duration::from_secs(30), output.flush()).await??;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -208,8 +270,16 @@ mod tests {
     #[tokio::test]
     async fn concurrent_files_are_identifiable_and_truncation_fails() {
         let (events, mut received) = mpsc::unbounded_channel();
-        let mut first = FileTransfer::new("device-a", "same.txt", "download", 4, events.clone());
-        let mut second = FileTransfer::new("device-a", "same.txt", "upload", 3, events);
+        let transfers = Transfers::default();
+        let mut first = FileTransfer::new(
+            "device-a",
+            "same.txt",
+            "download",
+            4,
+            events.clone(),
+            &transfers,
+        );
+        let mut second = FileTransfer::new("device-a", "same.txt", "upload", 3, events, &transfers);
         assert_ne!(first.progress.transfer_id, second.progress.transfer_id);
         let partial = copy_payload(&b"abc"[..], &mut Vec::new(), Some(4), Some(&mut first)).await;
         first.finish(&partial);
@@ -232,5 +302,31 @@ mod tests {
         assert_eq!(finished[1].direction, "upload");
         assert_eq!(finished[1].bytes_transferred, 3);
         assert_eq!(finished[1].state, "completed");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_transfer_stops_and_says_so() {
+        let (events, mut received) = mpsc::unbounded_channel();
+        let transfers = Transfers::default();
+        let mut transfer = FileTransfer::new("d", "big.bin", "upload", 10, events, &transfers);
+        let id = transfer.progress.transfer_id.clone();
+        // A sender that never delivers: only the cancel can end the copy.
+        let (stalled, _keep_open) = tokio::io::duplex(1);
+        let cancel = transfers.clone();
+        tokio::spawn(async move { assert!(cancel.cancel(&id)) });
+        let result = copy_payload(stalled, &mut Vec::new(), Some(10), Some(&mut transfer)).await;
+        transfer.finish(&result);
+        let id = transfer.progress.transfer_id.clone();
+        drop(transfer);
+        assert!(!transfers.cancel(&id), "an ended transfer leaves the table");
+        let mut last = None;
+        while let Ok(event) = received.try_recv() {
+            if let ConnectionEvent::FileTransferProgress(p) = event {
+                last = Some(p);
+            }
+        }
+        let last = last.unwrap();
+        assert_eq!(last.state, "cancelled");
+        assert!(last.error.is_empty());
     }
 }

@@ -1,79 +1,96 @@
 use tracing::{debug, info};
 
-use crate::{
-    device::{Device, DeviceId, DeviceManager, PairState},
-    protocol::{Pair, ProtocolPacket},
-};
+use crate::device::{DeviceId, DeviceManager, PairState};
 
-pub struct PairingManager {
-    pub device_manager: DeviceManager,
+/// The phone sent `pair: true`. Returns `true` when it is a new request the
+/// user must answer (state becomes `Requested`); the caller asks the UI and
+/// never blocks here. `pair: false` is handled by the caller.
+pub fn handle_pair_request(devices: &mut DeviceManager, id: &DeviceId) -> bool {
+    let Some(device) = devices.get_device(id) else {
+        return false;
+    };
+    match device.pair_state {
+        // We asked, and the phone accepted.
+        PairState::Requesting => {
+            info!("Pairing accepted by {}", device.name);
+            devices.set_paired(id, true);
+            false
+        }
+        PairState::Paired => {
+            debug!("Already paired with {}", device.name);
+            false
+        }
+        PairState::NotPaired | PairState::Requested => {
+            info!(
+                "Pair request received from {} — awaiting user decision",
+                device.name
+            );
+            devices.update_pair_state(id, PairState::Requested);
+            true
+        }
+    }
 }
 
-impl PairingManager {
-    pub fn new(device_manager: DeviceManager) -> Self {
-        Self { device_manager }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{device::Device, event::CoreEvent, trust::TrustStore};
+
+    fn manager(
+        state: PairState,
+    ) -> (
+        DeviceManager,
+        DeviceId,
+        tokio::sync::mpsc::UnboundedReceiver<CoreEvent>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let trust = TrustStore::load(dir.path().join("trusted_devices")).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut devices = DeviceManager::new(tx, trust);
+        let mut device = Device::new(
+            "phone".into(),
+            "Pixel".into(),
+            ([127, 0, 0, 1], 1716).into(),
+            false,
+        );
+        device.pair_state = state;
+        devices.add_or_update_device(device);
+        (devices, DeviceId("phone".into()), rx, dir)
     }
 
-    /// Handle an incoming pair packet from the phone.
-    ///
-    /// Returns `true` if the phone is requesting to pair with us (state → Requested).
-    /// The caller is responsible for emitting `ConnectionEvent::PairingRequested` and
-    /// routing the decision through the applet UI — we never block here waiting for
-    /// a notification action since COSMIC's daemon does not support `wait_for_action`.
-    pub async fn handle_pair_request(
-        &self,
-        device: Device,
-        packet: ProtocolPacket,
-    ) -> anyhow::Result<bool> {
-        let id = device.device_id.clone();
-        let name = device.name.clone();
-        info!(
-            "Handling pair request from {}: {:?}",
-            id, packet.packet_type
-        );
-
-        let pair_packet = match serde_json::from_value::<Pair>(packet.body) {
-            Ok(p) => p,
-            Err(e) => {
-                debug!("Failed to parse pair packet: {}", e);
-                return Ok(false);
-            }
-        };
-
-        let current_state = device.pair_state;
-
-        // pair:false is handled upstream in lib.rs before this is called.
-        if !pair_packet.pair {
-            return Ok(false);
+    #[test]
+    fn a_new_request_waits_for_the_user() {
+        for start in [PairState::NotPaired, PairState::Requested] {
+            let (mut devices, id, mut rx, _dir) = manager(start);
+            assert!(handle_pair_request(&mut devices, &id), "{start:?}");
+            assert_eq!(
+                devices.get_device(&id).unwrap().pair_state,
+                PairState::Requested
+            );
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(CoreEvent::DevicePairStateChanged((_, PairState::Requested)))
+            ));
         }
-
-        // We sent a pair request and the phone accepted it.
-        if current_state == PairState::Requesting {
-            info!("Pairing accepted by {}", name);
-            self.device_manager.set_paired(&id, true).await;
-            return Ok(false);
-        }
-
-        // Already paired — nothing to do.
-        if current_state == PairState::Paired {
-            debug!("Already paired with {}", name);
-            return Ok(false);
-        }
-
-        // Incoming pair request — mark as Requested and signal the caller to
-        // surface Accept/Decline UI in the applet.
-        self.device_manager
-            .update_pair_state(&id, PairState::Requested)
-            .await;
-
-        info!(
-            "Pair request received from {} — awaiting user decision",
-            name
-        );
-        Ok(true)
     }
 
-    pub async fn cancel_pairing(&self, device_id: DeviceId) {
-        self.device_manager.set_paired(&device_id, false).await
+    #[test]
+    fn our_request_accepted_pairs_without_asking() {
+        let (mut devices, id, mut rx, _dir) = manager(PairState::Requesting);
+        assert!(!handle_pair_request(&mut devices, &id));
+        assert!(devices.is_paired(&id));
+        assert!(matches!(rx.try_recv(), Ok(CoreEvent::DevicePaired(_))));
+    }
+
+    #[test]
+    fn already_paired_or_unknown_is_a_no_op() {
+        let (mut devices, id, mut rx, _dir) = manager(PairState::Paired);
+        assert!(!handle_pair_request(&mut devices, &id));
+        assert!(rx.try_recv().is_err(), "no event");
+        assert!(!handle_pair_request(
+            &mut devices,
+            &DeviceId("nobody".into())
+        ));
     }
 }

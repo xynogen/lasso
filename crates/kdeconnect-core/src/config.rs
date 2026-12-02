@@ -56,6 +56,8 @@ const INCOMING_CAPABILITIES: &[&str] = &[
     "kdeconnect.sftp",
     "kdeconnect.sms.messages",
     "kdeconnect.sms.attachment_file",
+    #[cfg(target_os = "linux")]
+    "kdeconnect.systemvolume.request",
     "kdeconnect.telephony",
 ];
 
@@ -77,6 +79,8 @@ const OUTGOING_CAPABILITIES: &[&str] = &[
     "kdeconnect.sms.request_conversations",
     "kdeconnect.sms.request_conversation",
     "kdeconnect.sms.request_attachment",
+    #[cfg(target_os = "linux")]
+    "kdeconnect.systemvolume",
 ];
 
 #[derive(Debug)]

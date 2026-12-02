@@ -230,13 +230,26 @@ fn notifications_group_keep_open_groups_and_use_live_icons() -> TestResult {
     assert_eq!(open, [("Tapo".into(), false), ("WhatsApp".into(), true)]);
 
     for id in ["wa:1", "wa:2"] {
-        state.apply(notification(id, "WhatsApp", true));
+        apply_and_refresh(&ui, &mut state, notification(id, "WhatsApp", true));
     }
-    live::refresh(&ui, &state, &Changed::all());
     assert_eq!(
         groups(&ui),
         expected_groups(&[("Tapo", &["tapo:2", "tapo:1"])])
     );
+
+    let changed = state.add_pc_notification(Notification {
+        id: Some("pc-1".into()),
+        app_name: Some("Firefox".into()),
+        ..Notification::default()
+    });
+    live::refresh(&ui, &state, &changed);
+    apply_and_refresh(
+        &ui,
+        &mut state,
+        ConnectionEvent::Disconnected(DeviceId("p".into())),
+    );
+    apply_and_refresh(&ui, &mut state, notification("tapo:3", "Tapo", false));
+    assert_eq!(groups(&ui), expected_groups(&[("Firefox", &["pc-1"])]));
     Ok(())
 }
 
@@ -346,6 +359,29 @@ fn the_phone_track_reaches_the_bar_and_late_art_is_ignored() -> TestResult {
     live::refresh(&ui, &state, &Changed::all());
     assert_eq!(ui.get_bar_title(), "Two");
     assert_eq!(ui.get_bar_art().size().width, 0, "late old art is ignored");
+
+    for remaining in [vec![], vec!["Another player".into()]] {
+        let players = |player_list| {
+            ConnectionEvent::Mpris((
+                DeviceId("p".into()),
+                Mpris::List {
+                    player_list,
+                    supports_album_art_payload: true,
+                },
+            ))
+        };
+        apply_and_refresh(&ui, &mut state, track("One", "content://art/1"));
+        apply_and_refresh(&ui, &mut state, players(vec!["Spotify".into()]));
+        assert!(ui.get_bar_has_media(), "a paused player is still present");
+
+        apply_and_refresh(&ui, &mut state, players(remaining));
+        assert!(!ui.get_bar_has_media(), "the closed player disappears");
+        apply_and_refresh(&ui, &mut state, art_ready(&first_art));
+        assert!(
+            !ui.get_bar_has_media(),
+            "late art cannot revive a closed player"
+        );
+    }
     Ok(())
 }
 

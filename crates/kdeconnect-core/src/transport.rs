@@ -14,7 +14,7 @@ use socket2::TcpKeepalive;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt, BufReader, split},
     net::{TcpListener, TcpStream, UdpSocket},
-    sync::{Mutex, mpsc},
+    sync::mpsc,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::{debug, error, info, warn};
@@ -24,6 +24,7 @@ use crate::{
     filetransfer::{FileTransfer, copy_payload},
     plugin_config,
     protocol::{Identity, PacketType, ProtocolPacket},
+    trust::TrustStore,
 };
 
 pub const DEFAULT_LISTEN_PORT: u16 = 1716;
@@ -58,11 +59,11 @@ pub enum TransportEvent {
         protocol_version: usize,
         /// Peer certificate (DER) presented in this TLS session.
         certificate: Vec<u8>,
-        write_tx: mpsc::UnboundedSender<ProtocolPacket>,
+        write_tx: mpsc::UnboundedSender<crate::Sendable>,
         /// Unique ID for this connection instance.
         conn_id: u64,
     },
-    /// Emitted when the reader loop ends (peer closed / broken pipe).
+    /// Emitted when either half of the connection ends.
     /// `conn_id` must match the stored value for this device before core
     /// removes the writer_map entry; a mismatch means a newer connection
     /// has already replaced this one.
@@ -72,7 +73,7 @@ pub enum TransportEvent {
 /// Build a raw `kdeconnect.identity` packet ready to write to a socket.
 /// Used for both pre-TLS and post-TLS identity exchange on both transports.
 fn identity_raw(identity: &Identity) -> anyhow::Result<Vec<u8>> {
-    ProtocolPacket::new(PacketType::Identity, serde_json::to_value(identity)?).as_raw()
+    ProtocolPacket::from_body(PacketType::Identity, identity).as_raw()
 }
 
 /// A peer must present a certificate whose common name is its device ID,
@@ -81,6 +82,7 @@ fn identity_raw(identity: &Identity) -> anyhow::Result<Vec<u8>> {
 fn check_peer_certificate(
     id: &DeviceId,
     certs: Option<&[rustls::pki_types::CertificateDer<'_>]>,
+    trust: &TrustStore,
 ) -> Result<Vec<u8>, String> {
     let cert = certs
         .and_then(|c| c.first())
@@ -88,12 +90,11 @@ fn check_peer_certificate(
     if crate::crypto::common_name(cert).as_deref() != Some(id.0.as_str()) {
         return Err("certificate common name does not match device ID".into());
     }
-    match crate::trust::certificate(&id.0) {
-        Ok(Some(stored)) if stored.as_slice() != cert.as_ref() => {
+    match trust.certificate(id) {
+        Some(stored) if stored.as_ref() != cert.as_ref() => {
             Err("certificate differs from the paired one".into())
         }
-        Ok(_) => Ok(cert.to_vec()),
-        Err(e) => Err(format!("cannot read trusted devices: {e:#}")),
+        _ => Ok(cert.to_vec()),
     }
 }
 
@@ -103,17 +104,46 @@ fn check_peer_certificate(
 ///
 /// Callers should spawn this rather than awaiting it inline, so a slow or
 /// stalled peer can't block the accept/recv loop from handling others.
-#[allow(clippy::too_many_arguments)] // one call per transport; a struct would only rename them
-async fn complete_handshake(
-    mut stream: TcpStream,
-    our_identity: Arc<Identity>,
+/// The parts of a transport every handshake needs.
+#[derive(Clone)]
+struct Handshake {
+    identity: Arc<Identity>,
     client_config: Arc<rustls::ClientConfig>,
     server_config: Arc<rustls::ServerConfig>,
+    trust: TrustStore,
+    event_tx: mpsc::UnboundedSender<TransportEvent>,
+}
+
+impl Handshake {
+    fn new(
+        config: &crate::config::Config,
+        trust: TrustStore,
+        event_tx: &mpsc::UnboundedSender<TransportEvent>,
+    ) -> Self {
+        Self {
+            identity: Arc::new(config.identity.clone()),
+            client_config: config.key_store.client_config.clone(),
+            server_config: config.key_store.server_config.clone(),
+            trust,
+            event_tx: event_tx.clone(),
+        }
+    }
+}
+
+async fn complete_handshake(
+    mut stream: TcpStream,
+    hs: Handshake,
     tls_server: bool,
     peer: SocketAddr,
     peer_identity: Identity,
-    event_tx: mpsc::UnboundedSender<TransportEvent>,
 ) {
+    let Handshake {
+        identity: our_identity,
+        client_config,
+        server_config,
+        trust,
+        event_tx,
+    } = hs;
     let id = DeviceId(peer_identity.device_id.clone());
     // The TCP initiator sends its identity before TLS. The accepted side has
     // already received that identity and must start TLS immediately.
@@ -132,7 +162,7 @@ async fn complete_handshake(
     let (mut tls_stream, certificate): (Pin<Box<dyn AsyncReadWrite + Send>>, _) = if tls_server {
         match TlsAcceptor::from(server_config).accept(stream).await {
             Ok(s) => {
-                let cert = check_peer_certificate(&id, s.get_ref().1.peer_certificates());
+                let cert = check_peer_certificate(&id, s.get_ref().1.peer_certificates(), &trust);
                 (Box::pin(s), cert)
             }
             Err(e) => {
@@ -153,7 +183,7 @@ async fn complete_handshake(
             .await
         {
             Ok(s) => {
-                let cert = check_peer_certificate(&id, s.get_ref().1.peer_certificates());
+                let cert = check_peer_certificate(&id, s.get_ref().1.peer_certificates(), &trust);
                 (Box::pin(s), cert)
             }
             Err(e) => {
@@ -191,23 +221,12 @@ async fn complete_handshake(
     let _ = tls_stream.flush().await;
 
     let (reader, writer) = split(tls_stream);
-    let (write_tx, write_rx) = mpsc::unbounded_channel::<ProtocolPacket>();
-    let write_rx = Arc::new(Mutex::new(write_rx));
+    let (write_tx, write_rx) = mpsc::unbounded_channel::<crate::Sendable>();
+
     let conn_id = CONN_COUNTER.fetch_add(1, Ordering::Relaxed);
-
-    tokio::spawn(handle_connection(
-        event_tx.clone(),
-        reader,
-        writer,
-        write_rx,
-        peer,
-        id.clone(),
-        conn_id,
-    ));
-
     if let Err(e) = event_tx.send(TransportEvent::NewConnection {
         addr: peer,
-        id,
+        id: id.clone(),
         name: peer_identity.device_name,
         device_type: peer_identity.device_type.to_string(),
         protocol_version: peer_identity.protocol_version,
@@ -216,15 +235,21 @@ async fn complete_handshake(
         conn_id,
     }) {
         error!(peer = ?peer, "[handshake] transport event channel closed: {}", e);
+        return;
     }
+
+    // Register the connection before either half can report that it closed.
+    tokio::spawn(handle_connection(
+        event_tx, reader, writer, write_rx, peer, id, conn_id,
+    ));
 }
 
-/// Enable TCP keepalive so the OS detects a dead connection within ~60s
-/// (30s idle + 3 × 10s probes) rather than waiting indefinitely.
+/// Probe idle sockets without sending a KDE Connect ping. An idle but reachable
+/// peer stays online; a silent network failure times out in about 30 seconds.
 fn apply_keepalive(stream: &TcpStream) {
     let keepalive = TcpKeepalive::new()
-        .with_time(Duration::from_secs(30))
-        .with_interval(Duration::from_secs(10))
+        .with_time(Duration::from_secs(15))
+        .with_interval(Duration::from_secs(5))
         .with_retries(3);
     let sock_ref = socket2::SockRef::from(stream);
     if let Err(e) = sock_ref.set_tcp_keepalive(&keepalive) {
@@ -234,29 +259,18 @@ fn apply_keepalive(stream: &TcpStream) {
 
 pub struct TcpTransport {
     listen_addr: SocketAddr,
-    event_tx: mpsc::UnboundedSender<TransportEvent>,
-    identity: Arc<Identity>,
-    server_config: Arc<rustls::ServerConfig>,
-    client_config: Arc<rustls::ClientConfig>,
+    hs: Handshake,
 }
 
 impl TcpTransport {
     pub fn new(
         config: &crate::config::Config,
+        trust: TrustStore,
         event_tx: &mpsc::UnboundedSender<TransportEvent>,
     ) -> Self {
-        let listen_addr = config.listen_addr;
-        let event_tx = event_tx.clone();
-        let identity = Arc::new(config.identity.clone());
-        let server_config = config.key_store.server_config.clone();
-        let client_config = config.key_store.client_config.clone();
-
         Self {
-            listen_addr,
-            event_tx,
-            identity,
-            server_config,
-            client_config,
+            listen_addr: config.listen_addr,
+            hs: Handshake::new(config, trust, event_tx),
         }
     }
 
@@ -325,7 +339,7 @@ impl TcpTransport {
                             warn!(peer = ?peer, "[tcp] failed to parse identity body: {}", e);
                             // Complete the TLS handshake gracefully so the phone doesn't see
                             // an abrupt TCP drop and retry aggressively causing connection churn.
-                            match TlsAcceptor::from(self.server_config.clone())
+                            match TlsAcceptor::from(self.hs.server_config.clone())
                                 .accept(stream)
                                 .await
                             {
@@ -344,7 +358,7 @@ impl TcpTransport {
                     let id = peer_identity.device_id.clone();
                     info!(peer = ?peer, device_id = ?id, device_name = name, "[tcp] identified peer");
 
-                    if self.identity.device_id == peer_identity.device_id {
+                    if self.hs.identity.device_id == peer_identity.device_id {
                         warn!(peer = ?peer, device_id = ?id, "skipping the same device");
                         continue;
                     }
@@ -353,13 +367,10 @@ impl TcpTransport {
                     // peer can't block the accept loop from handling others.
                     tokio::spawn(complete_handshake(
                         stream,
-                        self.identity.clone(),
-                        self.client_config.clone(),
-                        self.server_config.clone(),
+                        self.hs.clone(),
                         false,
                         peer,
                         peer_identity,
-                        self.event_tx.clone(),
                     ));
                 }
                 Err(e) => {
@@ -372,11 +383,7 @@ impl TcpTransport {
 
 pub struct UdpTransport {
     socket: Arc<UdpSocket>,
-    #[allow(dead_code)]
-    event_tx: mpsc::UnboundedSender<TransportEvent>,
-    identity: Arc<Identity>,
-    server_config: Arc<rustls::ServerConfig>,
-    client_config: Arc<rustls::ClientConfig>,
+    hs: Handshake,
     /// While false, broadcasts from unpaired devices are ignored, so the app
     /// only connects to strangers when the user looks for a device to pair.
     discovering: AtomicBool,
@@ -385,6 +392,7 @@ pub struct UdpTransport {
 impl UdpTransport {
     pub async fn new(
         config: &crate::config::Config,
+        trust: TrustStore,
         event_tx: &mpsc::UnboundedSender<TransportEvent>,
     ) -> anyhow::Result<Self> {
         let socket = {
@@ -414,17 +422,9 @@ impl UdpTransport {
         let _ = socket.set_broadcast(true);
         let socket = Arc::new(socket);
 
-        let event_tx = event_tx.clone();
-        let identity = Arc::new(config.identity.clone());
-        let server_config = config.key_store.server_config.clone();
-        let client_config = config.key_store.client_config.clone();
-
         Ok(Self {
             socket,
-            event_tx,
-            identity,
-            server_config,
-            client_config,
+            hs: Handshake::new(config, trust, event_tx),
             discovering: AtomicBool::new(false),
         })
     }
@@ -441,7 +441,7 @@ impl UdpTransport {
             warn!("UDP broadcast disabled by environment variable");
             return Ok(());
         }
-        let packet = identity_raw(&self.identity)?;
+        let packet = identity_raw(&self.hs.identity)?;
         let size = self.socket.send_to(packet.as_slice(), to).await?;
         debug!(addr = ?to, packet.size = size, "Sent UDP identity");
         Ok(())
@@ -466,14 +466,17 @@ impl UdpTransport {
                         continue;
                     };
 
-                    if self.identity.device_id == peer_identity.device_id {
+                    if self.hs.identity.device_id == peer_identity.device_id {
                         debug!("[udp] skipping our own broadcast");
                         continue;
                     }
                     // Paired devices always reconnect; others only while the user
                     // is looking for a device to pair.
                     if !self.discovering.load(Ordering::Relaxed)
-                        && !crate::trust::is_trusted(&peer_identity.device_id)
+                        && !self
+                            .hs
+                            .trust
+                            .is_trusted(&DeviceId(peer_identity.device_id.clone()))
                     {
                         continue;
                     }
@@ -488,10 +491,7 @@ impl UdpTransport {
 
                     // Connecting and the handshake are spawned so a slow or
                     // unreachable peer can't block the UDP recv loop.
-                    let identity = self.identity.clone();
-                    let server_config = self.server_config.clone();
-                    let client_config = self.client_config.clone();
-                    let event_tx = self.event_tx.clone();
+                    let hs = self.hs.clone();
                     tokio::spawn(async move {
                         let stream = match TcpStream::connect(peer).await {
                             Ok(s) => {
@@ -503,17 +503,7 @@ impl UdpTransport {
                                 return;
                             }
                         };
-                        complete_handshake(
-                            stream,
-                            identity,
-                            client_config,
-                            server_config,
-                            true,
-                            peer,
-                            peer_identity,
-                            event_tx,
-                        )
-                        .await;
+                        complete_handshake(stream, hs, true, peer, peer_identity).await;
                     });
                 }
                 Err(e) => {
@@ -524,11 +514,35 @@ impl UdpTransport {
     }
 }
 
+/// Longest packet line accepted. Contacts and SMS batches are the largest packets;
+/// binary data travels as payloads, not in the line.
+// ponytail: 16 MiB per connection; raise if a phone sends larger contact/SMS batches.
+const MAX_PACKET_LINE: u64 = 16 * 1024 * 1024;
+
+/// Reads one newline-terminated packet into `buffer`. `Ok(false)` at end of stream.
+/// A line longer than `max` is an error, so a peer cannot grow `buffer` without bound.
+async fn read_packet_line<R>(reader: &mut R, buffer: &mut String, max: u64) -> std::io::Result<bool>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let read = reader.take(max).read_line(buffer).await?;
+    if read == 0 {
+        return Ok(false);
+    }
+    if !buffer.ends_with('\n') && u64::try_from(read).is_ok_and(|n| n >= max) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("packet line longer than {max} bytes"),
+        ));
+    }
+    Ok(true)
+}
+
 async fn handle_connection<R, W>(
     event_tx: mpsc::UnboundedSender<TransportEvent>,
     reader: R,
     mut writer: W,
-    write_rx: Arc<Mutex<mpsc::UnboundedReceiver<ProtocolPacket>>>,
+    mut write_rx: mpsc::UnboundedReceiver<crate::Sendable>,
     peer: SocketAddr,
     id: DeviceId,
     conn_id: u64,
@@ -539,33 +553,25 @@ async fn handle_connection<R, W>(
     let mut reader = BufReader::new(reader);
     let mut buffer = String::new();
 
-    // Reader task — forwards packets and emits Disconnected when the connection ends.
-    let event_tx_reader = event_tx.clone();
-    let id_reader = id.clone();
-    tokio::spawn(async move {
+    let read = async {
         loop {
-            match reader.read_line(&mut buffer).await {
-                Ok(0) => {
+            buffer.clear();
+            match read_packet_line(&mut reader, &mut buffer, MAX_PACKET_LINE).await {
+                Ok(false) => {
                     warn!(peer = ?peer, "[reader loop] connection closed");
                     break;
                 }
-                Ok(_) => {
+                Ok(true) => {
                     let trimmed = buffer.trim();
-                    if trimmed.is_empty() {
-                        buffer.clear();
-                        continue;
-                    }
-
-                    // we should not print raw packets since they might expose
-                    // sensitive data eg. from sms
-                    // eprintln!("[reader] raw bytes from {}: {:?}", peer, trimmed);
-
-                    if let Err(e) = event_tx_reader.send(TransportEvent::IncomingPacket {
-                        addr: peer,
-                        id: id_reader.clone(),
-                        raw: trimmed.to_string(),
-                    }) {
-                        error!(peer = ?peer, "[reader loop] transport event channel closed: {}", e);
+                    if !trimmed.is_empty()
+                        && event_tx
+                            .send(TransportEvent::IncomingPacket {
+                                addr: peer,
+                                id: id.clone(),
+                                raw: trimmed.to_owned(),
+                            })
+                            .is_err()
+                    {
                         break;
                     }
                 }
@@ -574,20 +580,12 @@ async fn handle_connection<R, W>(
                     break;
                 }
             }
-            buffer.clear();
         }
-        warn!(peer = ?peer, "reader loop ended");
-        // Notify core the connection is dead. conn_id lets core distinguish this
-        // disconnect from a stale event belonging to a previous connection.
-        let _ = event_tx_reader.send(TransportEvent::Disconnected {
-            id: id_reader,
-            conn_id,
-        });
-    });
+    };
 
-    // Writer task — drains the write channel and sends packets to the peer.
-    tokio::spawn(async move {
-        while let Some(msg) = write_rx.lock().await.recv().await {
+    let write = async {
+        while let Some(msg) = write_rx.recv().await {
+            let msg = msg.into_packet();
             debug!(peer = ?peer, packet_type = ?msg.packet_type, "writing");
 
             let raw = match msg.as_raw() {
@@ -606,9 +604,14 @@ async fn handle_connection<R, W>(
                 break;
             }
         }
-        let _ = writer.shutdown().await;
-        info!(peer = ?peer, "writer task ended");
-    });
+    };
+
+    // Close both halves when either fails; don't wait for a read after a failed write.
+    tokio::select! {
+        () = read => {},
+        () = write => {},
+    }
+    let _ = event_tx.send(TransportEvent::Disconnected { id, conn_id });
 }
 
 /// Build a filtered identity for a specific device, removing capabilities
@@ -617,111 +620,28 @@ async fn handle_connection<R, W>(
 async fn filtered_identity_for_device(device_id: &str) -> anyhow::Result<Identity> {
     let base = &crate::global_config()?.identity;
     let disabled = plugin_config::load_disabled_plugins(device_id).await;
+    Ok(without_disabled(base, &disabled))
+}
 
-    if disabled.is_empty() {
-        return Ok(base.clone());
-    }
-
-    // Map plugin IDs to the capability strings they own.
-    // (incoming_caps, outgoing_caps)
-    let cap_map: &[(&str, &[&str], &[&str])] = &[
-        (
-            "battery",
-            &["kdeconnect.battery"],
-            &["kdeconnect.battery.request"],
-        ),
-        (
-            "clipboard",
-            &["kdeconnect.clipboard", "kdeconnect.clipboard.connect"],
-            &["kdeconnect.clipboard"],
-        ),
-        (
-            "connectivity_report",
-            &["kdeconnect.connectivity_report"],
-            &[],
-        ),
-        (
-            "contacts",
-            &[
-                "kdeconnect.contacts.response_uids_timestamps",
-                "kdeconnect.contacts.response_vcards",
-            ],
-            &[
-                "kdeconnect.contacts.request_all_uids_timestamps",
-                "kdeconnect.contacts.request_vcards_by_uid",
-            ],
-        ),
-        ("findmyphone", &[], &["kdeconnect.findmyphone.request"]),
-        (
-            "mpris",
-            &["kdeconnect.mpris", "kdeconnect.mpris.request"],
-            &["kdeconnect.mpris", "kdeconnect.mpris.request"],
-        ),
-        (
-            "notification",
-            &["kdeconnect.notification"],
-            &["kdeconnect.notification.request"],
-        ),
-        ("ping", &["kdeconnect.ping"], &["kdeconnect.ping"]),
-        (
-            "runcommand",
-            &["kdeconnect.runcommand.request"],
-            &["kdeconnect.runcommand"],
-        ),
-        ("sftp", &["kdeconnect.sftp"], &["kdeconnect.sftp.request"]),
-        (
-            "share",
-            &["kdeconnect.share.request"],
-            &[
-                "kdeconnect.share.request",
-                "kdeconnect.share.request.update",
-            ],
-        ),
-        (
-            "sms",
-            &["kdeconnect.sms.messages", "kdeconnect.sms.attachment_file"],
-            &[
-                "kdeconnect.sms.request",
-                "kdeconnect.sms.request_conversations",
-                "kdeconnect.sms.request_conversation",
-                "kdeconnect.sms.request_attachment",
-            ],
-        ),
-        (
-            "telephony",
-            &["kdeconnect.telephony"],
-            &["kdeconnect.telephony.request_mute"],
-        ),
-    ];
-
-    let mut remove_inc: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut remove_out: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for (plugin_id, inc, out) in cap_map {
-        if disabled.contains(*plugin_id) {
-            remove_inc.extend(inc.iter().copied());
-            remove_out.extend(out.iter().copied());
-        }
-    }
-
-    Ok(Identity {
-        device_id: base.device_id.clone(),
-        device_name: base.device_name.clone(),
-        device_type: base.device_type,
-        protocol_version: base.protocol_version,
-        tcp_port: base.tcp_port,
-        incoming_capabilities: base
-            .incoming_capabilities
-            .iter()
-            .filter(|c| !remove_inc.contains(c.as_str()))
+/// `identity` minus every capability whose plugin is in `disabled`.
+fn without_disabled(
+    identity: &Identity,
+    disabled: &std::collections::HashSet<plugin_config::PluginId>,
+) -> Identity {
+    let keep = |caps: &[String]| -> Vec<String> {
+        caps.iter()
+            .filter(|cap| {
+                plugin_config::PluginId::of(&PacketType::from((*cap).clone()))
+                    .is_none_or(|plugin| !disabled.contains(&plugin))
+            })
             .cloned()
-            .collect(),
-        outgoing_capabilities: base
-            .outgoing_capabilities
-            .iter()
-            .filter(|c| !remove_out.contains(c.as_str()))
-            .cloned()
-            .collect(),
-    })
+            .collect()
+    };
+    Identity {
+        incoming_capabilities: keep(&identity.incoming_capabilities),
+        outgoing_capabilities: keep(&identity.outgoing_capabilities),
+        ..identity.clone()
+    }
 }
 
 pub(crate) async fn prepare_listener_for_payload() -> Result<TcpListener, String> {
@@ -762,6 +682,137 @@ pub(crate) async fn receive_payload(
     info!("successfully received payload");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn a_disabled_plugin_drops_exactly_its_capabilities() {
+        use plugin_config::PluginId;
+        let caps = |list: &[&str]| list.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        let identity = Identity {
+            device_id: "me".into(),
+            device_name: "PC".into(),
+            device_type: crate::protocol::DeviceType::Desktop,
+            protocol_version: 8,
+            tcp_port: Some(DEFAULT_LISTEN_PORT),
+            incoming_capabilities: caps(&[
+                "kdeconnect.battery",
+                "kdeconnect.connectivity_report",
+                "kdeconnect.ping",
+                "kdeconnect.sftp",
+                "kdeconnect.sms.messages",
+                "kdeconnect.sms.attachment_file",
+            ]),
+            outgoing_capabilities: caps(&[
+                "kdeconnect.battery.request",
+                "kdeconnect.findmyphone.request",
+                "kdeconnect.sftp.request",
+                "kdeconnect.sms.request",
+                "kdeconnect.share.request",
+                "kdeconnect.share.request.update",
+            ]),
+        };
+
+        let unchanged = without_disabled(&identity, &Default::default());
+        assert_eq!(
+            unchanged.incoming_capabilities,
+            identity.incoming_capabilities
+        );
+        assert_eq!(
+            unchanged.outgoing_capabilities,
+            identity.outgoing_capabilities
+        );
+
+        let off = [
+            PluginId::Sms,
+            PluginId::Sftp,
+            PluginId::Share,
+            PluginId::ConnectivityReport,
+        ]
+        .into_iter()
+        .collect();
+        let filtered = without_disabled(&identity, &off);
+        assert_eq!(
+            filtered.incoming_capabilities,
+            caps(&["kdeconnect.battery", "kdeconnect.ping"])
+        );
+        assert_eq!(
+            filtered.outgoing_capabilities,
+            caps(&[
+                "kdeconnect.battery.request",
+                "kdeconnect.findmyphone.request"
+            ])
+        );
+        assert_eq!(filtered.device_id, "me");
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_marks_the_connection_offline_even_with_a_pending_read() {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        #[cfg(target_os = "linux")]
+        {
+            let listener = TcpListener::bind(addr).await.unwrap();
+            let socket = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            apply_keepalive(&socket);
+            let socket = socket2::SockRef::from(&socket);
+            assert!(socket.keepalive().unwrap());
+            assert_eq!(
+                socket.tcp_keepalive_time().unwrap(),
+                Duration::from_secs(15)
+            );
+            assert_eq!(
+                socket.tcp_keepalive_interval().unwrap(),
+                Duration::from_secs(5)
+            );
+            assert_eq!(socket.tcp_keepalive_retries().unwrap(), 3);
+        }
+
+        let (reader, _idle_peer) = tokio::io::duplex(64);
+        let (writer, closed_peer) = tokio::io::duplex(64);
+        drop(closed_peer);
+        let (events, mut incoming) = mpsc::unbounded_channel();
+        let (outgoing, packets) = mpsc::unbounded_channel();
+        outgoing
+            .send(crate::Sendable::for_test(ProtocolPacket::empty(
+                PacketType::Identity,
+            )))
+            .unwrap();
+        let id = DeviceId("phone".into());
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            handle_connection(events, reader, writer, packets, addr, id.clone(), 7),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(incoming.recv().await, Some(TransportEvent::Disconnected { id: closed, conn_id: 7 }) if closed == id)
+        );
+        assert!(incoming.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_line_over_the_limit_is_rejected() {
+        let mut buffer = String::new();
+        let mut ok = &b"{\"a\":1}\nrest"[..];
+        assert!(read_packet_line(&mut ok, &mut buffer, 16).await.unwrap());
+        assert_eq!(buffer, "{\"a\":1}\n");
+
+        buffer.clear();
+        let mut long = &b"0123456789abcdefXYZ\n"[..];
+        assert!(read_packet_line(&mut long, &mut buffer, 16).await.is_err());
+        assert_eq!(buffer.len(), 16, "reads stop at the limit");
+
+        buffer.clear();
+        let mut last = &b"tail"[..];
+        assert!(read_packet_line(&mut last, &mut buffer, 16).await.unwrap());
+        buffer.clear();
+        assert!(!read_packet_line(&mut last, &mut buffer, 16).await.unwrap());
+    }
 }
 
 #[cfg(test)]

@@ -1,23 +1,23 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use tokio::{
     io::{AsyncRead, AsyncWriteExt},
-    sync::{RwLock, mpsc},
+    sync::mpsc,
 };
 use tracing::{debug, info, warn};
 
 use crate::{
-    device::Device,
+    device::{Device, DeviceId},
     event::{ConnectionEvent, CoreEvent},
-    filetransfer::{FileTransfer, copy_payload},
+    filetransfer::{FileTransfer, copy_payload, until_cancelled},
+    plugin_config::PluginId,
     plugins::{
         self,
         battery::Battery,
         clipboard::Clipboard,
         connectivity_report::ConnectivityReport,
         mpris::{Mpris, MprisRequest},
+        ping::Ping,
         sftp::SftpInfo,
         telephony::TelephonyPacket,
     },
@@ -25,79 +25,159 @@ use crate::{
     transport::prepare_listener_for_payload,
 };
 
-/// Maps a PacketType to the logical plugin ID used in settings.
-/// Returns None for core packets (Identity, Pair) that are never gated.
-pub(crate) fn packet_plugin_id(pt: &PacketType) -> Option<&'static str> {
-    match pt {
-        PacketType::Battery | PacketType::BatteryRequest => Some("battery"),
-        PacketType::Clipboard | PacketType::ClipboardConnect => Some("clipboard"),
-        PacketType::ConnectivityReport | PacketType::ConnectivityReportRequest => {
-            Some("connectivity_report")
-        }
-        PacketType::ContactsResponseUidsTimestamps
-        | PacketType::ContactsResponseVcards
-        | PacketType::ContactsRequestAllUidsTimestamps
-        | PacketType::ContactsRequestVcardsByUid => Some("contacts"),
-        PacketType::FindMyPhoneRequest => Some("findmyphone"),
-        PacketType::Mpris | PacketType::MprisRequest => Some("mpris"),
-        PacketType::Notification
-        | PacketType::NotificationAction
-        | PacketType::NotificationReply
-        | PacketType::NotificationRequest => Some("notification"),
-        PacketType::Ping => Some("ping"),
-        PacketType::RunCommand | PacketType::RunCommandRequest => Some("runcommand"),
-        PacketType::ShareRequest | PacketType::ShareRequestUpdate => Some("share"),
-        PacketType::SmsMessages
-        | PacketType::SmsRequest
-        | PacketType::SmsRequestConversations
-        | PacketType::SmsRequestConversation
-        | PacketType::SmsAttachmentFile
-        | PacketType::SmsRequestAttachment => Some("sms"),
-        PacketType::SystemVolume | PacketType::SystemVolumeRequest => Some("systemvolume"),
-        PacketType::Telephony | PacketType::TelephonyRequestMute => Some("telephony"),
-        // Core / unmanaged packets are never gated
-        PacketType::Identity
-        | PacketType::Pair
-        | PacketType::Lock
-        | PacketType::LockRequest
-        | PacketType::MousePadEcho
-        | PacketType::MousePadKeyboardState
-        | PacketType::MousePadRequest
-        | PacketType::Presenter
-        | PacketType::Sftp
-        | PacketType::SftpRequest
-        | PacketType::Unknown(_) => None,
+/// A packet body decoded into its plugin's type. Decoding happens once, in
+/// [`Incoming::decode`]; handlers never see raw JSON.
+#[derive(Debug)]
+enum Incoming {
+    Battery(Battery),
+    Clipboard(Clipboard),
+    ClipboardConnect(Clipboard),
+    ConnectivityReport(ConnectivityReport),
+    ContactsUids(ContactsUids),
+    ContactsVcards(ContactsVcards),
+    Mpris(Mpris),
+    MprisRequest(MprisRequest),
+    Notification(plugins::notification::Notification),
+    Ping(Ping),
+    RunCommand(plugins::run_command::RunCommand),
+    RunCommandRequest(plugins::run_command::RunCommandRequest),
+    Share(plugins::share::ShareRequest),
+    Sftp(SftpInfo),
+    SmsAttachmentFile(plugins::sms::SmsAttachmentFile),
+    SmsMessages(plugins::sms::SmsMessages),
+    #[cfg(target_os = "linux")]
+    SystemVolumeRequest(plugins::systemvolume::SystemVolumeRequest),
+    Telephony(TelephonyPacket),
+    /// A type this computer does not act on (identity, pair, requests it never
+    /// receives, unknown types). Not an error.
+    Ignored,
+}
+
+impl Incoming {
+    fn decode(packet_type: &PacketType, body: serde_json::Value) -> serde_json::Result<Self> {
+        use serde_json::from_value as body_of;
+        Ok(match packet_type {
+            PacketType::Battery => Self::Battery(body_of(body)?),
+            PacketType::Clipboard => Self::Clipboard(body_of(body)?),
+            PacketType::ClipboardConnect => Self::ClipboardConnect(body_of(body)?),
+            PacketType::ConnectivityReport => Self::ConnectivityReport(body_of(body)?),
+            PacketType::ContactsResponseUidsTimestamps => Self::ContactsUids(body_of(body)?),
+            PacketType::ContactsResponseVcards => Self::ContactsVcards(body_of(body)?),
+            PacketType::Mpris => Self::Mpris(body_of(body)?),
+            PacketType::MprisRequest => Self::MprisRequest(body_of(body)?),
+            PacketType::Notification => Self::Notification(body_of(body)?),
+            PacketType::Ping => Self::Ping(body_of(body)?),
+            PacketType::RunCommand => Self::RunCommand(body_of(body)?),
+            PacketType::RunCommandRequest => Self::RunCommandRequest(body_of(body)?),
+            PacketType::ShareRequest => Self::Share(body_of(body)?),
+            PacketType::Sftp => Self::Sftp(body_of(body)?),
+            PacketType::SmsAttachmentFile => Self::SmsAttachmentFile(body_of(body)?),
+            PacketType::SmsMessages => Self::SmsMessages(body_of(body)?),
+            #[cfg(target_os = "linux")]
+            PacketType::SystemVolumeRequest => Self::SystemVolumeRequest(body_of(body)?),
+            PacketType::Telephony => Self::Telephony(body_of(body)?),
+            _ => Self::Ignored,
+        })
     }
 }
 
-#[derive(Clone)]
+/// `kdeconnect.contacts.response_uids_timestamps` (other keys are timestamps per UID)
+/// and the body of `kdeconnect.contacts.request_vcards_by_uid`.
+#[derive(Debug, Serialize, Deserialize)]
+struct ContactsUids {
+    #[serde(default)]
+    uids: Vec<String>,
+}
+
+/// `kdeconnect.contacts.response_vcards`: `uids` plus one vCard string per UID key.
+#[derive(Debug, Deserialize)]
+struct ContactsVcards {
+    #[serde(default)]
+    uids: Vec<String>,
+    #[serde(flatten)]
+    vcards: HashMap<String, serde_json::Value>,
+}
+
+impl ContactsVcards {
+    /// Phone number → name, and phone number → base64 photo.
+    fn contacts(&self) -> (HashMap<String, String>, HashMap<String, String>) {
+        let mut contacts = HashMap::new();
+        let mut photos = HashMap::new();
+        let mut remote_photos = 0usize;
+        let cards = self
+            .uids
+            .iter()
+            .filter_map(|uid| self.vcards.get(uid)?.as_str());
+        for card in cards {
+            let (name, phones, photo) = parse_vcard(card);
+            if let Some(name) = name {
+                for phone in &phones {
+                    contacts.insert(phone.clone(), name.clone());
+                }
+            }
+            match photo {
+                VcardPhoto::Inline(b64) => {
+                    for phone in &phones {
+                        photos.insert(phone.clone(), b64.clone());
+                    }
+                }
+                // Never fetched: no lookup goes online.
+                VcardPhoto::Remote => remote_photos += 1,
+                VcardPhoto::Unrecognized | VcardPhoto::None => {}
+            }
+        }
+        debug!(
+            "[contacts] {} numbers, {} photos inline, {remote_photos} remote photos skipped",
+            contacts.len(),
+            photos.len()
+        );
+        (contacts, photos)
+    }
+}
+
+/// Per-device plugin state. Owned by the event loop.
+#[derive(Default)]
 pub struct PluginRegistry {
-    /// device_id.0 → set of disabled plugin IDs
-    disabled: Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    disabled: HashMap<DeviceId, HashSet<PluginId>>,
+    /// PulseAudio worker per connected device; removing it ends the worker.
+    #[cfg(target_os = "linux")]
+    volume: HashMap<DeviceId, plugins::systemvolume::PaConnection>,
+    /// Pauses local players during a call; `None` until the MPRIS thread runs.
+    pub call: Option<plugins::mpris::CallSignal>,
+    /// Phone storage this process mounted with sshfs.
+    pub mounts: plugins::sftp::Mounts,
+    /// Covers offered to the phone for players on this computer.
+    pub art: plugins::local_art::LocalArt,
+    /// Running file transfers, so the user can cancel one.
+    pub transfers: crate::filetransfer::Transfers,
 }
 
 impl PluginRegistry {
-    pub fn new() -> Self {
-        Self {
-            disabled: Arc::new(RwLock::new(HashMap::new())),
-        }
+    /// Replace the disabled set for a device (called on connect and on toggle).
+    pub fn set_device_disabled(&mut self, device: &DeviceId, disabled: HashSet<PluginId>) {
+        self.disabled.insert(device.clone(), disabled);
     }
 
-    /// Replace the disabled set for a device (called on connect and on toggle).
-    pub async fn set_device_disabled(&self, device_id: &str, disabled: HashSet<String>) {
-        self.disabled
-            .write()
-            .await
-            .insert(device_id.to_string(), disabled);
+    /// Start (or restart) the volume worker; a replaced worker exits on its own.
+    #[cfg(target_os = "linux")]
+    pub fn start_volume(&mut self, device: &DeviceId, core_tx: mpsc::UnboundedSender<CoreEvent>) {
+        let conn = plugins::systemvolume::PaConnection::start(device.clone(), core_tx);
+        self.volume.insert(device.clone(), conn);
+    }
+
+    /// The device is gone or unpaired: stop its per-connection workers.
+    pub fn device_gone(&mut self, device: &DeviceId) {
+        #[cfg(target_os = "linux")]
+        self.volume.remove(device);
+        #[cfg(not(target_os = "linux"))]
+        let _ = device;
     }
 
     /// Returns true if the plugin is currently enabled for this device.
-    pub async fn is_plugin_enabled(&self, device_id: &str, plugin_id: &str) -> bool {
-        let guard = self.disabled.read().await;
-        guard
-            .get(device_id)
-            .map(|set| !set.contains(plugin_id))
-            .unwrap_or(true)
+    pub fn is_plugin_enabled(&self, device: &DeviceId, plugin: PluginId) -> bool {
+        self.disabled
+            .get(device)
+            .is_none_or(|set| !set.contains(&plugin))
     }
 
     pub async fn dispatch(
@@ -105,12 +185,12 @@ impl PluginRegistry {
         device: Device,
         packet: ProtocolPacket,
         core_tx: mpsc::UnboundedSender<CoreEvent>,
-        tx: mpsc::UnboundedSender<ConnectionEvent>,
-        mpris_tx: mpsc::UnboundedSender<ConnectionEvent>,
+        connection_tx: mpsc::UnboundedSender<ConnectionEvent>,
+        mpris_connection_tx: mpsc::UnboundedSender<ConnectionEvent>,
     ) {
         // Gate on plugin enabled state before doing any work.
-        if let Some(plugin_id) = packet_plugin_id(&packet.packet_type)
-            && !self.is_plugin_enabled(&device.device_id.0, plugin_id).await
+        if let Some(plugin_id) = PluginId::of(&packet.packet_type)
+            && !self.is_plugin_enabled(&device.device_id, plugin_id)
         {
             debug!(
                 "[plugin_registry] packet {:?} skipped — plugin '{}' disabled for {}",
@@ -119,135 +199,76 @@ impl PluginRegistry {
             return;
         }
 
-        let body = packet.body.clone();
         info!("[dispatch] packet type: {:?}", packet.packet_type);
-        let connection_tx = tx;
-        let mpris_connection_tx = mpris_tx;
-        let payload_info = packet.payload_transfer_info;
+        let ProtocolPacket {
+            packet_type,
+            body,
+            payload_size,
+            payload_transfer_info: payload_info,
+            ..
+        } = packet;
+        // No body in the log: notifications and SMS carry message text.
+        let incoming = match Incoming::decode(&packet_type, body) {
+            Ok(incoming) => incoming,
+            Err(e) => {
+                warn!(
+                    "[dispatch] malformed {packet_type:?} from {}: {e}",
+                    device.device_id
+                );
+                return;
+            }
+        };
 
-        match packet.packet_type {
-            PacketType::Identity => {
-                debug!("Skipping identity packet");
+        match incoming {
+            Incoming::Battery(battery) => {
+                battery
+                    .received_packet(device.device_id.clone(), connection_tx)
+                    .await;
             }
-            PacketType::Pair => {
-                debug!("Skipping pair packet");
-            }
-            PacketType::Battery => {
-                if let Ok(battery) = serde_json::from_value::<Battery>(body) {
-                    battery
-                        .received_packet(device.device_id.clone(), connection_tx)
-                        .await;
-                }
-            }
-            PacketType::BatteryRequest => {
-                debug!("BatteryRequest received — not implemented, ignoring");
-            }
-            PacketType::SmsAttachmentFile => {
-                if let Ok(attachment_file) =
-                    serde_json::from_value::<plugins::sms::SmsAttachmentFile>(body)
-                    && let Some(payload_info) = payload_info
-                {
-                    let connection_tx = connection_tx.clone();
-                    // Spawn so the event loop is not blocked while the
-                    // payload (a photo or video) downloads.
-                    tokio::spawn(async move {
-                        let filename = attachment_file.filename.clone();
-                        match attachment_file.receive(&device, &payload_info).await {
-                            Ok(path) => {
-                                let _ = connection_tx.send(ConnectionEvent::SmsAttachmentReceived(
-                                    (device.device_id.clone(), filename, path),
-                                ));
-                            }
-                            Err(e) => warn!("[sms] attachment receive failed: {}", e),
+            Incoming::SmsAttachmentFile(attachment_file) => {
+                let Some(payload_info) = payload_info else {
+                    return;
+                };
+                // Spawn so the event loop is not blocked while the
+                // payload (a photo or video) downloads.
+                tokio::spawn(async move {
+                    let filename = attachment_file.filename.clone();
+                    match attachment_file.receive(&device, &payload_info).await {
+                        Ok(path) => {
+                            let _ = connection_tx.send(ConnectionEvent::SmsAttachmentReceived((
+                                device.device_id.clone(),
+                                filename,
+                                path,
+                            )));
                         }
+                        Err(e) => warn!("[sms] attachment receive failed: {}", e),
+                    }
+                });
+            }
+            Incoming::SmsMessages(sms_messages) => {
+                info!(
+                    "Received SMS messages packet with {} messages",
+                    sms_messages.messages.len()
+                );
+                sms_messages
+                    .received_packet(device.device_id.clone(), connection_tx)
+                    .await;
+            }
+            Incoming::ContactsUids(ContactsUids { uids }) => {
+                if !uids.is_empty() {
+                    debug!("Requesting vcards for {} UIDs", uids.len());
+                    let packet = ProtocolPacket::from_body(
+                        PacketType::ContactsRequestVcardsByUid,
+                        &ContactsUids { uids },
+                    );
+                    let _ = core_tx.send(CoreEvent::SendPacket {
+                        device: device.device_id.clone(),
+                        packet,
                     });
                 }
             }
-            PacketType::SmsMessages => {
-                debug!("Received SmsMessages packet");
-                if let Ok(sms_messages) =
-                    serde_json::from_value::<plugins::sms::SmsMessages>(body.clone())
-                {
-                    info!(
-                        "Received SMS messages packet with {} messages",
-                        sms_messages.messages.len()
-                    );
-                    debug!(
-                        "Successfully parsed {} SMS messages",
-                        sms_messages.messages.len()
-                    );
-                    sms_messages
-                        .received_packet(device.device_id.clone(), connection_tx)
-                        .await;
-                } else {
-                    warn!("Failed to parse SMS messages packet: {:?}", body);
-                }
-            }
-            PacketType::ContactsResponseUidsTimestamps => {
-                debug!("Received ContactsResponseUidsTimestamps");
-                if let Some(uids_val) = body.get("uids").and_then(|v| v.as_array()) {
-                    let uids: Vec<String> = uids_val
-                        .iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect();
-                    if !uids.is_empty() {
-                        debug!("Requesting vcards for {} UIDs", uids.len());
-                        let packet = ProtocolPacket::new(
-                            PacketType::ContactsRequestVcardsByUid,
-                            serde_json::json!({ "uids": uids }),
-                        );
-                        let _ = core_tx.send(CoreEvent::SendPacket {
-                            device: device.device_id.clone(),
-                            packet,
-                        });
-                    }
-                }
-            }
-            PacketType::ContactsResponseVcards => {
-                debug!("Received ContactsResponseVcards");
-                let mut contacts: std::collections::HashMap<String, String> =
-                    std::collections::HashMap::new();
-                let mut photos: std::collections::HashMap<String, String> =
-                    std::collections::HashMap::new();
-                let mut vcard_count = 0usize;
-                let mut remote_photo_count = 0usize;
-                if let Some(uids_val) = body.get("uids").and_then(|v| v.as_array()) {
-                    for uid_val in uids_val {
-                        if let Some(uid) = uid_val.as_str()
-                            && let Some(vcard_str) = body.get(uid).and_then(|v| v.as_str())
-                        {
-                            vcard_count += 1;
-                            let (name_opt, phones, photo) = parse_vcard(vcard_str);
-                            if let Some(name) = name_opt {
-                                for phone in &phones {
-                                    contacts.insert(phone.clone(), name.clone());
-                                }
-                            }
-                            match photo {
-                                VcardPhoto::Inline(b64) => {
-                                    for phone in &phones {
-                                        photos.insert(phone.clone(), b64.clone());
-                                    }
-                                }
-                                VcardPhoto::Remote(url) => {
-                                    remote_photo_count += 1;
-                                    debug!(
-                                        "[contacts] photo referenced by remote URL, not fetched: {}",
-                                        url
-                                    );
-                                }
-                                VcardPhoto::Unrecognized | VcardPhoto::None => {}
-                            }
-                        }
-                    }
-                }
-                debug!("Parsed {} phone->name contact entries", contacts.len());
-                debug!(
-                    "[contacts] {} vcards: {} photos decoded inline, {} referenced remote URLs (not fetched)",
-                    vcard_count,
-                    photos.len(),
-                    remote_photo_count
-                );
+            Incoming::ContactsVcards(vcards) => {
+                let (contacts, photos) = vcards.contacts();
                 if !contacts.is_empty() {
                     let _ = connection_tx.send(ConnectionEvent::ContactsReceived((
                         device.device_id.clone(),
@@ -255,187 +276,122 @@ impl PluginRegistry {
                     )));
                 }
                 if !photos.is_empty() {
-                    debug!("Parsed {} contact photos", photos.len());
                     let _ = connection_tx.send(ConnectionEvent::ContactPhotosReceived(photos));
                 }
             }
-            PacketType::Clipboard => {
-                if let Ok(clipboard) = serde_json::from_value::<Clipboard>(body) {
-                    clipboard.received_packet(connection_tx).await;
-                }
+            Incoming::Clipboard(clipboard) => clipboard.received_packet(connection_tx).await,
+            Incoming::ClipboardConnect(clipboard) => {
+                // The service owns the local clipboard timestamp and makes
+                // the same new-enough decision as upstream KDE Connect.
+                clipboard.received_connect_packet(connection_tx).await;
             }
-            PacketType::ConnectivityReport => {
-                if let Ok(connectivity_rep) = serde_json::from_value::<ConnectivityReport>(body) {
-                    connectivity_rep
-                        .received_packet(device.device_id.clone(), connection_tx)
-                        .await;
-                }
+            Incoming::ConnectivityReport(report) => {
+                report
+                    .received_packet(device.device_id.clone(), connection_tx)
+                    .await;
             }
-            PacketType::ClipboardConnect => {
-                if let Ok(clipboard) = serde_json::from_value::<Clipboard>(body) {
-                    // The service owns the local clipboard timestamp and makes
-                    // the same new-enough decision as upstream KDE Connect.
-                    clipboard.received_connect_packet(connection_tx).await;
-                }
-            }
-            PacketType::MousePadKeyboardState => {
-                if let Ok(keyboard_state) =
-                    serde_json::from_value::<plugins::mousepad::KeyboardState>(body)
+            Incoming::Mpris(mpris_packet) => {
+                debug!("Received MPRIS packet: {:?}", mpris_packet);
+                if let Mpris::TransferringArt {
+                    ref player,
+                    ref album_art_url,
+                    transferring_album_art: true,
+                } = mpris_packet
+                    && let Some(info) = payload_info
                 {
-                    debug!("{:?}", keyboard_state);
-                }
-            }
-            PacketType::Mpris => {
-                if let Ok(mpris_packet) = serde_json::from_value::<Mpris>(body) {
-                    debug!("Received MPRIS packet: {:?}", mpris_packet);
-
-                    if let Mpris::TransferringArt {
-                        ref player,
-                        ref album_art_url,
-                        transferring_album_art: true,
-                    } = mpris_packet
-                        && let Some(info) = payload_info
-                    {
-                        let device = device.clone();
-                        let player = player.clone();
-                        let album_art_url = album_art_url.clone();
-                        let art_tx = mpris_connection_tx.clone();
-                        let app_tx = connection_tx.clone();
-                        tokio::spawn(async move {
-                            match plugins::mpris::download_album_art(
-                                &device,
-                                &player,
-                                &album_art_url,
-                                &info,
-                            )
-                            .await
-                            {
-                                Ok(local_path) => {
-                                    let ready = Mpris::TransferringArt {
-                                        player,
-                                        album_art_url: local_path,
-                                        transferring_album_art: false,
-                                    };
-                                    let ready =
-                                        ConnectionEvent::Mpris((device.device_id.clone(), ready));
-                                    let _ = app_tx.send(ready.clone());
-                                    let _ = art_tx.send(ready);
-                                }
-                                Err(e) => warn!("[mpris] album art download failed: {}", e),
-                            }
-                        });
-                    }
-
-                    let mpris_event =
-                        ConnectionEvent::Mpris((device.device_id.clone(), mpris_packet));
-                    let _ = connection_tx.send(mpris_event.clone());
-                    let _ = mpris_connection_tx.send(mpris_event);
-                }
-            }
-            PacketType::MprisRequest => {
-                if let Ok(mpris_request) = serde_json::from_value::<MprisRequest>(body) {
-                    mpris_request.received_packet(&device, core_tx).await;
-                }
-            }
-            PacketType::Notification => {
-                // No body in logs: notifications carry message text.
-                debug!("Received notification packet");
-                if let Ok(notification) =
-                    serde_json::from_value::<plugins::notification::Notification>(body)
-                {
-                    let payload = payload_info.zip(packet.payload_size);
-                    notification
-                        .received_packet(&device, payload, connection_tx)
-                        .await;
-                }
-            }
-            PacketType::Ping => {
-                if let Ok(ping) = serde_json::from_value::<plugins::ping::Ping>(body) {
-                    ping.received_packet(&device, core_tx).await;
-                }
-            }
-            PacketType::RunCommand => {
-                if let Ok(run_command) =
-                    serde_json::from_value::<plugins::run_command::RunCommand>(body)
-                {
-                    run_command.received_packet(&device, connection_tx).await;
-                }
-            }
-            PacketType::RunCommandRequest => {
-                if let Ok(run_command_request) =
-                    serde_json::from_value::<plugins::run_command::RunCommandRequest>(body)
-                {
-                    run_command_request.received_packet(&device, core_tx).await;
-                }
-            }
-            PacketType::ShareRequest => {
-                if let Ok(share_request) =
-                    serde_json::from_value::<plugins::share::ShareRequest>(body)
-                {
-                    // Spawn so the event loop is not blocked during the
-                    // notification dialog wait + network payload download.
+                    let device = device.clone();
+                    let player = player.clone();
+                    let album_art_url = album_art_url.clone();
+                    let art_tx = mpris_connection_tx.clone();
+                    let app_tx = connection_tx.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = share_request
-                            .receive_share(
-                                &device,
-                                payload_info.as_ref(),
-                                packet.payload_size,
-                                connection_tx,
-                            )
-                            .await
+                        match plugins::mpris::download_album_art(
+                            &device,
+                            &player,
+                            &album_art_url,
+                            &info,
+                        )
+                        .await
                         {
-                            warn!("[share] receive_share failed: {}", e);
+                            Ok(local_path) => {
+                                let ready = Mpris::TransferringArt {
+                                    player,
+                                    album_art_url: local_path,
+                                    transferring_album_art: false,
+                                };
+                                let ready =
+                                    ConnectionEvent::Mpris((device.device_id.clone(), ready));
+                                let _ = app_tx.send(ready.clone());
+                                let _ = art_tx.send(ready);
+                            }
+                            Err(e) => warn!("[mpris] album art download failed: {}", e),
                         }
                     });
                 }
+
+                let mpris_event = ConnectionEvent::Mpris((device.device_id.clone(), mpris_packet));
+                let _ = connection_tx.send(mpris_event.clone());
+                let _ = mpris_connection_tx.send(mpris_event);
             }
-            PacketType::SystemVolumeRequest => {
-                #[cfg(target_os = "linux")]
-                if let Ok(req) =
-                    serde_json::from_value::<plugins::systemvolume::SystemVolumeRequest>(body)
-                {
-                    req.handle(&device).await;
-                }
+            Incoming::MprisRequest(request) => {
+                request.received_packet(&device, core_tx, &self.art).await;
             }
-            PacketType::Sftp => {
-                if let Ok(info) = serde_json::from_value::<SftpInfo>(body) {
-                    let device_id = device.device_id.clone();
-                    let device_name = device.name.clone();
-                    let connection_tx = connection_tx.clone();
-                    tokio::spawn(async move {
-                        match info.browse(&device_id.0, &device_name).await {
-                            Ok(_) => {
-                                let _ = connection_tx.send(ConnectionEvent::SftpMountStateChanged(
-                                    (device_id, true),
-                                ));
-                            }
-                            Err(e) => {
-                                warn!("[sftp] browse failed: {}", e);
-                                let _ = connection_tx.send(ConnectionEvent::SftpBrowseFailed((
-                                    device_id,
-                                    e.to_string(),
-                                )));
-                            }
+            Incoming::Notification(notification) => {
+                let payload = payload_info.zip(payload_size);
+                notification
+                    .received_packet(&device, payload, connection_tx)
+                    .await;
+            }
+            Incoming::Ping(ping) => ping.received_packet(&device, core_tx).await,
+            Incoming::RunCommand(run_command) => {
+                run_command.received_packet(&device, connection_tx).await;
+            }
+            Incoming::RunCommandRequest(request) => request.received_packet(&device, core_tx).await,
+            Incoming::Share(share_request) => {
+                // Spawn so the event loop is not blocked during the
+                // notification dialog wait + network payload download.
+                let transfers = self.transfers.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = share_request
+                        .receive_share(
+                            &device,
+                            payload_info.as_ref(),
+                            payload_size,
+                            connection_tx,
+                            &transfers,
+                        )
+                        .await
+                    {
+                        warn!("[share] receive_share failed: {}", e);
+                    }
+                });
+            }
+            #[cfg(target_os = "linux")]
+            Incoming::SystemVolumeRequest(request) => {
+                request.handle(&device, self.volume.get(&device.device_id));
+            }
+            Incoming::Sftp(info) => {
+                let device_id = device.device_id.clone();
+                let device_name = device.name.clone();
+                let mounts = self.mounts.clone();
+                tokio::spawn(async move {
+                    match info.browse(&mounts, &device_id.0, &device_name).await {
+                        Ok(_) => {
+                            let _ = connection_tx
+                                .send(ConnectionEvent::SftpMountStateChanged((device_id, true)));
                         }
-                    });
-                } else {
-                    warn!("[sftp] failed to parse kdeconnect.sftp packet");
-                }
+                        Err(e) => {
+                            warn!("[sftp] browse failed: {}", e);
+                            let _ = connection_tx.send(ConnectionEvent::SftpBrowseFailed((
+                                device_id,
+                                e.to_string(),
+                            )));
+                        }
+                    }
+                });
             }
-            PacketType::Telephony => {
-                if let Ok(pkt) = serde_json::from_value::<TelephonyPacket>(body) {
-                    pkt.received_packet(&device, core_tx).await;
-                }
-            }
-            PacketType::TelephonyRequestMute => {
-                debug!("TelephonyRequestMute received — no action needed on desktop");
-            }
-            _ => {
-                debug!(
-                    "No plugin found to handle packet type: {:?}",
-                    packet.packet_type
-                );
-            }
+            Incoming::Telephony(pkt) => pkt.received_packet(&device, self.call.as_ref()).await,
+            Incoming::Ignored => debug!("[dispatch] no handler for {packet_type:?}"),
         }
     }
 
@@ -446,28 +402,20 @@ impl PluginRegistry {
     /// background task so the event loop is never blocked.
     pub async fn send_payload(
         &self,
-        mut packet: ProtocolPacket,
-        device_writer: &mpsc::UnboundedSender<ProtocolPacket>,
+        mut packet: crate::Sendable,
+        device_writer: &mpsc::UnboundedSender<crate::Sendable>,
         mut payload: impl AsyncRead + Sync + Send + Unpin + 'static,
         payload_size: u64,
         mut progress: Option<FileTransfer>,
     ) {
         let prepared: anyhow::Result<_> = async {
-            anyhow::ensure!(
-                matches!(
-                    packet.packet_type,
-                    PacketType::Mpris | PacketType::ShareRequest
-                ),
-                "Unsupported payload packet"
-            );
             let server_config = crate::global_config()?.key_store.server_config.clone();
             let listener = prepare_listener_for_payload()
                 .await
                 .map_err(anyhow::Error::msg)?;
-            packet.payload_transfer_info = Some(PacketPayloadTransferInfo {
-                port: listener.local_addr()?.port(),
-            });
-            packet.payload_size = Some(payload_size);
+            let port = listener.local_addr()?.port();
+            // The gate checked the packet type; the transfer fields are filled in here.
+            packet.set_payload(PacketPayloadTransferInfo { port }, payload_size);
             device_writer.send(packet)?;
             Ok((listener, server_config))
         }
@@ -485,7 +433,8 @@ impl PluginRegistry {
         };
 
         tokio::spawn(async move {
-            let result: anyhow::Result<()> = async {
+            let cancel = progress.as_ref().map(FileTransfer::cancel_signal);
+            let work = async {
                 let (incoming, _) =
                     tokio::time::timeout(std::time::Duration::from_secs(30), listener.accept())
                         .await??;
@@ -501,8 +450,11 @@ impl PluginRegistry {
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(3), stream.shutdown())
                     .await;
                 Ok(())
-            }
-            .await;
+            };
+            let result: anyhow::Result<()> = match cancel {
+                Some(cancel) => until_cancelled(cancel, work).await,
+                None => work.await,
+            };
             if let Some(progress) = &mut progress {
                 progress.finish(&result);
             }
@@ -510,35 +462,6 @@ impl PluginRegistry {
                 warn!("[payload] transfer failed: {error}");
             }
         });
-    }
-
-    pub async fn send(
-        &self,
-        device: Device,
-        packet: ProtocolPacket,
-        core_tx: mpsc::UnboundedSender<CoreEvent>,
-    ) {
-        let body = packet.body.clone();
-        let core_event = core_tx;
-
-        match packet.packet_type {
-            PacketType::Ping => {
-                if let Ok(ping) = serde_json::from_value::<plugins::ping::Ping>(body) {
-                    ping.send_packet(&device, core_event).await;
-                }
-            }
-            PacketType::MprisRequest => {
-                if let Ok(mpris_request) = serde_json::from_value::<MprisRequest>(body) {
-                    mpris_request.send_packet(&device, core_event).await;
-                }
-            }
-            _ => {
-                warn!(
-                    "No plugin found to handle packet type: {:?}",
-                    packet.packet_type
-                );
-            }
-        }
     }
 }
 
@@ -633,7 +556,7 @@ fn extract_vcard_photo(prop_upper: &str, value: &str) -> VcardPhoto {
 
     let value_trim = value.trim();
     if value_trim.starts_with("http://") || value_trim.starts_with("https://") {
-        return VcardPhoto::Remote(value_trim.to_string());
+        return VcardPhoto::Remote;
     }
 
     if !value_trim.is_empty() {
@@ -649,7 +572,7 @@ fn extract_vcard_photo(prop_upper: &str, value: &str) -> VcardPhoto {
 
 enum VcardPhoto {
     Inline(String),
-    Remote(String),
+    Remote,
     Unrecognized,
     None,
 }
@@ -701,4 +624,130 @@ fn parse_vcard(content: &str) -> (Option<String>, Vec<String>, VcardPhoto) {
     }
 
     (name, phones, photo)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn bodies_decode_into_their_plugin_type() {
+        let battery = json!({ "currentCharge": 42, "isCharging": true, "thresholdEvent": 0 });
+        assert!(matches!(
+            Incoming::decode(&PacketType::Battery, battery),
+            Ok(Incoming::Battery(Battery {
+                charge: 42,
+                is_charging: true,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            Incoming::decode(&PacketType::Ping, json!({})),
+            Ok(Incoming::Ping(Ping { message: None }))
+        ));
+        assert!(matches!(
+            Incoming::decode(&PacketType::Pair, json!({ "pair": true })),
+            Ok(Incoming::Ignored)
+        ));
+        assert!(matches!(
+            Incoming::decode(&PacketType::Unknown("kdeconnect.x".into()), json!(1)),
+            Ok(Incoming::Ignored)
+        ));
+    }
+
+    #[test]
+    fn a_malformed_body_is_an_error_not_a_silent_drop() {
+        let wrong = json!({ "currentCharge": "full", "isCharging": true, "thresholdEvent": 0 });
+        assert!(Incoming::decode(&PacketType::Battery, wrong).is_err());
+    }
+
+    #[test]
+    fn contacts_bodies_keep_android_shape() {
+        let uids = json!({ "uids": ["1", "2"], "1": 1700000000, "2": 1700000001 });
+        let Ok(Incoming::ContactsUids(ContactsUids { uids })) =
+            Incoming::decode(&PacketType::ContactsResponseUidsTimestamps, uids)
+        else {
+            panic!("uids did not decode");
+        };
+        assert_eq!(uids, ["1", "2"]);
+        assert_eq!(
+            serde_json::to_value(ContactsUids { uids }).unwrap(),
+            json!({ "uids": ["1", "2"] })
+        );
+
+        let card = "BEGIN:VCARD\nFN:Ada\nTEL:+62 811\nEND:VCARD";
+        let vcards = json!({ "uids": ["1", "9"], "1": card });
+        let Ok(Incoming::ContactsVcards(vcards)) =
+            Incoming::decode(&PacketType::ContactsResponseVcards, vcards)
+        else {
+            panic!("vcards did not decode");
+        };
+        let (contacts, photos) = vcards.contacts();
+        assert_eq!(contacts.len(), 1, "{contacts:?}");
+        assert_eq!(contacts.values().next().map(String::as_str), Some("Ada"));
+        assert!(photos.is_empty());
+    }
+
+    /// Each outgoing body serializes to the JSON the old `json!` code sent.
+    #[test]
+    fn outgoing_bodies_keep_the_wire_shape() {
+        use plugins::{
+            notification::{NotificationAction, NotificationReply, NotificationRequest},
+            run_command::RunCommandRequest,
+            sftp::SftpRequest,
+            sms::SmsSend,
+        };
+        fn wire(body: impl Serialize) -> serde_json::Value {
+            serde_json::to_value(body).unwrap()
+        }
+        assert_eq!(
+            wire(NotificationRequest::All(true)),
+            json!({ "request": true })
+        );
+        assert_eq!(
+            wire(NotificationRequest::Dismiss("n1".into())),
+            json!({ "cancel": "n1" })
+        );
+        assert_eq!(
+            wire(NotificationReply {
+                request_reply_id: "r".into(),
+                message: "hi".into()
+            }),
+            json!({ "requestReplyId": "r", "message": "hi" })
+        );
+        assert_eq!(
+            wire(NotificationAction {
+                key: "k".into(),
+                action: "Reply".into()
+            }),
+            json!({ "key": "k", "action": "Reply" })
+        );
+        assert_eq!(
+            wire(SmsSend::new("+62", "hi")),
+            json!({ "sendSms": true, "addresses": [{ "address": "+62" }], "messageBody": "hi", "version": 2 })
+        );
+        assert_eq!(
+            wire(SftpRequest {
+                start_browsing: true
+            }),
+            json!({ "startBrowsing": true })
+        );
+        assert_eq!(
+            wire(RunCommandRequest {
+                key: Some("k".into()),
+                ..Default::default()
+            }),
+            json!({ "key": "k" })
+        );
+        assert_eq!(
+            wire(Clipboard {
+                content: "c".into(),
+                timestamp: None
+            }),
+            json!({ "content": "c" })
+        );
+        assert_eq!(ProtocolPacket::empty(PacketType::Ping).body, json!({}));
+    }
 }

@@ -55,3 +55,34 @@ impl Battery {
         )));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_battery_packet_round_trips() {
+        let body =
+            serde_json::json!({ "currentCharge": 15, "isCharging": false, "thresholdEvent": 1 });
+        let battery: Battery = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(
+            battery,
+            Battery {
+                charge: 15,
+                is_charging: false,
+                under_threshold: true
+            }
+        );
+        assert_eq!(serde_json::to_value(battery).unwrap(), body);
+    }
+
+    #[test]
+    fn out_of_range_values_are_rejected() {
+        let threshold =
+            serde_json::json!({ "currentCharge": 50, "isCharging": true, "thresholdEvent": 2 });
+        assert!(serde_json::from_value::<Battery>(threshold).is_err());
+        let charge =
+            serde_json::json!({ "currentCharge": 300, "isCharging": true, "thresholdEvent": 0 });
+        assert!(serde_json::from_value::<Battery>(charge).is_err(), "u8");
+    }
+}

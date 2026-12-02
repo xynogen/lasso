@@ -1,8 +1,13 @@
 use kdeconnect_core::{
-    PacketType,
+    PacketType, ProtocolPacket,
     device::DeviceId,
     event::AppEvent,
-    plugins::mpris::{MprisAction, MprisLoopStatus, MprisRequest},
+    plugins::{
+        clipboard::Clipboard,
+        mpris::{MprisAction, MprisLoopStatus, MprisRequest},
+        run_command::RunCommandRequest,
+        sftp::SftpRequest,
+    },
 };
 use std::sync::Arc;
 
@@ -30,17 +35,21 @@ fn device_action(
             engine,
             packet(
                 device,
-                PacketType::FindMyPhoneRequest,
-                serde_json::json!({}),
+                ProtocolPacket::empty(PacketType::FindMyPhoneRequest),
             ),
         ),
         DeviceAction::Clipboard => match desktop.clipboard_text() {
-            Ok(text) => send(
+            Ok(content) => send(
                 engine,
                 packet(
                     device,
-                    PacketType::Clipboard,
-                    serde_json::json!({ "content": text }),
+                    ProtocolPacket::from_body(
+                        PacketType::Clipboard,
+                        &Clipboard {
+                            content,
+                            timestamp: None,
+                        },
+                    ),
                 ),
             ),
             Err(why) => ui.set_preview_feedback(why.into()),
@@ -61,8 +70,12 @@ fn device_action(
             engine,
             packet(
                 device,
-                PacketType::SftpRequest,
-                serde_json::json!({ "startBrowsing": true }),
+                ProtocolPacket::from_body(
+                    PacketType::SftpRequest,
+                    &SftpRequest {
+                        start_browsing: true,
+                    },
+                ),
             ),
         ),
         DeviceAction::Unpair => send(engine, AppEvent::Unpair(device)),
@@ -197,8 +210,13 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
             &e,
             packet(
                 device,
-                PacketType::RunCommandRequest,
-                serde_json::json!({ "key": key.as_str() }),
+                ProtocolPacket::from_body(
+                    PacketType::RunCommandRequest,
+                    &RunCommandRequest {
+                        key: Some(key.to_string()),
+                        ..Default::default()
+                    },
+                ),
             ),
         );
     });
@@ -217,6 +235,25 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
     bind_file_drop(ui, engine.clone());
     bind_notifications(ui, &engine);
     bind_messages(ui, &engine);
+    ui.on_cancel_transfer({
+        let engine = engine.clone();
+        move |id| send(&engine, AppEvent::CancelTransfer(id.to_string()))
+    });
+    let weak = ui.as_weak();
+    ui.on_clear_transfer(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        with_shared(|s| {
+            // Only a finished row; a running one is cancelled first.
+            s.state
+                .transfers
+                .retain(|t| t.transfer_id != id.as_str() || t.state == "transferring");
+            let changed = state::Changed {
+                transfers: true,
+                ..Default::default()
+            };
+            refresh(&ui, &s.state, &changed);
+        });
+    });
     let weak = ui.as_weak();
     ui.on_open_folder(move |path| {
         let weak = weak.clone();

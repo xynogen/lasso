@@ -76,3 +76,41 @@ impl ConnectivityReport {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn each_sim_reports_its_network() {
+        let body = serde_json::json!({ "signalStrengths": {
+            "6": { "networkType": "LTE", "signalStrength": 3 },
+            "7": { "networkType": "5G", "signalStrength": 4 }
+        }});
+        let report: ConnectivityReport = serde_json::from_value(body).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        report
+            .received_packet(crate::device::DeviceId("p".into()), tx)
+            .await;
+        let mut seen = Vec::new();
+        while let Ok(ConnectionEvent::StateUpdated((_, DeviceState::Connectivity(n)))) =
+            rx.try_recv()
+        {
+            seen.push(n);
+        }
+        seen.sort();
+        assert_eq!(seen, [("5G".to_owned(), 4), ("LTE".to_owned(), 3)]);
+    }
+
+    #[test]
+    fn display_matches_the_wire_name() {
+        for name in [
+            "GSM", "CDMA", "iDEN", "UMTS", "CDMA2000", "EDGE", "GPRS", "HSPA", "LTE", "5G",
+            "Unknown",
+        ] {
+            let parsed: ConnectivityReportNetworkType =
+                serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(parsed.to_string(), name);
+        }
+    }
+}

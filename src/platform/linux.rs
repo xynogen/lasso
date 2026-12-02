@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use kdeconnect_core::plugins::notification::LASSO_TOAST_HINT;
+
 use zbus::{
     blocking::{Connection, MessageIterator},
     message::Type,
@@ -103,6 +105,7 @@ fn track(player: &mpris::Player) -> Track {
         .unwrap_or_default();
     Track {
         id: player.bus_name().into(),
+        player: player.identity().into(),
         title: meta
             .as_ref()
             .and_then(|m| m.title())
@@ -226,6 +229,9 @@ fn monitor(on_notify: &(dyn Fn(Notify) -> bool + Send)) -> zbus::Result<()> {
         let Ok(args) = message.body().deserialize::<NotifyArgs>() else {
             continue;
         };
+        if args.6.contains_key(LASSO_TOAST_HINT) {
+            continue;
+        }
         let notify = Notify {
             app_name: args.0,
             replaces_id: args.1,

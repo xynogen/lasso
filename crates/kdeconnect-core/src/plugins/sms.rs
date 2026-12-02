@@ -141,138 +141,41 @@ pub fn attachments_dir(device_id: &str) -> std::path::PathBuf {
         .join("attachments")
 }
 
-/// One outgoing attachment, base64-encoded and ready to embed inline in
-/// the `kdeconnect.sms.request` packet body. Unlike receiving, sending an
-/// attachment needs no separate payload-transfer socket — upstream
-/// kdeconnect-kde's `AttachmentContainer` format embeds it directly in
-/// the packet JSON (confirmed against `smsplugin.h`'s doc comment).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SmsOutgoingAttachment {
-    #[serde(rename = "fileName")]
-    pub file_name: String,
-    #[serde(rename = "base64EncodedFile")]
-    pub base64_encoded_file: String,
-    #[serde(rename = "mimeType")]
-    pub mime_type: String,
+/// Outgoing `kdeconnect.sms.request`: send one text message.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsSend {
+    pub send_sms: bool,
+    pub addresses: Vec<SmsAddress>,
+    pub message_body: String,
+    pub version: u32,
 }
 
-impl SmsOutgoingAttachment {
-    /// Reads and base64-encodes a file from disk for sending.
-    pub async fn from_path(path: &std::path::Path) -> anyhow::Result<Self> {
-        use base64::{Engine as _, engine::general_purpose};
-
-        let bytes = tokio::fs::read(path).await?;
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "attachment".to_string());
-
-        Ok(Self {
-            file_name,
-            base64_encoded_file: general_purpose::STANDARD.encode(&bytes),
-            mime_type: guess_mime_type(path),
-        })
-    }
-}
-
-/// Minimal extension-based MIME guess covering the types phones actually
-/// attach to MMS (images/video/audio). A dedicated crate would be
-/// overkill for this — falls back to a generic binary type for anything
-/// unrecognized. Public so callers building a local preview (e.g. the
-/// just-sent attachment echo) can guess the same way without duplicating
-/// the match list.
-pub fn guess_mime_type(path: &std::path::Path) -> String {
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-
-    match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "mp4" => "video/mp4",
-        "3gp" => "video/3gpp",
-        "mkv" => "video/x-matroska",
-        "mov" => "video/quicktime",
-        "mp3" => "audio/mpeg",
-        "ogg" => "audio/ogg",
-        "amr" => "audio/amr",
-        "wav" => "audio/wav",
-        _ => "application/octet-stream",
-    }
-    .to_string()
-}
-
-/// Builds the outgoing `kdeconnect.sms.request` packet, encoding any
-/// attachments inline. Shared by both the varlink and D-Bus `SendSms`
-/// handlers so the encoding logic isn't duplicated between them.
-/// Attachments that fail to read are skipped (logged), not fatal — the
-/// rest of the message still sends.
-pub async fn build_send_packet(
-    phone_number: &str,
-    message: &str,
-    attachment_paths: &[String],
-) -> crate::protocol::ProtocolPacket {
-    let mut attachments = Vec::with_capacity(attachment_paths.len());
-    for path in attachment_paths {
-        match SmsOutgoingAttachment::from_path(std::path::Path::new(path)).await {
-            Ok(a) => attachments.push(a),
-            Err(e) => tracing::warn!("[sms] failed to read attachment '{}': {}", path, e),
+impl SmsSend {
+    pub fn new(number: &str, text: &str) -> Self {
+        Self {
+            send_sms: true,
+            addresses: vec![SmsAddress {
+                address: number.to_owned(),
+            }],
+            message_body: text.to_owned(),
+            version: 2,
         }
     }
-
-    let mut body = serde_json::json!({
-        "sendSms": true,
-        "addresses": [{ "address": phone_number }],
-        "messageBody": message,
-        "version": 2,
-    });
-
-    if !attachments.is_empty() {
-        body["attachments"] = serde_json::to_value(attachments).unwrap_or_default();
-    }
-
-    crate::protocol::ProtocolPacket::new(crate::protocol::PacketType::SmsRequest, body)
 }
 
-/// True if any conversation in `messages_json` has a message newer than
-/// what's recorded as "seen" for its thread in `last_seen` — or, for a
-/// thread with no entry in `last_seen` at all (never opened in any
-/// session), true if the phone itself reports any message in it unread.
-///
-/// Shared by both the SMS window (which also tracks read state live,
-/// in-memory, while a thread is open) and the panel applet (which only
-/// needs this one summary bool for its unread badge) so the grouping
-/// logic isn't duplicated between the two processes.
-pub fn has_unread(messages_json: &str, last_seen: &std::collections::HashMap<String, i64>) -> bool {
-    let Ok(data) = serde_json::from_str::<SmsMessages>(messages_json) else {
-        return false;
-    };
-
-    let mut latest_by_thread: std::collections::HashMap<i64, (i64, bool)> =
-        std::collections::HashMap::new();
-    for msg in &data.messages {
-        let entry = latest_by_thread
-            .entry(msg.thread_id)
-            .or_insert((msg.date, msg.read == 0));
-        if msg.date > entry.0 {
-            *entry = (msg.date, msg.read == 0);
-        } else if msg.date == entry.0 && msg.read == 0 {
-            entry.1 = true;
-        }
-    }
-
-    latest_by_thread
-        .into_iter()
-        .any(
-            |(thread_id, (date, phone_unread))| match last_seen.get(&thread_id.to_string()) {
-                Some(&seen_at) => date > seen_at,
-                None => phone_unread,
-            },
-        )
+/// Outgoing `kdeconnect.sms.request_conversation`: one page of a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsConversationRequest {
+    #[serde(rename = "threadID")]
+    pub thread_id: i64,
+    /// Only messages dated at or before this, newest first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range_start_timestamp: Option<i64>,
+    pub number_to_request: u32,
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

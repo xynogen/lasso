@@ -29,6 +29,8 @@ pub enum CoreEvent {
         device: DeviceId,
         packet: ProtocolPacket,
     },
+    /// To every connected device. The outgoing gate still applies per device.
+    Broadcast(ProtocolPacket),
 
     SendPaylod {
         device: DeviceId,
@@ -55,6 +57,8 @@ pub enum AppEvent {
     Ping((DeviceId, String)),
     Unpair(DeviceId),
     SendFiles((DeviceId, Vec<String>)),
+    /// Stop a running upload or download, by `TransferInfo::transfer_id`.
+    CancelTransfer(String),
     MprisAction((DeviceId, String, MprisAction)),
     SendMprisRequest((DeviceId, MprisRequest)),
     SendPacket(DeviceId, ProtocolPacket),
@@ -67,9 +71,18 @@ pub enum AppEvent {
     PushLocalCommands(DeviceId),
     SetPluginEnabled {
         device_id: DeviceId,
-        plugin_id: String,
+        plugin_id: crate::plugin_config::PluginId,
         enabled: bool,
     },
+    /// The cover chosen for a player on this computer (by MPRIS identity), or
+    /// `None` for no cover. The phone is offered exactly this file.
+    LocalArt {
+        player: String,
+        cover: Option<std::path::PathBuf>,
+    },
+    /// Release what outlives the process (sshfs mounts), then reply. The engine
+    /// keeps running; the app exits after the reply.
+    Shutdown(tokio::sync::oneshot::Sender<()>),
 }
 
 #[derive(Debug, Clone)]

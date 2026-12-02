@@ -24,6 +24,8 @@ pub trait Desktop: Send + Sync {
 pub struct Track {
     /// Names the player for `Players::control`.
     pub id: String,
+    /// The player's MPRIS identity ("VLC media player"): the name the phone knows it by.
+    pub player: String,
     pub title: String,
     pub artist: String,
     /// Artist, or the player's name when the track has none.

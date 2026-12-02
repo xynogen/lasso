@@ -48,6 +48,8 @@ export component FilesPane inherits Page {
     in property <int> hovered-files;
     callback action(DeviceAction);
     callback open-folder(string);
+    callback cancel-transfer(string);
+    callback clear-transfer(string);
     PageHeader {
         title: "Files";
         if root.can-browse: TextButton { icon: IconSet.FolderOpen; text: "Browse phone storage"; clicked => { root.action(DeviceAction.browse-storage); } }
@@ -67,7 +69,12 @@ export component FilesPane inherits Page {
         VerticalLayout {
             for t[i] in root.transfers: VerticalLayout {
                 if i > 0: Divider { }
-                TransferRow { item: t; open-folder(path) => { root.open-folder(path); } }
+                TransferRow {
+                    item: t;
+                    open-folder(path) => { root.open-folder(path); }
+                    cancel(id) => { root.cancel-transfer(id); }
+                    clear(id) => { root.clear-transfer(id); }
+                }
             }
         }
     }

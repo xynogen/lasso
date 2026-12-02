@@ -49,14 +49,15 @@ export component LocalPlayer inherits Rectangle {
             border-radius: 6px; background: root.fallback;
             Icon { icon: root.on-phone ? IconSet.Smartphone : IconSet.Monitor; size: 18px; tint: black.transparentize(55%); }
         }
+        // Fixed widths, so a new title or a longer track never moves the slider or buttons.
         VerticalLayout {
-            alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0;
+            alignment: center; spacing: 2px; width: 220px;
             FadeText { text: root.title; font-weight: 600; fade-to: Theme.sidebar; }
             Caption { text: root.subtitle; overflow: elide; }
         }
         if root.length-ms > 0: HorizontalLayout {
-            spacing: 8px; horizontal-stretch: 2; min-width: 120px;
-            Caption { text: root.clock(seek.value); font-size: 12px; vertical-alignment: center; }
+            spacing: 8px; horizontal-stretch: 1;
+            Caption { text: root.clock(seek.value); width: 40px; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
             seek := AccentSlider {
                 horizontal-stretch: 1;
                 y: (parent.height - self.height) / 2;
@@ -69,8 +70,9 @@ export component LocalPlayer inherits Rectangle {
                 value-text: root.clock(self.value) + " of " + root.clock(root.length-ms);
                 committed(v) => { root.seek(round(v)); }
             }
-            Caption { text: root.clock(root.length-ms); font-size: 12px; vertical-alignment: center; }
+            Caption { text: root.clock(root.length-ms); width: 40px; font-size: 12px; vertical-alignment: center; }
         }
+        if root.length-ms <= 0: Rectangle { horizontal-stretch: 1; }
         IconButton { label: "Previous track"; icon: IconSet.SkipBack; size: 20px; y: (parent.height - self.height) / 2; clicked => { root.previous(); } }
         IconButton {
             label: root.playing ? "Pause" : "Play";

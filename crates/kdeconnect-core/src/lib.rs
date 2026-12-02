@@ -2,19 +2,16 @@ use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
 };
-use tokio::{
-    select,
-    sync::{Mutex, mpsc},
-};
+use tokio::{select, sync::mpsc};
 use tracing::{debug, info};
 
 use crate::{
     device::{Device, DeviceId, DeviceManager},
     event::{AppEvent, ConnectionEvent, CoreEvent},
     filetransfer::{FileTransfer, TransferAdapter},
-    pairing::PairingManager,
+    plugin_config::PluginId,
     plugin_interface::PluginRegistry,
-    plugins::{ping::Ping, share::ShareRequest},
+    plugins::{notification::NotificationRequest, ping::Ping, share::ShareRequest},
     protocol::{DeviceFile, Pair},
     transport::{TcpTransport, TransportEvent, UdpTransport},
 };
@@ -44,6 +41,11 @@ pub static GLOBAL_CONFIG: OnceLock<config::Config> = OnceLock::new();
 pub(crate) fn toast() -> notify_rust::Notification {
     #[allow(unused_mut)]
     let mut notification = notify_rust::Notification::new();
+    #[cfg(target_os = "linux")]
+    notification.hint(notify_rust::Hint::CustomInt(
+        plugins::notification::LASSO_TOAST_HINT.into(),
+        1,
+    ));
     #[cfg(windows)]
     notification.app_id(windows_app_id());
     notification
@@ -77,15 +79,11 @@ pub(crate) fn global_config() -> anyhow::Result<&'static config::Config> {
 }
 
 pub struct KdeConnectCore {
-    device_manager: Arc<DeviceManager>,
-    pairing: Arc<PairingManager>,
-    plugin_registry: Arc<PluginRegistry>,
+    device_manager: DeviceManager,
+    plugin_registry: PluginRegistry,
     transport_rx: mpsc::UnboundedReceiver<TransportEvent>,
-    writer_map: Arc<Mutex<HashMap<DeviceId, mpsc::UnboundedSender<ProtocolPacket>>>>,
-    /// Tracks the conn_id of the most recently accepted connection per device.
-    /// A `Disconnected` event whose conn_id doesn't match is from a superseded
-    /// connection and is discarded so it cannot wipe a live writer_map entry.
-    conn_id_map: Arc<Mutex<HashMap<DeviceId, u64>>>,
+    /// The live connection per device. Owned by the event loop, so no lock.
+    links: HashMap<DeviceId, Link>,
     event_tx: mpsc::UnboundedSender<CoreEvent>,
     event_rx: mpsc::UnboundedReceiver<CoreEvent>,
     udp_transport: Arc<UdpTransport>,
@@ -93,30 +91,29 @@ pub struct KdeConnectCore {
     in_rx: mpsc::UnboundedReceiver<AppEvent>,
     conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
     mpris_conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
-    pending_pair: Arc<Mutex<std::collections::HashSet<DeviceId>>>,
+    trust: trust::TrustStore,
 }
 
 impl KdeConnectCore {
-    pub async fn new() -> anyhow::Result<(Self, mpsc::UnboundedReceiver<ConnectionEvent>)> {
+    /// `trust` is the app's `trusted_devices` store; engine and app share its cache.
+    pub async fn new(
+        trust: trust::TrustStore,
+    ) -> anyhow::Result<(Self, mpsc::UnboundedReceiver<ConnectionEvent>)> {
         let (out_tx, in_rx) = mpsc::unbounded_channel();
         let (conn_tx, conn_rx) = mpsc::unbounded_channel();
         let (mpris_conn_tx, mpris_conn_rx) = mpsc::unbounded_channel();
-
-        let plugin_registry = Arc::new(PluginRegistry::new());
 
         let config = config::Config::load().await?;
         let config = GLOBAL_CONFIG.get_or_init(|| config);
 
         let (transport_tx, transport_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let writer_map = Arc::new(Mutex::new(HashMap::new()));
-        let conn_id_map = Arc::new(Mutex::new(HashMap::new()));
 
-        let device_manager = DeviceManager::new(event_tx.clone());
-        let pairing = Arc::new(PairingManager::new(device_manager.clone()));
+        let device_manager = DeviceManager::new(event_tx.clone(), trust.clone());
 
-        let tcp_transport = TcpTransport::new(config, &transport_tx);
-        let udp_transport = Arc::new(UdpTransport::new(config, &transport_tx).await?);
+        let tcp_transport = TcpTransport::new(config, trust.clone(), &transport_tx);
+        let udp_transport =
+            Arc::new(UdpTransport::new(config, trust.clone(), &transport_tx).await?);
 
         tokio::spawn(async move {
             if let Err(e) = tcp_transport.listen().await {
@@ -133,12 +130,10 @@ impl KdeConnectCore {
 
         Ok((
             Self {
-                device_manager: Arc::new(device_manager),
-                pairing,
-                plugin_registry,
+                device_manager,
+                plugin_registry: PluginRegistry::default(),
                 transport_rx,
-                writer_map,
-                conn_id_map,
+                links: HashMap::new(),
                 event_tx,
                 event_rx,
                 udp_transport,
@@ -146,7 +141,7 @@ impl KdeConnectCore {
                 in_rx,
                 conn_tx,
                 mpris_conn_tx,
-                pending_pair: Arc::new(Mutex::new(std::collections::HashSet::new())),
+                trust,
             },
             conn_rx,
         ))
@@ -156,7 +151,12 @@ impl KdeConnectCore {
         info!("Starting KdeConnect event loop");
 
         #[cfg(target_os = "linux")]
-        plugins::mpris::monitor_mpris((*self.device_manager).clone(), self.event_tx.clone());
+        {
+            self.plugin_registry.call = Some(plugins::mpris::monitor_mpris(
+                self.event_tx.clone(),
+                self.plugin_registry.art.clone(),
+            ));
+        }
 
         loop {
             select! {
@@ -188,13 +188,11 @@ impl KdeConnectCore {
         }
     }
 
-    async fn core_events(&self, event: CoreEvent) {
-        let guard = self.writer_map.lock().await;
-
+    async fn core_events(&mut self, event: CoreEvent) {
         match event {
             CoreEvent::PacketReceived { device, packet } => {
                 info!("[core] packet received from device: {}", device);
-                match self.device_manager.get_device(&device).await {
+                match self.device_manager.get_device(&device).cloned() {
                     // As in KDE Connect: only paired devices reach plugins.
                     Some(device_obj)
                         if device_obj.pair_state == crate::device::PairState::Paired =>
@@ -221,60 +219,16 @@ impl KdeConnectCore {
             }
             CoreEvent::DevicePaired((device_id, device)) => {
                 info!("[core] device paired: {}", device_id);
+                self.request_phone_state(&device_id);
 
-                if self
-                    .plugin_registry
-                    .is_plugin_enabled(&device_id.0, "contacts")
-                    .await
-                    && let Some(sender) = guard.get(&device_id)
+                #[cfg(target_os = "linux")]
+                if self.links.contains_key(&device_id)
+                    && self
+                        .plugin_registry
+                        .is_plugin_enabled(&device_id, PluginId::SystemVolume)
                 {
-                    let contacts_pkt = ProtocolPacket::new(
-                        PacketType::ContactsRequestAllUidsTimestamps,
-                        serde_json::json!({}),
-                    );
-                    let _ = sender.send(contacts_pkt);
-                }
-
-                // Bootstrap MPRIS: request the phone's player list so
-                // expose_phone_mpris can register D-Bus proxies for them.
-                if self
-                    .plugin_registry
-                    .is_plugin_enabled(&device_id.0, "mpris")
-                    .await
-                    && let Some(sender) = guard.get(&device_id)
-                {
-                    let mpris_pkt = ProtocolPacket::from_body(
-                        PacketType::MprisRequest,
-                        &crate::plugins::mpris::MprisRequest {
-                            request_player_list: Some(true),
-                            ..Default::default()
-                        },
-                    );
-                    let _ = sender.send(mpris_pkt);
-                }
-
-                if self
-                    .plugin_registry
-                    .is_plugin_enabled(&device_id.0, "notification")
-                    .await
-                    && let Some(sender) = guard.get(&device_id)
-                {
-                    let _ = sender.send(ProtocolPacket::new(
-                        PacketType::NotificationRequest,
-                        serde_json::json!({ "request": true }),
-                    ));
-                }
-
-                if self
-                    .plugin_registry
-                    .is_plugin_enabled(&device_id.0, "sms")
-                    .await
-                    && let Some(sender) = guard.get(&device_id)
-                {
-                    let _ = sender.send(ProtocolPacket::new(
-                        PacketType::SmsRequestConversations,
-                        serde_json::json!({}),
-                    ));
+                    self.plugin_registry
+                        .start_volume(&device_id, self.event_tx.clone());
                 }
 
                 let conn_event = ConnectionEvent::DevicePaired((device_id, device));
@@ -292,10 +246,10 @@ impl KdeConnectCore {
                 let conn_event = ConnectionEvent::PairStateChanged((device_id, pair_state));
                 self.broadcast_conn_event(conn_event);
             }
-            CoreEvent::SendPacket { device, packet } => {
-                info!("[core] sending packet");
-                if let Some(sender) = guard.get(&device) {
-                    let _ = sender.send(packet);
+            CoreEvent::SendPacket { device, packet } => self.send_or_log(&device, packet),
+            CoreEvent::Broadcast(packet) => {
+                for device in self.links.keys() {
+                    self.send_or_log(device, packet.clone());
                 }
             }
             CoreEvent::SendPaylod {
@@ -304,17 +258,19 @@ impl KdeConnectCore {
                 payload,
                 payload_size,
             } => {
+                let (packet, writer) = match self.clear_payload(&device, packet) {
+                    Ok(cleared) => cleared,
+                    Err(e) => {
+                        tracing::warn!("[core] payload not sent: {e}");
+                        return;
+                    }
+                };
                 info!("[core] sending packet w/ payload");
-
-                // crate transfer adapter to get file transfer progress
                 let transfer_adapter =
                     TransferAdapter::new(payload, payload_size, self.conn_tx.clone());
-
-                if let Some(sender) = guard.get(&device) {
-                    self.plugin_registry
-                        .send_payload(packet, sender, transfer_adapter, payload_size, None)
-                        .await;
-                }
+                self.plugin_registry
+                    .send_payload(packet, &writer, transfer_adapter, payload_size, None)
+                    .await;
             }
             CoreEvent::Error(msg) => {
                 tracing::error!("{}", msg);
@@ -322,7 +278,7 @@ impl KdeConnectCore {
         };
     }
 
-    async fn transport_events(&self, event: TransportEvent) {
+    async fn transport_events(&mut self, event: TransportEvent) {
         match event {
             TransportEvent::NewConnection {
                 addr,
@@ -336,13 +292,14 @@ impl KdeConnectCore {
             } => {
                 debug!("[core] new connection from: {}", addr);
 
-                let mut device = Device::new(id.0.clone(), name, addr);
+                let trusted = self.trust.is_trusted(&id);
+                let mut device = Device::new(id.0.clone(), name, addr, trusted);
                 device.device_type = device_type;
                 device.protocol_version = protocol_version;
                 device.certificate = certificate;
-                if device.pair_state == crate::device::PairState::Paired
-                    && let Err(e) = trust::update_info(
-                        &id.0,
+                if trusted
+                    && let Err(e) = self.trust.update_info(
+                        &id,
                         &device.name,
                         &device.device_type,
                         protocol_version,
@@ -351,63 +308,24 @@ impl KdeConnectCore {
                     tracing::warn!("[core] cannot refresh trusted device {}: {e:#}", id);
                 }
 
-                self.device_manager
-                    .add_or_update_device(id.clone(), device.clone())
-                    .await;
+                self.device_manager.add_or_update_device(device.clone());
 
-                // Record this connection's ID before inserting the writer so that
-                // any Disconnected event from a previous connection that arrives
-                // concurrently will see a mismatched conn_id and be dropped.
-                self.conn_id_map.lock().await.insert(id.clone(), conn_id);
-
-                // Always replace — the phone reconnecting means the old connection
-                // is intentionally superseded. Dropping the old write_tx here causes
-                // the old writer task's recv() to return None, ending that task cleanly.
-                self.writer_map.lock().await.insert(id.clone(), write_tx);
-
-                self.pending_pair.lock().await.remove(&id);
+                // Always replace: a reconnect supersedes the old connection. Dropping
+                // the old writer ends its task; its late `Disconnected` carries the old
+                // conn_id and is ignored below.
+                self.links.insert(
+                    id.clone(),
+                    Link {
+                        conn_id,
+                        writer: write_tx,
+                    },
+                );
+                // Load on every connect: with no entry, every plugin counts as on.
+                let disabled = plugin_config::load_disabled_plugins(&id.0).await;
+                self.plugin_registry.set_device_disabled(&id, disabled);
 
                 if device.pair_state == crate::device::PairState::Paired {
-                    let guard = self.writer_map.lock().await;
-                    if let Some(sender) = guard.get(&id) {
-                        if self.plugin_registry.is_plugin_enabled(&id.0, "mpris").await {
-                            let _ = sender.send(ProtocolPacket::from_body(
-                                PacketType::MprisRequest,
-                                &crate::plugins::mpris::MprisRequest {
-                                    request_player_list: Some(true),
-                                    ..Default::default()
-                                },
-                            ));
-                        }
-                        if self
-                            .plugin_registry
-                            .is_plugin_enabled(&id.0, "contacts")
-                            .await
-                        {
-                            let _ = sender.send(ProtocolPacket::new(
-                                PacketType::ContactsRequestAllUidsTimestamps,
-                                serde_json::json!({}),
-                            ));
-                        }
-                        // The phone sends new messages only after this request.
-                        if self.plugin_registry.is_plugin_enabled(&id.0, "sms").await {
-                            let _ = sender.send(ProtocolPacket::new(
-                                PacketType::SmsRequestConversations,
-                                serde_json::json!({}),
-                            ));
-                        }
-                        if self
-                            .plugin_registry
-                            .is_plugin_enabled(&id.0, "notification")
-                            .await
-                        {
-                            let _ = sender.send(ProtocolPacket::new(
-                                PacketType::NotificationRequest,
-                                serde_json::json!({ "request": true }),
-                            ));
-                        }
-                    }
-                    drop(guard);
+                    self.request_phone_state(&id);
                     // Send our local command list so the Android app shows
                     // the Run Command option (requires canAddCommand: true).
                     plugins::run_command::send_command_list(&id, self.event_tx.clone()).await;
@@ -415,10 +333,10 @@ impl KdeConnectCore {
                     #[cfg(target_os = "linux")]
                     if self
                         .plugin_registry
-                        .is_plugin_enabled(&id.0, "systemvolume")
-                        .await
+                        .is_plugin_enabled(&id, PluginId::SystemVolume)
                     {
-                        plugins::systemvolume::on_device_connect(id.clone(), self.event_tx.clone());
+                        self.plugin_registry
+                            .start_volume(&id, self.event_tx.clone());
                     }
                 }
 
@@ -431,25 +349,22 @@ impl KdeConnectCore {
                     Ok(pkt) => {
                         if let PacketType::Pair = pkt.packet_type {
                             if let Ok(pair_body) = serde_json::from_value::<Pair>(pkt.body.clone())
-                                && let Some(device) = self.device_manager.get_device(&id).await
+                                && let Some(device) = self.device_manager.get_device(&id).cloned()
                             {
                                 if !pair_body.pair {
                                     // Phone sent pair:false — either it's unpairing from us, or
                                     // it's a fresh device announcing it doesn't know us yet.
                                     // Fresh discovery announcements leave NotPaired unchanged.
-                                    self.pending_pair.lock().await.remove(&id);
                                     if device.pair_state == crate::device::PairState::Paired {
                                         info!(
                                             "[core] Phone unpairing from us — cleaning up {}",
                                             id
                                         );
-                                        self.device_manager
-                                            .update_pair_state(
-                                                &id,
-                                                crate::device::PairState::NotPaired,
-                                            )
-                                            .await;
-                                        cleanup_device_data(&id.0).await;
+                                        self.device_manager.update_pair_state(
+                                            &id,
+                                            crate::device::PairState::NotPaired,
+                                        );
+                                        self.cleanup_device_data(&id);
                                         let conn_event = ConnectionEvent::PairStateChanged((
                                             id.clone(),
                                             crate::device::PairState::NotPaired,
@@ -458,12 +373,10 @@ impl KdeConnectCore {
                                     } else if device.pair_state
                                         != crate::device::PairState::NotPaired
                                     {
-                                        self.device_manager
-                                            .update_pair_state(
-                                                &id,
-                                                crate::device::PairState::NotPaired,
-                                            )
-                                            .await;
+                                        self.device_manager.update_pair_state(
+                                            &id,
+                                            crate::device::PairState::NotPaired,
+                                        );
                                     } else {
                                         info!(
                                             "[core] pair:false from {} — device not paired, ignoring",
@@ -471,17 +384,10 @@ impl KdeConnectCore {
                                         );
                                     }
                                 } else {
-                                    let device_name = device.name.clone();
-                                    let device_id_clone = id.clone();
-                                    let is_new_request = self
-                                        .pairing
-                                        .handle_pair_request(device, pkt)
-                                        .await
-                                        .unwrap_or(false);
-                                    if is_new_request {
+                                    if pairing::handle_pair_request(&mut self.device_manager, &id) {
                                         let ev = ConnectionEvent::PairingRequested((
-                                            device_id_clone,
-                                            device_name,
+                                            id.clone(),
+                                            device.name,
                                         ));
                                         self.broadcast_conn_event(ev);
                                     }
@@ -503,22 +409,10 @@ impl KdeConnectCore {
                 }
             }
             TransportEvent::Disconnected { id, conn_id } => {
-                // Check whether this disconnect belongs to the connection that is
-                // currently live for this device. If conn_id_map holds a *different*
-                // (higher) ID, a newer connection has already taken over and this
-                // event is stale — dropping it avoids wiping the live writer entry.
-                let is_current = {
-                    let guard = self.conn_id_map.lock().await;
-                    guard
-                        .get(&id)
-                        .map(|&current| current == conn_id)
-                        // No entry means we never registered this connection (e.g. a
-                        // Disconnected that raced ahead of its NewConnection). Treat as
-                        // current so cleanup still runs if the writer entry somehow exists.
-                        .unwrap_or(true)
-                };
-
-                if !is_current {
+                // A different conn_id means a newer connection already took over; this
+                // event is stale and must not remove the live link. No link at all is
+                // treated as current, so cleanup still runs.
+                if is_stale(self.links.get(&id), conn_id) {
                     info!(
                         "[core] stale Disconnected for {} (conn_id {} != current) — ignoring",
                         id, conn_id
@@ -526,8 +420,8 @@ impl KdeConnectCore {
                     return;
                 }
 
-                self.writer_map.lock().await.remove(&id);
-                self.conn_id_map.lock().await.remove(&id);
+                self.links.remove(&id);
+                self.plugin_registry.device_gone(&id);
                 info!("[core] removed dead connection for {}", id);
                 self.broadcast_conn_event(ConnectionEvent::Disconnected(id));
             }
@@ -540,11 +434,30 @@ impl KdeConnectCore {
         }
     }
 
-    async fn kde_events(&self, event: AppEvent) {
-        let mut guard = self.writer_map.lock().await;
-
+    async fn kde_events(&mut self, event: AppEvent) {
         match event {
             AppEvent::Broadcasting => self.announce(crate::transport::BROADCAST_ADDR).await,
+            AppEvent::LocalArt { player, cover } => {
+                if self.plugin_registry.art.set(&player, cover.as_deref()) {
+                    // The phone may already hold this player's status: send it the new URL.
+                    #[cfg(target_os = "linux")]
+                    if let Ok(info) =
+                        plugins::mpris::MprisPlayer::new(Some(&player), &self.plugin_registry.art)
+                    {
+                        let packet = ProtocolPacket::from_body(
+                            PacketType::Mpris,
+                            &plugins::mpris::Mpris::Info(info),
+                        );
+                        for device in self.links.keys() {
+                            self.send_or_log(device, packet.clone());
+                        }
+                    }
+                }
+            }
+            AppEvent::Shutdown(done) => {
+                plugins::sftp::unmount_all(&self.plugin_registry.mounts).await;
+                let _ = done.send(());
+            }
             AppEvent::Scan(on) => {
                 self.udp_transport.set_discovering(on);
                 if on {
@@ -558,50 +471,23 @@ impl KdeConnectCore {
             }
             AppEvent::Pair(device_id) => {
                 info!("frontend sent pair event to device: {}", device_id);
-                Self::send_pair_packet(&guard, &device_id, true);
+                self.send_pair_packet(&device_id, true);
                 self.device_manager
-                    .update_pair_state(&device_id, crate::device::PairState::Requesting)
-                    .await;
+                    .update_pair_state(&device_id, crate::device::PairState::Requesting);
             }
             AppEvent::Ping((device_id, msg)) => {
                 info!("frontend sent ping event to device: {}", device_id);
-                let pkt = ProtocolPacket::from_body(PacketType::Ping, &Ping { message: Some(msg) });
-                if let Some(device) = self.device_manager.get_device(&device_id).await {
-                    self.plugin_registry
-                        .send(device.clone(), pkt, self.event_tx.clone())
-                        .await;
-                };
+                let packet =
+                    ProtocolPacket::from_body(PacketType::Ping, &Ping { message: Some(msg) });
+                self.queue(device_id, packet);
             }
             AppEvent::SendPacket(device_id, packet) => {
                 info!("Sending packet to device: {}", device_id);
-                if let Some(sender) = guard.get(&device_id) {
-                    let _ = sender.send(packet);
-                } else {
-                    debug!(
-                        "No sender for device {} — available: {:?}",
-                        device_id,
-                        guard.keys().collect::<Vec<_>>()
-                    );
-                }
+                self.send_or_log(&device_id, packet);
             }
             AppEvent::SendPacketWithReply(device_id, packet, reply) => {
                 info!("Sending acknowledged packet to device: {}", device_id);
-                let result = if let Some(plugin_id) =
-                    crate::plugin_interface::packet_plugin_id(&packet.packet_type)
-                    && !self
-                        .plugin_registry
-                        .is_plugin_enabled(&device_id.0, plugin_id)
-                        .await
-                {
-                    Err(format!("Plugin '{plugin_id}' is disabled for {device_id}"))
-                } else if let Some(sender) = guard.get(&device_id) {
-                    sender
-                        .send(packet)
-                        .map_err(|_| format!("Connection writer is closed for device {device_id}"))
-                } else {
-                    Err(format!("No active connection for device {device_id}"))
-                };
-                let _ = reply.send(result);
+                let _ = reply.send(self.send(&device_id, packet));
             }
             AppEvent::PushLocalCommands(device_id) => {
                 plugins::run_command::send_command_list(&device_id, self.event_tx.clone()).await;
@@ -609,19 +495,10 @@ impl KdeConnectCore {
             AppEvent::SendFiles((device_id, files_list)) => {
                 info!("frontend trying to sent files to device: {}", device_id);
 
-                // Clone the sender and drop the lock immediately — send_payload
-                // spawns a background task that can take seconds, and holding
-                // the writer_map lock that whole time would stall the event loop.
-                let sender = guard.get(&device_id).cloned();
-                drop(guard);
-
-                let paired = self
-                    .device_manager
-                    .get_device(&device_id)
-                    .await
-                    .is_some_and(|device| device.pair_state == crate::device::PairState::Paired);
-                if let Some(sender) = sender.filter(|_| paired) {
-                    debug!("sender available.");
+                // One gate check for all files: every packet below is a ShareRequest.
+                let probe = ProtocolPacket::empty(PacketType::ShareRequest);
+                let cleared = self.clear_payload(&device_id, probe);
+                if let Ok((_, sender)) = cleared {
                     let pkts = match ShareRequest::share_files(files_list).await {
                         Ok(pkts) => pkts,
                         Err(error) => {
@@ -642,6 +519,7 @@ impl KdeConnectCore {
                                     "upload",
                                     0,
                                     self.conn_tx.clone(),
+                                    &self.plugin_registry.transfers,
                                 )
                                 .finish(&Err::<(), _>(error));
                                 continue;
@@ -653,9 +531,13 @@ impl KdeConnectCore {
                             "upload",
                             file.size,
                             self.conn_tx.clone(),
+                            &self.plugin_registry.transfers,
                         );
                         progress.set_path(std::path::Path::new(&path));
                         let packet = ProtocolPacket::from_body(PacketType::ShareRequest, &pkt_body);
+                        let Ok((packet, _)) = self.clear_payload(&device_id, packet) else {
+                            continue;
+                        };
                         self.plugin_registry
                             .send_payload(packet, &sender, file.buf, file.size, Some(progress))
                             .await;
@@ -674,13 +556,18 @@ impl KdeConnectCore {
                             "upload",
                             0,
                             self.conn_tx.clone(),
+                            &self.plugin_registry.transfers,
                         )
                         .finish(&Err::<(), _>(anyhow::anyhow!(
                             "Device is offline or unpaired"
                         )));
                     }
                 }
-                // guard already dropped above — skip the implicit drop at end of match
+            }
+            AppEvent::CancelTransfer(transfer_id) => {
+                if !self.plugin_registry.transfers.cancel(&transfer_id) {
+                    debug!("[core] transfer {transfer_id} already ended");
+                }
             }
             AppEvent::MprisAction((device_id, player_name, action)) => {
                 info!(
@@ -692,31 +579,22 @@ impl KdeConnectCore {
                     action: Some(action),
                     ..Default::default()
                 };
-                let pkt = ProtocolPacket::from_body(PacketType::MprisRequest, &request);
-                if let Some(device) = self.device_manager.get_device(&device_id).await {
-                    self.plugin_registry
-                        .send(device.clone(), pkt, self.event_tx.clone())
-                        .await;
-                };
+                let packet = ProtocolPacket::from_body(PacketType::MprisRequest, &request);
+                self.queue(device_id, packet);
             }
             AppEvent::SendMprisRequest((device_id, request)) => {
                 info!("frontend sent mpris request to device: {}", device_id);
-                let pkt = ProtocolPacket::from_body(PacketType::MprisRequest, &request);
-                if let Some(device) = self.device_manager.get_device(&device_id).await {
-                    self.plugin_registry
-                        .send(device.clone(), pkt, self.event_tx.clone())
-                        .await;
-                };
+                let packet = ProtocolPacket::from_body(PacketType::MprisRequest, &request);
+                self.queue(device_id, packet);
             }
             AppEvent::Unpair(device_id) => {
                 info!("frontend sent unpair event to device: {}", device_id);
 
                 // Send pair:false to the phone so it knows we've unpaired.
-                Self::send_pair_packet(&guard, &device_id, false);
-                drop(guard);
+                self.send_pair_packet(&device_id, false);
 
-                let _ = self.pairing.cancel_pairing(device_id.clone()).await;
-                cleanup_device_data(&device_id.0).await;
+                self.device_manager.set_paired(&device_id, false);
+                self.cleanup_device_data(&device_id);
 
                 self.broadcast_conn_event(ConnectionEvent::PairStateChanged((
                     device_id,
@@ -726,21 +604,20 @@ impl KdeConnectCore {
             AppEvent::AcceptPairing(device_id) => {
                 info!("User accepted pairing from {}", device_id);
                 // Send pair:true to the phone — it is waiting for our response.
-                Self::send_pair_packet(&guard, &device_id, true);
-                self.device_manager.set_paired(&device_id, true).await;
+                self.send_pair_packet(&device_id, true);
+                self.device_manager.set_paired(&device_id, true);
             }
             AppEvent::RejectPairing(device_id) => {
                 info!("User rejected pairing from {}", device_id);
                 // Send pair:false to the phone so it knows we declined.
-                Self::send_pair_packet(&guard, &device_id, false);
+                self.send_pair_packet(&device_id, false);
                 self.device_manager
-                    .update_pair_state(&device_id, crate::device::PairState::NotPaired)
-                    .await;
+                    .update_pair_state(&device_id, crate::device::PairState::NotPaired);
             }
             AppEvent::Disconnect(device_id) => {
                 info!("frontend sent disconnect event to device: {}", device_id);
-                if guard.remove(&device_id).is_some() {
-                    self.conn_id_map.lock().await.remove(&device_id);
+                if self.links.remove(&device_id).is_some() {
+                    self.plugin_registry.device_gone(&device_id);
                     self.broadcast_conn_event(ConnectionEvent::Disconnected(device_id));
                     info!("Connection closed.");
                 }
@@ -756,24 +633,22 @@ impl KdeConnectCore {
                     plugin_id,
                     device_id
                 );
-                let mut disabled: std::collections::HashSet<String> =
-                    plugin_config::load_disabled_plugins(&device_id.0).await;
+                let mut disabled = plugin_config::load_disabled_plugins(&device_id.0).await;
                 if enabled {
                     disabled.remove(&plugin_id);
                 } else {
-                    disabled.insert(plugin_id.clone());
+                    disabled.insert(plugin_id);
                 }
                 plugin_config::save_disabled_plugins(&device_id.0, &disabled).await;
                 self.plugin_registry
-                    .set_device_disabled(&device_id.0, disabled.clone())
-                    .await;
+                    .set_device_disabled(&device_id, disabled.clone());
 
                 // Drop the connection so the phone reconnects. On reconnect the
                 // transport sends a filtered identity at handshake time, which is the
                 // correct mechanism for telling the phone which plugins are disabled.
                 // The phone processes capabilities only during connection setup.
-                if guard.remove(&device_id).is_some() {
-                    self.conn_id_map.lock().await.remove(&device_id);
+                if self.links.remove(&device_id).is_some() {
+                    self.plugin_registry.device_gone(&device_id);
                     info!(
                         "[plugin] dropped connection to {} — phone will reconnect with updated capabilities",
                         device_id
@@ -787,33 +662,248 @@ impl KdeConnectCore {
         self.out_tx.clone()
     }
 
-    /// Broadcasts a connection-state event to both the applet and the MPRIS
-    /// D-Bus bridge — every state change needs to reach both listeners.
+    /// Send through the core event loop, so the outgoing gate applies.
+    fn queue(&self, device: DeviceId, packet: ProtocolPacket) {
+        let _ = self.event_tx.send(CoreEvent::SendPacket { device, packet });
+    }
+
+    /// The only way to a device's writer: `Sendable` exists only for a packet
+    /// that passed the gate, so the compiler rejects any ungated write.
+    fn clear(&self, device: &DeviceId, packet: ProtocolPacket) -> Result<Sendable, String> {
+        let plugin = match outgoing_gate(&packet.packet_type) {
+            Gate::Handshake => return Ok(Sendable(packet)),
+            Gate::Deny => return Err(format!("no plugin owns {:?}", packet.packet_type)),
+            Gate::PairedWith(plugin) => plugin,
+        };
+        if !self.device_manager.is_paired(device) {
+            return Err(format!("{device} is not paired"));
+        }
+        if !self.plugin_registry.is_plugin_enabled(device, plugin) {
+            return Err(format!("plugin '{plugin}' is off for {device}"));
+        }
+        Ok(Sendable(packet))
+    }
+
+    /// Gate and queue one packet on a device's connection.
+    fn send(&self, device: &DeviceId, packet: ProtocolPacket) -> Result<(), String> {
+        let packet = self.clear(device, packet)?;
+        let link = self
+            .links
+            .get(device)
+            .ok_or_else(|| format!("no active connection for {device}"))?;
+        link.writer
+            .send(packet)
+            .map_err(|_| format!("connection writer is closed for {device}"))
+    }
+
+    /// Gate a payload packet; on success, also the writer to announce it on.
+    /// A payload always belongs to a plugin, so `Handshake` types are refused.
+    fn clear_payload(
+        &self,
+        device: &DeviceId,
+        packet: ProtocolPacket,
+    ) -> Result<(Sendable, mpsc::UnboundedSender<Sendable>), String> {
+        if outgoing_gate(&packet.packet_type) == Gate::Handshake {
+            return Err(format!("{:?} cannot carry a payload", packet.packet_type));
+        }
+        let packet = self.clear(device, packet)?;
+        let writer = self
+            .links
+            .get(device)
+            .ok_or_else(|| format!("no active connection for {device}"))?;
+        Ok((packet, writer.writer.clone()))
+    }
+
+    /// `send` for packets the engine sends on its own; a refusal is only logged.
+    fn send_or_log(&self, device: &DeviceId, packet: ProtocolPacket) {
+        if let Err(e) = self.send(device, packet) {
+            debug!("[core] not sent: {e}");
+        }
+    }
+
+    /// Forget a device on unpair. Like KDE Connect, only its `trusted_devices`
+    /// entry goes; per-device files in `~/.config/kdeconnect/<id>/` stay. Its
+    /// sshfs mount is released in the background, so a slow unmount never
+    /// stalls the event loop.
+    fn cleanup_device_data(&mut self, device_id: &DeviceId) {
+        self.plugin_registry.device_gone(device_id);
+        if let Err(e) = self.trust.untrust(device_id) {
+            tracing::warn!("[cleanup] cannot remove {device_id} from trusted_devices: {e:#}");
+        }
+        let mounts = self.plugin_registry.mounts.clone();
+        let id = device_id.0.clone();
+        let name = self
+            .device_manager
+            .get_device(device_id)
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        tokio::spawn(async move {
+            if let Err(e) = plugins::sftp::unmount(&mounts, &id, &name).await {
+                tracing::warn!("[cleanup] cannot unmount {id}: {e:#}");
+            }
+        });
+    }
+
+    /// Broadcasts a connection-state event to the app and the MPRIS D-Bus bridge.
     fn broadcast_conn_event(&self, event: ConnectionEvent) {
         let _ = self.conn_tx.send(event.clone());
         let _ = self.mpris_conn_tx.send(event);
     }
 
-    /// Sends a `kdeconnect.pair` packet with the given response if a writer
-    /// exists for the device. Used for both pair requests and pair/unpair
-    /// responses — only the boolean and surrounding log context differ.
-    fn send_pair_packet(
-        guard: &HashMap<DeviceId, mpsc::UnboundedSender<ProtocolPacket>>,
-        device_id: &DeviceId,
-        pair: bool,
-    ) {
-        if let Some(sender) = guard.get(device_id) {
-            let pkt = ProtocolPacket::from_body(PacketType::Pair, &Pair::new(pair));
-            let _ = sender.send(pkt);
-            info!("[core] sent pair:{} to {}", pair, device_id);
+    /// Ask a paired phone for its state. Each request is dropped by the gate when
+    /// its plugin is off, so there is no per-plugin check here.
+    fn request_phone_state(&self, device: &DeviceId) {
+        let requests = [
+            ProtocolPacket::from_body(
+                PacketType::MprisRequest,
+                &crate::plugins::mpris::MprisRequest {
+                    request_player_list: Some(true),
+                    ..Default::default()
+                },
+            ),
+            ProtocolPacket::empty(PacketType::ContactsRequestAllUidsTimestamps),
+            // The phone sends new messages only after this request.
+            ProtocolPacket::empty(PacketType::SmsRequestConversations),
+            ProtocolPacket::from_body(
+                PacketType::NotificationRequest,
+                &NotificationRequest::All(true),
+            ),
+        ];
+        for packet in requests {
+            self.send_or_log(device, packet);
+        }
+    }
+
+    /// Sends `kdeconnect.pair` (request, accept, reject or unpair).
+    fn send_pair_packet(&self, device_id: &DeviceId, pair: bool) {
+        let pkt = ProtocolPacket::from_body(PacketType::Pair, &Pair::new(pair));
+        match self.send(device_id, pkt) {
+            Ok(()) => info!("[core] sent pair:{} to {}", pair, device_id),
+            Err(e) => debug!("[core] pair:{pair} not sent: {e}"),
         }
     }
 }
 
-/// Forget a device on unpair. Like KDE Connect, only its `trusted_devices`
-/// entry goes; per-device files in `~/.config/kdeconnect/<id>/` stay.
-async fn cleanup_device_data(device_id: &str) {
-    if let Err(e) = trust::remove(device_id) {
-        tracing::warn!("[cleanup] cannot remove {device_id} from trusted_devices: {e:#}");
+/// One device's live connection: the writer task's queue, and the ID that tells
+/// this connection's `Disconnected` apart from a superseded one's.
+struct Link {
+    conn_id: u64,
+    writer: mpsc::UnboundedSender<Sendable>,
+}
+
+/// A packet that passed the outgoing gate. The field is private to this module and
+/// only `KdeConnectCore::clear` builds one, so nothing else can reach a writer.
+///
+/// ```compile_fail
+/// // Outside the gate, a packet cannot become sendable.
+/// let packet = kdeconnect_core::ProtocolPacket::empty(kdeconnect_core::PacketType::Ping);
+/// let _ = kdeconnect_core::Sendable(packet);
+/// ```
+pub struct Sendable(ProtocolPacket);
+
+impl Sendable {
+    pub(crate) fn into_packet(self) -> ProtocolPacket {
+        self.0
+    }
+
+    /// Where the receiver fetches the payload. Not part of the gate decision.
+    pub(crate) fn set_payload(
+        &mut self,
+        info: crate::protocol::PacketPayloadTransferInfo,
+        size: u64,
+    ) {
+        self.0.payload_transfer_info = Some(info);
+        self.0.payload_size = Some(size);
+    }
+
+    /// Transport tests drive a writer without an engine.
+    #[cfg(test)]
+    pub(crate) fn for_test(packet: ProtocolPacket) -> Self {
+        Self(packet)
+    }
+}
+
+/// A `Disconnected` is stale when a newer connection already holds the link.
+fn is_stale(link: Option<&Link>, conn_id: u64) -> bool {
+    link.is_some_and(|link| link.conn_id != conn_id)
+}
+
+/// What may go to a device, decided by its packet type alone.
+#[derive(Debug, PartialEq, Eq)]
+enum Gate {
+    /// Pairing and identity: to any connected device. Nothing else.
+    Handshake,
+    /// Plugin data: only to a paired device with this plugin on.
+    PairedWith(PluginId),
+    /// Data no plugin owns (or an unknown type): never sent.
+    Deny,
+}
+
+/// Fail closed: only pairing and identity skip the paired check, matching the
+/// Android app, which drops every non-pair packet from an unpaired device.
+fn outgoing_gate(packet_type: &PacketType) -> Gate {
+    match packet_type {
+        PacketType::Pair | PacketType::Identity => Gate::Handshake,
+        other => PluginId::of(other).map_or(Gate::Deny, Gate::PairedWith),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Gate, Link, PacketType, PluginId, is_stale, outgoing_gate};
+
+    #[test]
+    fn only_the_current_connection_may_end_a_link() {
+        let (writer, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let link = Link { conn_id: 7, writer };
+        assert!(!is_stale(Some(&link), 7), "current connection");
+        assert!(is_stale(Some(&link), 6), "superseded connection");
+        assert!(!is_stale(None, 6), "no link: clean up anyway");
+    }
+
+    #[test]
+    fn only_pairing_and_identity_skip_the_paired_check() {
+        assert_eq!(outgoing_gate(&PacketType::Pair), Gate::Handshake);
+        assert_eq!(outgoing_gate(&PacketType::Identity), Gate::Handshake);
+        assert_eq!(
+            outgoing_gate(&PacketType::Mpris),
+            Gate::PairedWith(PluginId::Mpris)
+        );
+        assert_eq!(
+            outgoing_gate(&PacketType::ShareRequest),
+            Gate::PairedWith(PluginId::Share)
+        );
+    }
+
+    /// The app's own sends (SMS, clipboard, find my phone, notification replies)
+    /// used to bypass the gate entirely and reach an unpaired phone.
+    #[test]
+    fn app_requests_need_a_paired_device() {
+        for packet in [
+            PacketType::SmsRequest,
+            PacketType::Clipboard,
+            PacketType::FindMyPhoneRequest,
+            PacketType::NotificationReply,
+            PacketType::RunCommandRequest,
+            PacketType::SftpRequest,
+            PacketType::Ping,
+        ] {
+            assert!(
+                matches!(outgoing_gate(&packet), Gate::PairedWith(_)),
+                "{packet:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unowned_types_are_never_sent() {
+        for packet in [
+            PacketType::Unknown("kdeconnect.x".into()),
+            PacketType::MousePadRequest,
+            PacketType::Presenter,
+            PacketType::Lock,
+        ] {
+            assert_eq!(outgoing_gate(&packet), Gate::Deny, "{packet:?}");
+        }
     }
 }

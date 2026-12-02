@@ -69,6 +69,9 @@ impl AppState {
                 if state != PairState::Requested {
                     self.pair_requests.remove(&id.0);
                 }
+                if state == PairState::NotPaired {
+                    changed.notifications = self.notifications.remove(&id.0).is_some();
+                }
                 changed.devices = true;
             }
             ConnectionEvent::PairingRequested((id, name)) => {
@@ -91,6 +94,17 @@ impl AppState {
                 if let Some(view) = self.devices.get_mut(&id.0) {
                     view.commands = commands;
                     changed.devices = true;
+                }
+            }
+            ConnectionEvent::Mpris((id, Mpris::List { player_list, .. })) => {
+                // The phone reports which players are still open, including paused ones.
+                if self
+                    .media
+                    .get(&id.0)
+                    .is_some_and(|media| !player_list.contains(&media.player))
+                {
+                    self.media.remove(&id.0);
+                    changed.media = true;
                 }
             }
             ConnectionEvent::Mpris((id, Mpris::Info(player))) => {
@@ -121,6 +135,13 @@ impl AppState {
                 changed.transfers = true;
             }
             ConnectionEvent::Notification((id, notification)) => {
+                if !self
+                    .devices
+                    .get(&id.0)
+                    .is_some_and(|d| d.connected && d.paired)
+                {
+                    return changed;
+                }
                 let Some(key) = notification.id.clone() else {
                     return changed;
                 };
@@ -241,6 +262,7 @@ mod tests {
             ConnectionEvent::NotificationIcon((id.clone(), "wa:1".into(), path.into()))
         };
         let mut state = AppState::default();
+        state.apply(connected(PHONE, "Phone", PairState::Paired));
 
         state.apply(ConnectionEvent::Notification((
             id.clone(),

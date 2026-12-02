@@ -3,15 +3,11 @@ use std::{
     collections::HashMap,
     fmt::Display,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    sync::Arc,
 };
-use tokio::sync::{
-    RwLock,
-    mpsc::{self},
-};
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::{event::CoreEvent, transport::DEFAULT_LISTEN_PORT, trust};
+use crate::{event::CoreEvent, transport::DEFAULT_LISTEN_PORT, trust::TrustStore};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct DeviceId(pub String);
@@ -69,32 +65,31 @@ impl Default for Device {
 impl Device {
     /// A device seen on the network. Paired if `trusted_devices` lists it;
     /// the caller has already checked that the certificate matches.
-    pub fn new(id: String, name: String, address: SocketAddr) -> Self {
-        let pair_state = if trust::is_trusted(&id) {
-            PairState::Paired
-        } else {
-            PairState::NotPaired
-        };
+    pub fn new(id: String, name: String, address: SocketAddr, trusted: bool) -> Self {
         Self {
             name,
             device_id: DeviceId(id),
             address,
-            pair_state,
+            pair_state: if trusted {
+                PairState::Paired
+            } else {
+                PairState::NotPaired
+            },
             ..Default::default()
         }
     }
 
     /// Mirror the pair state into `trusted_devices`, the way KDE Connect does.
-    pub async fn update_pair_state(&self, state: PairState) {
+    fn store_pair_state(&self, trust: &TrustStore, state: PairState) {
         let result = match state {
-            PairState::Paired => trust::add(
-                &self.device_id.0,
+            PairState::Paired => trust.trust(
+                &self.device_id,
                 &self.name,
                 &self.device_type,
                 self.protocol_version,
                 &self.certificate,
             ),
-            PairState::NotPaired => trust::remove(&self.device_id.0),
+            PairState::NotPaired => trust.untrust(&self.device_id),
             PairState::Requesting | PairState::Requested => Ok(()),
         };
         if let Err(e) = result {
@@ -106,66 +101,63 @@ impl Device {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Devices seen on the network. Owned by the event loop; pair-state changes
+/// go through here so the event and the `trusted_devices` write always match.
 pub struct DeviceManager {
-    devices: Arc<RwLock<HashMap<DeviceId, Device>>>,
+    devices: HashMap<DeviceId, Device>,
     event_tx: mpsc::UnboundedSender<CoreEvent>,
+    trust: TrustStore,
 }
 
 impl DeviceManager {
-    pub fn new(event_tx: mpsc::UnboundedSender<CoreEvent>) -> Self {
+    pub fn new(event_tx: mpsc::UnboundedSender<CoreEvent>, trust: TrustStore) -> Self {
         Self {
-            devices: Default::default(),
+            devices: HashMap::new(),
             event_tx,
+            trust,
         }
     }
 
-    pub async fn add_or_update_device(&self, device_id: DeviceId, device: Device) {
-        info!("updating: {}", device_id);
-        let mut guard = self.devices.write().await;
-        guard.entry(device_id).insert_entry(device.clone());
+    pub fn add_or_update_device(&mut self, device: Device) {
+        info!("updating: {}", device.device_id);
+        self.devices.insert(device.device_id.clone(), device);
     }
 
-    pub async fn get_device(&self, id: &DeviceId) -> Option<Device> {
-        let guard = self.devices.read().await;
-        guard.get(id).cloned()
+    pub fn get_device(&self, id: &DeviceId) -> Option<&Device> {
+        self.devices.get(id)
     }
 
-    pub async fn get_devices(&self) -> Vec<Device> {
-        let guard = self.devices.read().await;
-        guard.values().cloned().collect()
+    pub fn is_paired(&self, id: &DeviceId) -> bool {
+        self.get_device(id)
+            .is_some_and(|d| d.pair_state == PairState::Paired)
     }
 
-    pub async fn set_paired(&self, id: &DeviceId, flag: bool) {
-        let mut guard = self.devices.write().await;
-
-        if let Some(device) = guard.get_mut(id) {
-            if flag {
-                device.pair_state = PairState::Paired;
-                let _ = self.event_tx.send(CoreEvent::DevicePaired((
-                    device.device_id.clone(),
-                    device.clone(),
-                )));
-                let _ = device.update_pair_state(PairState::Paired).await;
-            } else {
-                device.pair_state = PairState::NotPaired;
-                let _ = self
-                    .event_tx
-                    .send(CoreEvent::DevicePairCancelled(device.device_id.clone()));
-                let _ = device.update_pair_state(PairState::NotPaired).await;
-            }
-        }
-    }
-
-    pub async fn update_pair_state(&self, id: &DeviceId, state: PairState) {
-        let mut guard = self.devices.write().await;
-
-        if let Some(device) = guard.get_mut(id) {
-            device.pair_state = state;
+    pub fn set_paired(&mut self, id: &DeviceId, flag: bool) {
+        let Some(device) = self.devices.get_mut(id) else {
+            return;
+        };
+        if flag {
+            device.pair_state = PairState::Paired;
             let _ = self
                 .event_tx
-                .send(CoreEvent::DevicePairStateChanged((id.clone(), state)));
-            let _ = device.update_pair_state(state).await;
+                .send(CoreEvent::DevicePaired((id.clone(), device.clone())));
+        } else {
+            device.pair_state = PairState::NotPaired;
+            let _ = self
+                .event_tx
+                .send(CoreEvent::DevicePairCancelled(id.clone()));
         }
+        device.store_pair_state(&self.trust, device.pair_state);
+    }
+
+    pub fn update_pair_state(&mut self, id: &DeviceId, state: PairState) {
+        let Some(device) = self.devices.get_mut(id) else {
+            return;
+        };
+        device.pair_state = state;
+        let _ = self
+            .event_tx
+            .send(CoreEvent::DevicePairStateChanged((id.clone(), state)));
+        device.store_pair_state(&self.trust, state);
     }
 }

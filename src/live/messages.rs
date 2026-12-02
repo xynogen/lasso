@@ -1,4 +1,4 @@
-use kdeconnect_core::PacketType;
+use kdeconnect_core::{PacketType, ProtocolPacket, plugins::sms::SmsSend};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -27,7 +27,10 @@ pub(super) fn bind_messages(ui: &MainWindow, engine: &Engine) {
                 if let Some(body) = body {
                     send(
                         &e,
-                        packet(device.clone(), PacketType::SmsRequestConversation, body),
+                        packet(
+                            device.clone(),
+                            ProtocolPacket::from_body(PacketType::SmsRequestConversation, &body),
+                        ),
                     );
                     let changed = state::Changed {
                         messages: true,
@@ -53,16 +56,12 @@ pub(super) fn bind_messages(ui: &MainWindow, engine: &Engine) {
         if number.is_empty() || body.is_empty() {
             return;
         }
-        // Same body as the engine's `build_send_packet`, without attachments. The phone echoes
-        // the sent SMS back as `SmsMessages`, so it shows in the thread without a local copy.
+        // The phone echoes the sent SMS back as `SmsMessages`, so it shows in the thread
+        // without a local copy.
         // ponytail: no `subID` until the phone reports its SIMs; Android uses its default SIM.
-        let request = serde_json::json!({
-            "sendSms": true,
-            "addresses": [{ "address": number }],
-            "messageBody": body,
-            "version": 2,
-        });
-        send(&e, packet(device, PacketType::SmsRequest, request));
+        let request =
+            ProtocolPacket::from_body(PacketType::SmsRequest, &SmsSend::new(number, body));
+        send(&e, packet(device, request));
     });
     let weak = ui.as_weak();
     ui.on_open_attachment(move |_| {

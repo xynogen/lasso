@@ -6,15 +6,13 @@ use tokio::sync::mpsc;
 use tracing::debug;
 use zbus::interface;
 
+#[cfg(target_os = "linux")]
+use crate::protocol::{DeviceFile, DevicePayload};
 use crate::{
     device::Device,
+    plugins::local_art::LocalArt,
     protocol::{PacketPayloadTransferInfo, PacketType, ProtocolPacket},
     transport::receive_payload,
-};
-#[cfg(target_os = "linux")]
-use crate::{
-    device::DeviceManager,
-    protocol::{DeviceFile, DevicePayload},
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -65,6 +63,7 @@ pub struct MprisPlayer {
     pub shuffle: Option<bool>,
     pub pos: Option<i32>,
     pub length: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<i32>,
     #[serde(rename = "albumArtUrl")]
     pub album_art_url: Option<String>,
@@ -75,66 +74,67 @@ pub struct MprisPlayer {
 // Elsewhere this computer reports no players; the phone-player bridge still works.
 #[cfg(target_os = "linux")]
 impl MprisPlayer {
-    pub fn new(player_name: Option<&str>) -> anyhow::Result<Self> {
-        if player_name.is_none() {
-            Ok(Self::default())
-        } else {
-            let player = get_mpris_players(player_name)?;
-            let metadata = get_mpris_metadata(player_name)?;
-
-            let artist = metadata
-                .artists()
-                .map_or("Unknown Artist".to_string(), |a| a.join(", "));
-            let title = metadata
-                .title()
-                .map_or("Unknown Title".to_string(), |t| t.to_string());
-            let album = metadata
-                .album_name()
-                .map_or("Unknown Album".to_string(), |al| al.to_string());
-
-            let album_art_url = metadata
-                .art_url()
-                .map_or("".to_string(), |url| url.to_string());
-
-            let length = metadata.length().map_or(0, |l| l.as_millis() as i32);
-            let volume = (player.get_volume().unwrap_or(1.0) * 100.0) as i32;
-            let can_pause = player.can_pause().unwrap_or(false);
-            let can_play = player.can_play().unwrap_or(false);
-            let can_go_next = player.can_go_next().unwrap_or(false);
-            let can_go_previous = player.can_go_previous().unwrap_or(false);
-            let can_seek = player.can_seek().unwrap_or(false);
-            // Correctly check playback status rather than process liveness.
-            let is_playing = player
-                .get_playback_status()
-                .map(|s| s == mpris::PlaybackStatus::Playing)
-                .unwrap_or(false);
-            let loop_status =
-                MprisLoopStatus::from(player.get_loop_status().unwrap_or(mpris::LoopStatus::None));
-            let shuffle = player.get_shuffle().unwrap_or(false);
-            let pos = player.get_position().map_or(0, |p| p.as_millis() as i32);
-
-            let player_ident = player.identity().to_string();
-
-            Ok(Self {
-                player: player_ident.clone(),
-                title: Some(title),
-                artist: Some(artist),
-                album: Some(album),
-                is_playing: Some(is_playing),
-                can_pause: Some(can_pause),
-                can_play: Some(can_play),
-                can_go_next: Some(can_go_next),
-                can_go_previous: Some(can_go_previous),
-                can_seek: Some(can_seek),
-                loop_status: Some(loop_status),
-                shuffle: Some(shuffle),
-                pos: Some(pos),
-                length: Some(length),
-                volume: Some(volume),
-                album_art_url: Some(album_art_url.clone()),
-                url: None,
-            })
+    pub fn new(player_name: Option<&str>, art: &LocalArt) -> anyhow::Result<Self> {
+        match player_name {
+            Some(name) => Self::from_player(&get_mpris_players(Some(name))?, art),
+            None => Ok(Self::default()),
         }
+    }
+
+    /// `art` supplies the cover URL: the app's choice for this player, never the
+    /// player's raw `mpris:artUrl`, so the phone shows what the window shows.
+    fn from_player(player: &mpris::Player, art: &LocalArt) -> anyhow::Result<Self> {
+        let metadata = player.get_metadata()?;
+
+        let artist = metadata
+            .artists()
+            .map_or("Unknown Artist".to_string(), |a| a.join(", "));
+        let title = metadata
+            .title()
+            .map_or("Unknown Title".to_string(), |t| t.to_string());
+        let album = metadata
+            .album_name()
+            .map_or("Unknown Album".to_string(), |al| al.to_string());
+
+        let length = metadata.length().map_or(0, |l| l.as_millis() as i32);
+        let volume = player_volume(player);
+        let can_pause = player.can_pause().unwrap_or(false);
+        let can_play = player.can_play().unwrap_or(false);
+        let can_go_next = player.can_go_next().unwrap_or(false);
+        let can_go_previous = player.can_go_previous().unwrap_or(false);
+        let can_seek = player.can_seek().unwrap_or(false);
+        // Correctly check playback status rather than process liveness.
+        let is_playing = player
+            .get_playback_status()
+            .map(|s| s == mpris::PlaybackStatus::Playing)
+            .unwrap_or(false);
+        let loop_status =
+            MprisLoopStatus::from(player.get_loop_status().unwrap_or(mpris::LoopStatus::None));
+        let shuffle = player.get_shuffle().unwrap_or(false);
+        let pos = player.get_position().map_or(0, |p| p.as_millis() as i32);
+
+        let player_ident = player.identity().to_string();
+        let album_art_url = art.url(&player_ident);
+
+        Ok(Self {
+            player: player_ident.clone(),
+            title: Some(title),
+            artist: Some(artist),
+            album: Some(album),
+            is_playing: Some(is_playing),
+            can_pause: Some(can_pause),
+            can_play: Some(can_play),
+            can_go_next: Some(can_go_next),
+            can_go_previous: Some(can_go_previous),
+            can_seek: Some(can_seek),
+            loop_status: Some(loop_status),
+            shuffle: Some(shuffle),
+            pos: Some(pos),
+            length: Some(length),
+            volume,
+            album_art_url: Some(album_art_url),
+            url: None,
+        })
     }
 }
 
@@ -192,31 +192,15 @@ pub enum MprisAction {
     Previous,
 }
 
-impl Mpris {
-    pub async fn send_art(
-        &self,
-        writer: &mpsc::UnboundedSender<ProtocolPacket>,
-        payload_size: u64,
-        payload_transfer_info: Option<PacketPayloadTransferInfo>,
-    ) {
-        let packet = ProtocolPacket::new_with_payload(
-            PacketType::Mpris,
-            serde_json::to_value(self).unwrap_or_default(),
-            payload_size,
-            payload_transfer_info,
-        );
-
-        let _ = writer.send(packet);
-    }
-}
-
 #[cfg(target_os = "linux")]
 pub fn get_mpris_players(name: Option<&str>) -> anyhow::Result<mpris::Player> {
-    let player_finder = mpris::PlayerFinder::new()?;
     if let Some(name) = name {
-        Ok(player_finder.find_by_name(name)?)
+        local_players()
+            .into_iter()
+            .find(|p| p.identity().eq_ignore_ascii_case(name))
+            .ok_or_else(|| anyhow::anyhow!("MPRIS player {name} is unavailable"))
     } else {
-        Ok(player_finder.find_active()?)
+        Ok(mpris::PlayerFinder::new()?.find_active()?)
     }
 }
 
@@ -226,18 +210,41 @@ pub fn get_mpris_metadata(name: Option<&str>) -> anyhow::Result<mpris::Metadata>
 }
 
 #[cfg(target_os = "linux")]
-pub fn get_all_mpris_player_names() -> Vec<String> {
-    let finder = match mpris::PlayerFinder::new() {
-        Ok(f) => f,
-        Err(_) => return vec![],
+fn player_volume(player: &mpris::Player) -> Option<i32> {
+    player
+        .get_volume()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as i32)
+}
+
+#[cfg(target_os = "linux")]
+fn local_players() -> Vec<mpris::Player> {
+    let Ok(finder) = mpris::PlayerFinder::new() else {
+        return Vec::new();
     };
-    match finder.find_all() {
-        Ok(players) => players
-            .into_iter()
-            .map(|p| p.identity().to_string())
-            .collect(),
-        Err(_) => vec![],
+    let Ok(players) = finder.iter_players() else {
+        return Vec::new();
+    };
+    players
+        .filter_map(Result::ok)
+        .filter(|p| {
+            !p.bus_name()
+                .starts_with("org.mpris.MediaPlayer2.KDEConnect_")
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+pub fn get_all_mpris_player_names() -> Vec<String> {
+    let mut names = Vec::new();
+    for player in local_players() {
+        let name = player.identity().to_owned();
+        if !names.contains(&name) {
+            names.push(name);
+        }
     }
+    names
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -318,6 +325,7 @@ impl MprisRequest {
         &self,
         device: &Device,
         core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
+        art: &LocalArt,
     ) {
         debug!("mpris request received: {:?}", self);
 
@@ -338,7 +346,7 @@ impl MprisRequest {
             });
         } else {
             #[cfg(target_os = "linux")]
-            self.handle_player_request(device, core_tx).await;
+            self.handle_player_request(device, core_tx, art).await;
         }
     }
 
@@ -347,6 +355,7 @@ impl MprisRequest {
         &self,
         device: &Device,
         core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
+        art: &LocalArt,
     ) {
         if let Some(player_name) = &self.player {
             if let Ok(player) = get_mpris_players(Some(player_name)) {
@@ -355,7 +364,7 @@ impl MprisRequest {
                 }
 
                 if let Some(vol) = self.set_volume {
-                    let _ = player.set_volume(vol as f64 / 100.0);
+                    let _ = player.set_volume(vol.clamp(0, 100) as f64 / 100.0);
                 }
 
                 if let Some(loop_status) = self.set_loop_status {
@@ -392,30 +401,24 @@ impl MprisRequest {
             }
 
             if let Some(album_art_url) = &self.album_art_url {
-                let Ok(player_info) = MprisPlayer::new(Some(player_name)) else {
-                    return;
-                };
-                let art = player_info.album_art_url.clone();
-
-                let path = album_art_url.strip_prefix("file://");
-
-                let Some(path) = path else {
+                // Only the cover this player offers now. A stale URL or a path
+                // the phone made up is refused.
+                let Some(path) = art.file_for(player_name, album_art_url) else {
+                    debug!("[mpris] refused art {album_art_url} for {player_name}: not on offer");
                     return;
                 };
 
-                if let Ok(file) = DeviceFile::open(path).await {
+                if let Ok(file) = DeviceFile::open(&path).await {
                     let payload = DevicePayload::from(file);
 
-                    let construct_packet = ProtocolPacket::new_with_payload(
+                    let construct_packet = ProtocolPacket::from_body_with_payload(
                         PacketType::Mpris,
-                        serde_json::to_value(Mpris::TransferringArt {
+                        &Mpris::TransferringArt {
                             player: player_name.clone(),
-                            album_art_url: art.unwrap_or(path.to_string()),
+                            album_art_url: album_art_url.clone(),
                             transferring_album_art: true,
-                        })
-                        .unwrap_or_default(),
+                        },
                         payload.size,
-                        None,
                     );
 
                     let _ = core_tx.send(crate::event::CoreEvent::SendPaylod {
@@ -429,7 +432,7 @@ impl MprisRequest {
             }
 
             if (self.request_now_playing == Some(true) || self.request_volume == Some(true))
-                && let Ok(player_info) = MprisPlayer::new(Some(player_name))
+                && let Ok(player_info) = MprisPlayer::new(Some(player_name), art)
             {
                 let construct_packet =
                     ProtocolPacket::from_body(PacketType::Mpris, &Mpris::Info(player_info));
@@ -441,53 +444,36 @@ impl MprisRequest {
             }
         }
     }
-
-    pub async fn send_packet(
-        &self,
-        device: &Device,
-        core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
-    ) {
-        let packet = ProtocolPacket::from_body(PacketType::MprisRequest, &self);
-
-        let _ = core_tx.send(crate::event::CoreEvent::SendPacket {
-            device: device.device_id.clone(),
-            packet,
-        });
-    }
 }
 
-/// Telephony plugin sends true (call active) / false (call ended) here.
-/// Initialised when monitor_mpris starts.
-static TELEPHONY_CALL_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<bool>> =
-    std::sync::OnceLock::new();
+/// Pauses local players while a call is active: send `true` when a call
+/// starts, `false` when it ends. The receiver lives in the MPRIS thread.
+/// Unbounded, so a send never blocks the event loop and never drops a signal.
+pub type CallSignal = std::sync::mpsc::Sender<bool>;
 
-/// Called by the telephony plugin to signal call state changes.
-pub fn telephony_call_signal() -> Option<&'static std::sync::mpsc::SyncSender<bool>> {
-    TELEPHONY_CALL_TX.get()
-}
-
+/// Watch local media players and broadcast them; returns the call signal.
 #[cfg(target_os = "linux")]
 pub fn monitor_mpris(
-    device_manager: DeviceManager,
     core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
-) {
-    let dm_sup = device_manager.clone();
-    let ctx_sup = core_tx.clone();
+    art: LocalArt,
+) -> CallSignal {
+    let broadcast = move |packet: ProtocolPacket| {
+        let _ = core_tx.send(crate::event::CoreEvent::Broadcast(packet));
+    };
+    let (call_tx, call_rx) = std::sync::mpsc::channel::<bool>();
 
     tokio::task::spawn_blocking(move || {
-        let (call_tx, call_rx) = std::sync::mpsc::sync_channel::<bool>(1);
-        TELEPHONY_CALL_TX.set(call_tx).ok();
-
         // Holds Player objects paused for an active call — keeping them alive
         // preserves the D-Bus connection so resume works on all players including
         // those that drop their MPRIS advertisement while paused (e.g. browsers).
         let mut paused_players: Vec<mpris::Player> = Vec::new();
         let mut known_players: Vec<String> = vec![];
         let mut watched_players: HashSet<String> = HashSet::new();
+        let mut known_volumes = HashMap::new();
 
         loop {
-            // Handle telephony call signal using persistent handles — no new finder needed.
-            if let Ok(call_active) = call_rx.try_recv() {
+            // Only the latest signal counts (a call may start and end within one tick).
+            if let Some(call_active) = call_rx.try_iter().last() {
                 if call_active {
                     paused_players.clear();
                     if let Ok(finder) = mpris::PlayerFinder::new()
@@ -515,30 +501,32 @@ pub fn monitor_mpris(
                     paused_players.clear();
                 }
             }
-            let current_names = get_all_mpris_player_names();
+            let players = local_players();
+            let mut current_names = Vec::new();
+            let mut volumes = HashMap::new();
+            for player in &players {
+                let name = player.identity();
+                if !volumes.contains_key(name) {
+                    current_names.push(name.to_owned());
+                    volumes.insert(name.to_owned(), player_volume(player));
+                }
+            }
+            // Some players do not emit a volume-change signal. Read back the real value
+            // on the existing player discovery tick, independently of track changes.
+            let updates = volume_updates(&known_volumes, &volumes);
+            known_volumes = volumes;
 
             if current_names != known_players {
                 tracing::info!("MPRIS player list changed: {:?}", current_names);
 
                 // Push the updated list to all connected devices.
-                let packet = ProtocolPacket::from_body(
+                broadcast(ProtocolPacket::from_body(
                     PacketType::Mpris,
                     &Mpris::List {
                         player_list: current_names.clone(),
                         supports_album_art_payload: true,
                     },
-                );
-                let dm = dm_sup.clone();
-                let ctx = ctx_sup.clone();
-                tokio::spawn(async move {
-                    let devices = dm.get_devices().await;
-                    for device in devices {
-                        let _ = ctx.send(crate::event::CoreEvent::SendPacket {
-                            device: device.device_id.clone(),
-                            packet: packet.clone(),
-                        });
-                    }
-                });
+                ));
 
                 // Spawn a watcher only for players that are NEW this cycle.
                 for name in &current_names {
@@ -548,19 +536,11 @@ pub fn monitor_mpris(
                     watched_players.insert(name.clone());
 
                     let name = name.clone();
-                    let dm2 = device_manager.clone();
-                    let ctx2 = core_tx.clone();
+                    let broadcast = broadcast.clone();
+                    let art = art.clone();
                     tokio::task::spawn_blocking(move || {
-                        let finder = match mpris::PlayerFinder::new() {
-                            Ok(f) => f,
-                            Err(e) => {
-                                tracing::error!("PlayerFinder error: {}", e);
-                                return;
-                            }
-                        };
-                        let player = match finder.find_by_name(&name) {
-                            Ok(p) => p,
-                            Err(_) => return,
+                        let Ok(player) = get_mpris_players(Some(&name)) else {
+                            return;
                         };
                         let events = match player.events() {
                             Ok(e) => e,
@@ -575,26 +555,14 @@ pub fn monitor_mpris(
                                 | Ok(mpris::Event::Paused)
                                 | Ok(mpris::Event::Stopped)
                                 | Ok(mpris::Event::TrackChanged(_))
-                                | Ok(mpris::Event::Seeked { .. })
-                                | Ok(mpris::Event::VolumeChanged(_)) => {
-                                    let identity = player.identity();
-                                    if let Ok(mpris_player) = MprisPlayer::new(Some(identity)) {
-                                        let packet = ProtocolPacket::from_body(
+                                | Ok(mpris::Event::Seeked { .. }) => {
+                                    if let Ok(mpris_player) =
+                                        MprisPlayer::from_player(&player, &art)
+                                    {
+                                        broadcast(ProtocolPacket::from_body(
                                             PacketType::Mpris,
                                             &Mpris::Info(mpris_player),
-                                        );
-                                        let dm = dm2.clone();
-                                        let ctx = ctx2.clone();
-                                        tokio::spawn(async move {
-                                            let devices = dm.get_devices().await;
-                                            for device in devices {
-                                                let _ =
-                                                    ctx.send(crate::event::CoreEvent::SendPacket {
-                                                        device: device.device_id.clone(),
-                                                        packet: packet.clone(),
-                                                    });
-                                            }
-                                        });
+                                        ));
                                     }
                                 }
                                 Err(e) => {
@@ -616,9 +584,56 @@ pub fn monitor_mpris(
                 watched_players.retain(|p| known_players.contains(p));
             }
 
+            for packet in updates {
+                broadcast(packet);
+            }
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
     });
+    call_tx
+}
+
+/// A volume-only `kdeconnect.mpris` update for one player.
+#[cfg(target_os = "linux")]
+#[derive(Serialize)]
+struct PlayerVolume<'a> {
+    player: &'a str,
+    volume: i32,
+}
+
+#[cfg(target_os = "linux")]
+fn volume_updates(
+    previous: &HashMap<String, Option<i32>>,
+    current: &HashMap<String, Option<i32>>,
+) -> Vec<ProtocolPacket> {
+    current
+        .iter()
+        .filter_map(|(player, volume)| {
+            // New players get their starting value through Android's requestVolume.
+            let old = previous.get(player)?;
+            let volume = volume.filter(|v| Some(*v) != *old)?;
+            Some(ProtocolPacket::from_body(
+                PacketType::Mpris,
+                &PlayerVolume { player, volume },
+            ))
+        })
+        .collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn player_volume_updates_without_a_track_change() {
+    let before = HashMap::from([("Firefox".into(), Some(55))]);
+    assert!(volume_updates(&HashMap::new(), &before).is_empty());
+    assert!(volume_updates(&before, &before).is_empty());
+    let after = HashMap::from([("Firefox".into(), Some(0)), ("Other".into(), Some(80))]);
+    let updates = volume_updates(&before, &after);
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].packet_type, PacketType::Mpris);
+    assert_eq!(
+        updates[0].body,
+        serde_json::json!({ "player": "Firefox", "volume": 0 })
+    );
 }
 
 // ============================================================================

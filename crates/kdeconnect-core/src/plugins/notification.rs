@@ -3,6 +3,9 @@ use tokio::sync::mpsc;
 
 use crate::event::ConnectionEvent;
 
+/// D-Bus hint marking Lasso-generated desktop notifications.
+pub const LASSO_TOAST_HINT: &str = "x-lasso-toast";
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Notification {
     pub id: Option<String>,
@@ -37,6 +40,30 @@ pub struct Notification {
 pub struct ConversationMessage {
     pub sender: String,
     pub content: String,
+}
+
+/// Outgoing `kdeconnect.notification.request`: ask for all notifications, or dismiss one.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub enum NotificationRequest {
+    #[serde(rename = "request")]
+    All(bool),
+    #[serde(rename = "cancel")]
+    Dismiss(String),
+}
+
+/// Outgoing `kdeconnect.notification.reply`: answer a chat notification.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationReply {
+    pub request_reply_id: String,
+    pub message: String,
+}
+
+/// Outgoing `kdeconnect.notification.action`: press one of a notification's buttons.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct NotificationAction {
+    pub key: String,
+    pub action: String,
 }
 
 /// Cache file for an icon hash, or `None` if the hash is not plain hex (untrusted input).
@@ -163,4 +190,48 @@ fn show_popup(app: &str, title: &str, text: &str, image: Option<&str>) -> anyhow
     }
     notify.show()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both shapes `NotificationsPlugin.java` sends: a posted notification
+    /// (extra keys such as `onlyOnce` are ignored) and a removal.
+    #[test]
+    fn android_notification_packets_decode() {
+        let posted = serde_json::json!({
+            "id": "0|com.whatsapp|1|null|10",
+            "onlyOnce": false,
+            "isClearable": true,
+            "appName": "WhatsApp",
+            "time": "1700000000000",
+            "silent": false,
+            "requestReplyId": "r-1",
+            "ticker": "Ada: hi",
+            "title": "Ada",
+            "text": "hi",
+            "actions": ["Mark as read"],
+            "payloadHash": "0a1b"
+        });
+        let n: Notification = serde_json::from_value(posted).unwrap();
+        assert_eq!(n.title.as_deref(), Some("Ada"));
+        assert_eq!(n.request_reply_id.as_deref(), Some("r-1"));
+        assert_eq!(n.actions, Some(vec!["Mark as read".to_owned()]));
+        assert_eq!(n.is_cancel, None);
+
+        let removed = serde_json::json!({ "id": "0|com.whatsapp|1|null|10", "isCancel": true });
+        let n: Notification = serde_json::from_value(removed).unwrap();
+        assert_eq!(n.is_cancel, Some(true));
+        assert_eq!(n.title, None, "a removal has no popup text");
+    }
+
+    #[test]
+    fn icon_cache_path_accepts_only_a_hex_hash() {
+        let phone = crate::device::DeviceId("phone".into());
+        assert!(icon_cache_path(&phone, "0a1bff").is_some());
+        for bad in ["", "../../etc/passwd", "0a1b.png", &"a".repeat(65)] {
+            assert!(icon_cache_path(&phone, bad).is_none(), "{bad:?}");
+        }
+    }
 }

@@ -4,7 +4,8 @@ export struct Section { title: string, icon: LucideIcon, badge: int }
 export struct Device { id: string, name: string, tablet: bool, connected: bool, battery: int, charging: bool, network: string, last-seen: string }
 export struct Nearby { id: string, name: string }
 // `path` is the local file; empty while a download is still running.
-export struct Transfer { name: string, detail: string, progress: float, done: bool, path: string }
+// `running`: still moving bytes, so it can be cancelled; otherwise it can be cleared.
+export struct Transfer { id: string, name: string, detail: string, progress: float, done: bool, running: bool, path: string }
 
 export struct ChatMessage { body: string, day: string, sent: bool, attachment: string }
 // `avatar` like the phone's Messages app: "contact" (initials), "person" (a number

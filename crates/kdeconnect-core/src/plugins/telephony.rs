@@ -1,13 +1,11 @@
-use crate::plugins::mpris;
 use base64::{Engine as _, engine::general_purpose};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 use tracing::info;
 
-use crate::{device::Device, event::CoreEvent};
+use crate::{device::Device, plugins::mpris::CallSignal};
 
-// Pause/resume is handled by mpris::monitor_mpris via telephony_call_signal()
-// which reuses the persistent PlayerFinder held in that thread.
+// Pause/resume runs in the MPRIS thread, which owns the player handles; this
+// plugin only signals call start and end.
 
 // ---------------------------------------------------------------------------
 // Packet types
@@ -25,23 +23,38 @@ pub struct TelephonyPacket {
     /// Deprecated — present in old packets only; use the SMS plugin for messages.
     #[serde(rename = "messageBody")]
     pub message_body: Option<String>,
-    #[serde(rename = "isCancel")]
+    /// Android sends the string `"true"` (`TelephonyPlugin.java`); a real bool is
+    /// accepted too.
+    #[serde(rename = "isCancel", default, deserialize_with = "bool_or_string")]
     pub is_cancel: Option<bool>,
+}
+
+fn bool_or_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Flag {
+        Bool(bool),
+        Text(String),
+    }
+    Ok(match Option::<Flag>::deserialize(d)? {
+        None => None,
+        Some(Flag::Bool(b)) => Some(b),
+        Some(Flag::Text(s)) => Some(s.eq_ignore_ascii_case("true")),
+    })
 }
 
 impl TelephonyPacket {
     /// Handle an incoming kdeconnect.telephony packet.
-    pub async fn received_packet(
-        &self,
-        device: &Device,
-        _core_event: mpsc::UnboundedSender<CoreEvent>,
-    ) {
+    pub async fn received_packet(&self, device: &Device, call: Option<&CallSignal>) {
+        let signal = |active: bool| {
+            if let Some(call) = call {
+                let _ = call.send(active);
+            }
+        };
         // isCancel=true signals the event is over — resume any paused players.
         if self.is_cancel.unwrap_or(false) {
             info!("[telephony] isCancel received — call ended, resuming players");
-            if let Some(tx) = mpris::telephony_call_signal() {
-                let _ = tx.send(false);
-            }
+            signal(false);
             return;
         }
 
@@ -86,10 +99,8 @@ impl TelephonyPacket {
 
         // Pause desktop players before showing the notification.
         // missedCall arrives after the fact so we skip pausing for that.
-        if event != "missedCall"
-            && let Some(tx) = mpris::telephony_call_signal()
-        {
-            let _ = tx.send(true);
+        if event != "missedCall" {
+            signal(true);
         }
 
         let thumbnail_path = self.phone_thumbnail.as_deref().and_then(|b64| {
@@ -121,5 +132,40 @@ impl TelephonyPacket {
             notif.show().ok();
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Android's `TelephonyPlugin` re-sends the last event with
+    /// `lastPacket.set("isCancel", "true")`: a JSON string, not a bool.
+    #[test]
+    fn android_call_end_decodes() {
+        let end = serde_json::json!({
+            "event": "talking",
+            "contactName": "Ada",
+            "phoneNumber": "+62811",
+            "isCancel": "true"
+        });
+        let packet: TelephonyPacket = serde_json::from_value(end).unwrap();
+        assert_eq!(packet.is_cancel, Some(true));
+
+        let cases = [
+            (serde_json::json!({ "event": "ringing" }), None),
+            (
+                serde_json::json!({ "event": "ringing", "isCancel": true }),
+                Some(true),
+            ),
+            (
+                serde_json::json!({ "event": "ringing", "isCancel": "false" }),
+                Some(false),
+            ),
+        ];
+        for (body, want) in cases {
+            let packet: TelephonyPacket = serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(packet.is_cancel, want, "{body}");
+        }
     }
 }

@@ -26,7 +26,7 @@ use std::{
 };
 
 use kdeconnect_core::{
-    KdeConnectCore, PacketType, ProtocolPacket,
+    KdeConnectCore, ProtocolPacket,
     device::DeviceId,
     event::{AppEvent, ConnectionEvent},
     trust,
@@ -43,17 +43,43 @@ use crate::{
 /// How the window talks to the engine.
 pub type Engine = Arc<UnboundedSender<AppEvent>>;
 
+/// Releases what the engine leaves on the system (sshfs mounts) before exit.
+pub struct Shutdown(Engine);
+
+impl Shutdown {
+    /// Ask the engine to unmount, and wait for it. The engine bounds the unmount
+    /// itself; this wait adds a margin so a stuck engine cannot hold up exit.
+    pub fn run(self) {
+        let (done, finished) = tokio::sync::oneshot::channel();
+        if self.0.send(AppEvent::Shutdown(done)).is_err() {
+            return;
+        }
+        // ponytail: 20 s, just over sftp's 15 s unmount budget; raise both together.
+        let wait = std::time::Duration::from_secs(20);
+        let (tx, rx) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(finished.blocking_recv());
+        });
+        if rx.recv_timeout(wait).is_err() {
+            tracing::warn!("engine did not finish shutdown in time; exiting anyway");
+        }
+    }
+}
+
 /// Start the engine and bind the window and tray to it. `os` is everything the operating system
 /// does for the app (dialogs, players, notifications); pass `platform::native()` or a fake.
-/// Returns once the engine is up, or the error that stopped it.
-pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyhow::Result<()> {
+/// Returns once the engine is up, or the error that stopped it. Call the returned
+/// [`Shutdown`] after the UI loop ends.
+pub fn start(
+    window: &MainWindow,
+    tray: Option<&Tray>,
+    os: Arc<dyn Os>,
+) -> anyhow::Result<Shutdown> {
     let (ready_tx, ready_rx) = std_mpsc::channel::<anyhow::Result<Engine>>();
     let ui_weak = window.as_weak();
     let tray_weak = tray.map(Tray::as_weak);
-    let state = AppState::with_trusted(trust::list().unwrap_or_else(|e| {
-        tracing::warn!("cannot read trusted devices: {e:#}");
-        Vec::new()
-    }));
+    let trust = trust::TrustStore::open()?;
+    let state = AppState::with_trusted(trust.list());
 
     std::thread::Builder::new()
         .name("kdeconnect".into())
@@ -69,7 +95,7 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
                 }
             };
             runtime.block_on(async move {
-                let (mut core, mut events) = match KdeConnectCore::new().await {
+                let (mut core, mut events) = match KdeConnectCore::new(trust).await {
                     Ok(started) => started,
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -134,9 +160,9 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
     install_media(window, tray, &engine, os.clone(), Arc::new(art::Itunes));
     bind_window(window, engine.clone(), os.clone());
     if let Some(tray) = tray {
-        bind_tray(tray, window, engine, os);
+        bind_tray(tray, window, engine.clone(), os);
     }
-    Ok(())
+    Ok(Shutdown(engine))
 }
 
 /// Put the media bar, the Home player card and the tray line on the phone first, then on this computer's
@@ -163,7 +189,12 @@ pub fn install_media(
             engine.clone(),
             covers.clone(),
         )),
-        Box::new(local_media::ComputerSource::new(window, covers, os)),
+        Box::new(local_media::ComputerSource::new(
+            window,
+            covers,
+            os,
+            engine.clone(),
+        )),
     ]);
     bar::install(
         window,
@@ -216,6 +247,6 @@ fn send(engine: &Engine, event: AppEvent) {
     }
 }
 
-fn packet(device: DeviceId, kind: PacketType, body: serde_json::Value) -> AppEvent {
-    AppEvent::SendPacket(device, ProtocolPacket::new(kind, body))
+fn packet(device: DeviceId, packet: ProtocolPacket) -> AppEvent {
+    AppEvent::SendPacket(device, packet)
 }

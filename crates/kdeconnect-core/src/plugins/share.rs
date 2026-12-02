@@ -10,8 +10,8 @@ use tracing::{info, warn};
 use crate::{
     device::Device,
     event::ConnectionEvent,
-    filetransfer::FileTransfer,
-    protocol::{PacketPayloadTransferInfo, PacketType, ProtocolPacket},
+    filetransfer::{FileTransfer, Transfers, until_cancelled},
+    protocol::PacketPayloadTransferInfo,
     transport::receive_payload,
 };
 
@@ -21,14 +21,6 @@ pub enum ShareRequest {
     File(ShareRequestFile),
     Text { text: String },
     Url { url: String },
-}
-
-impl Default for ShareRequest {
-    fn default() -> Self {
-        ShareRequest::Text {
-            text: "Hello From COSMIC Desktop".to_string(),
-        }
-    }
 }
 
 impl ShareRequest {
@@ -73,6 +65,7 @@ impl ShareRequest {
         info: Option<&PacketPayloadTransferInfo>,
         payload_size: Option<u64>,
         events: mpsc::UnboundedSender<ConnectionEvent>,
+        transfers: &Transfers,
     ) -> anyhow::Result<()> {
         match self {
             ShareRequest::File(f) => {
@@ -82,6 +75,7 @@ impl ShareRequest {
                     "download",
                     payload_size.unwrap_or(0),
                     events.clone(),
+                    transfers,
                 );
                 let result = self
                     .handle_file_request(f, device, info, payload_size, &mut progress)
@@ -161,12 +155,16 @@ impl ShareRequest {
         if let Some(info) = info {
             let mut remote_addr = device.address;
             remote_addr.set_port(info.port);
-            receive_payload(
-                &device.device_id,
-                &remote_addr,
-                &temporary.path().to_path_buf(),
-                payload_size,
-                Some(progress),
+            let cancel = progress.cancel_signal();
+            until_cancelled(
+                cancel,
+                receive_payload(
+                    &device.device_id,
+                    &remote_addr,
+                    &temporary.path().to_path_buf(),
+                    payload_size,
+                    Some(progress),
+                ),
             )
             .await?;
         } else {
@@ -265,22 +263,4 @@ mod tests {
 pub struct ShareRequestFile {
     pub filename: String,
     pub open: Option<bool>,
-}
-
-impl ShareRequest {
-    pub async fn send_file(
-        &self,
-        writer: &mpsc::UnboundedSender<ProtocolPacket>,
-        payload_size: u64,
-        payload_transfer_info: Option<PacketPayloadTransferInfo>,
-    ) {
-        let packet = ProtocolPacket::new_with_payload(
-            PacketType::ShareRequest,
-            serde_json::to_value(self).unwrap_or_default(),
-            payload_size,
-            payload_transfer_info,
-        );
-
-        let _ = writer.send(packet);
-    }
 }

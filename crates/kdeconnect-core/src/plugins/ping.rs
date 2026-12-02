@@ -15,12 +15,11 @@ impl Ping {
     ) {
         let device_id = device.device_id.clone();
 
-        let packet = ProtocolPacket::new(
+        let packet = ProtocolPacket::from_body(
             crate::protocol::PacketType::Ping,
-            serde_json::to_value(Self {
+            &Self {
                 message: Some("Pong!".into()),
-            })
-            .unwrap_or_default(),
+            },
         );
 
         let summary = self.message.clone().unwrap_or_else(|| "Ping!".into());
@@ -61,17 +60,5 @@ impl Ping {
                 tracing::warn!("[ping] cannot show notification: {e}");
             }
         }
-    }
-
-    pub async fn send_packet(&self, device: &Device, core_event: mpsc::UnboundedSender<CoreEvent>) {
-        let packet = ProtocolPacket::new(
-            crate::protocol::PacketType::Ping,
-            serde_json::to_value(self).unwrap_or_default(),
-        );
-
-        let _ = core_event.send(CoreEvent::SendPacket {
-            device: device.device_id.clone(),
-            packet,
-        });
     }
 }

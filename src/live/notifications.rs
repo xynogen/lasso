@@ -1,4 +1,9 @@
-use kdeconnect_core::{PacketType, plugins::notification::Notification};
+use kdeconnect_core::{
+    PacketType, ProtocolPacket,
+    plugins::notification::{
+        Notification, NotificationAction, NotificationReply, NotificationRequest,
+    },
+};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -13,37 +18,51 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
     let e = engine.clone();
     ui.on_dismiss_notice(move |id| {
         let Some(ui) = weak.upgrade() else { return };
-        let Some(device) = selected_id(&ui) else {
-            return;
-        };
-        send(
-            &e,
-            packet(
-                device.clone(),
-                PacketType::NotificationRequest,
-                serde_json::json!({ "cancel": id.as_str() }),
-            ),
-        );
-        // Remove it now; waiting for the phone's cancel echo makes a swiped row bounce back.
+        let device = selected_id(&ui);
+        let matches =
+            |n: &Notification| n.is_clearable == Some(true) && n.id.as_deref() == Some(id.as_str());
+        let mut phone_removed = false;
         with_shared(|s| {
-            if let Some(list) = s.state.notifications.get_mut(&device.0) {
-                list.retain(|n| n.id.as_deref() != Some(id.as_str()));
+            let pc = &mut s.state.pc_notifications;
+            let count = pc.len();
+            pc.retain(|n| !matches(n));
+            if pc.len() == count
+                && let Some(list) = device
+                    .as_ref()
+                    .and_then(|d| s.state.notifications.get_mut(&d.0))
+            {
+                let count = list.len();
+                list.retain(|n| !matches(n));
+                phone_removed = list.len() != count;
             }
-            let changed = state::Changed {
-                notifications: true,
-                ..state::Changed::default()
-            };
-            refresh(&ui, &s.state, &changed);
+            refresh(
+                &ui,
+                &s.state,
+                &state::Changed {
+                    notifications: true,
+                    ..Default::default()
+                },
+            );
         });
+        if phone_removed && let Some(device) = device {
+            send(
+                &e,
+                packet(
+                    device,
+                    ProtocolPacket::from_body(
+                        PacketType::NotificationRequest,
+                        &NotificationRequest::Dismiss(id.to_string()),
+                    ),
+                ),
+            );
+        }
     });
     let weak = ui.as_weak();
     let e = engine.clone();
     ui.on_dismiss_group(move |app| {
         let Some(ui) = weak.upgrade() else { return };
-        let Some(device) = selected_id(&ui) else {
-            return;
-        };
-        let clears = |n: &kdeconnect_core::plugins::notification::Notification| {
+        let device = selected_id(&ui);
+        let clears = |n: &Notification| {
             n.is_clearable == Some(true)
                 && n.app_name.as_deref().unwrap_or_default() == app.as_str()
         };
@@ -51,7 +70,11 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         // Removed now, like a single dismiss, so the animated card does not flash back.
         let mut ids = Vec::new();
         with_shared(|s| {
-            if let Some(list) = s.state.notifications.get_mut(&device.0) {
+            s.state.pc_notifications.retain(|n| !clears(n));
+            if let Some(list) = device
+                .as_ref()
+                .and_then(|d| s.state.notifications.get_mut(&d.0))
+            {
                 ids = list
                     .iter()
                     .filter(|n| clears(n))
@@ -65,13 +88,16 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
             };
             refresh(&ui, &s.state, &changed);
         });
+        let Some(device) = device else { return };
         for id in ids {
             send(
                 &e,
                 packet(
                     device.clone(),
-                    PacketType::NotificationRequest,
-                    serde_json::json!({ "cancel": id }),
+                    ProtocolPacket::from_body(
+                        PacketType::NotificationRequest,
+                        &NotificationRequest::Dismiss(id),
+                    ),
                 ),
             );
         }
@@ -82,9 +108,12 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
             return;
         };
-        let body =
-            serde_json::json!({ "requestReplyId": reply_id.as_str(), "message": message.as_str() });
-        send(&e, packet(device, PacketType::NotificationReply, body));
+        let reply = NotificationReply {
+            request_reply_id: reply_id.to_string(),
+            message: message.to_string(),
+        };
+        let reply = ProtocolPacket::from_body(PacketType::NotificationReply, &reply);
+        send(&e, packet(device, reply));
     });
     let weak = ui.as_weak();
     let e = engine.clone();
@@ -92,8 +121,12 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
             return;
         };
-        let body = serde_json::json!({ "key": id.as_str(), "action": action.as_str() });
-        send(&e, packet(device, PacketType::NotificationAction, body));
+        let action = NotificationAction {
+            key: id.to_string(),
+            action: action.to_string(),
+        };
+        let action = ProtocolPacket::from_body(PacketType::NotificationAction, &action);
+        send(&e, packet(device, action));
     });
 }
 

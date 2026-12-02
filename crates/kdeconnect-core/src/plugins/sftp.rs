@@ -5,8 +5,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use once_cell::sync::Lazy;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Mutex as AsyncMutex;
@@ -37,35 +36,71 @@ const AUX_CMD_TIMEOUT: Duration = Duration::from_secs(10);
 /// registers the disconnect without a long delay.
 const SHUTDOWN_UNMOUNT_BUDGET: Duration = Duration::from_secs(15);
 
-/// device_id → actual mount point of a mount this process created or
-/// adopted. Purely a cache: the source of truth is the host's mount table,
-/// which every user-facing query re-checks (the user can unmount from the
-/// file manager at any time, behind our back — that's the point).
-static MOUNTS: Lazy<StdMutex<HashMap<String, PathBuf>>> =
-    Lazy::new(|| StdMutex::new(HashMap::new()));
+/// This process's SFTP mounts. Cheap to clone; clones share one table.
+///
+/// `points` maps device ID to the mount point this process created or adopted.
+/// It is a cache: the host's mount table is the truth, and every user-facing
+/// query re-checks it (the user can unmount from the file manager at any time).
+/// `locks` serialises each device's mount lifecycle, so a double-click on
+/// "Browse" or a duplicate `kdeconnect.sftp` cannot race two `sshfs` processes
+/// onto one mount point.
+#[derive(Clone, Default)]
+pub struct Mounts(Arc<StdMutex<MountTable>>);
 
-/// device_id → per-device lock serialising the mount/unmount lifecycle.
-/// Without this a double-click on "Browse", or a second `kdeconnect.sftp`
-/// packet arriving while the first is still mounting, could race two `sshfs`
-/// processes onto the same mount point (or a mount against an unmount),
-/// leaving a half-mounted, wedged entry. Every operation that touches a
-/// device's mount point holds this for the whole critical section.
-static OP_LOCKS: Lazy<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>> =
-    Lazy::new(|| StdMutex::new(HashMap::new()));
+#[derive(Default)]
+struct MountTable {
+    points: HashMap<String, PathBuf>,
+    locks: HashMap<String, Arc<AsyncMutex<()>>>,
+}
 
-/// Get (or create) the serialisation lock for one device.
-fn op_lock(device_id: &str) -> Arc<AsyncMutex<()>> {
-    OP_LOCKS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(device_id.to_string())
-        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-        .clone()
+impl Mounts {
+    fn table(&self) -> std::sync::MutexGuard<'_, MountTable> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Get (or create) the serialisation lock for one device.
+    fn op_lock(&self, device_id: &str) -> Arc<AsyncMutex<()>> {
+        self.table()
+            .locks
+            .entry(device_id.to_string())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    fn register(&self, device_id: &str, mount_point: &Path) {
+        self.table()
+            .points
+            .insert(device_id.to_string(), mount_point.to_path_buf());
+    }
+
+    fn unregister(&self, device_id: &str) {
+        self.table().points.remove(device_id);
+    }
+
+    fn known(&self) -> Vec<(String, PathBuf)> {
+        self.table()
+            .points
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// The mount point to use: the one already in use, else a free name under
+    /// `~/KDE Connect/`.
+    fn mount_point_for(&self, device_id: &str, device_name: &str) -> PathBuf {
+        let table = self.table();
+        match table.points.get(device_id) {
+            Some(existing) => existing.clone(),
+            None => free_mount_point(device_id, device_name, &table.points),
+        }
+    }
 }
 
 /// `kdeconnect.sftp` — login info the phone sends in response to a
 /// `kdeconnect.sftp.request { startBrowsing: true }`.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SftpInfo {
     pub ip: String,
@@ -76,6 +111,27 @@ pub struct SftpInfo {
     pub path: Option<String>,
     #[serde(default)]
     pub multi_paths: Option<Vec<String>>,
+}
+
+/// Hand-written so the one-time password never reaches a log.
+impl std::fmt::Debug for SftpInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SftpInfo")
+            .field("ip", &self.ip)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &"<hidden>")
+            .field("path", &self.path)
+            .field("multi_paths", &self.multi_paths)
+            .finish()
+    }
+}
+
+/// Outgoing `kdeconnect.sftp.request`: ask the phone to start its SFTP server.
+#[derive(Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpRequest {
+    pub start_browsing: bool,
 }
 
 impl SftpInfo {
@@ -92,7 +148,12 @@ impl SftpInfo {
     /// path is under `/run` or contains a dot-directory, but shows mounts
     /// under the home directory — which is what puts the device in the file
     /// manager sidebar with its own unmount/eject button.
-    pub async fn browse(&self, device_id: &str, device_name: &str) -> anyhow::Result<PathBuf> {
+    pub async fn browse(
+        &self,
+        ours: &Mounts,
+        device_id: &str,
+        device_name: &str,
+    ) -> anyhow::Result<PathBuf> {
         preflight().await?;
 
         // `user` becomes the leading characters of the "user@host:path"
@@ -107,10 +168,10 @@ impl SftpInfo {
         // Serialise the whole mount lifecycle for this device so a second
         // browse (double-click, or a duplicate sftp packet) can't race a
         // second sshfs onto the same point.
-        let lock = op_lock(device_id);
+        let lock = ours.op_lock(device_id);
         let _guard = lock.lock().await;
 
-        let mount_point = mount_point_for(device_id, device_name);
+        let mount_point = ours.mount_point_for(device_id, device_name);
         let mount_point_str = mount_point.to_string_lossy().into_owned();
 
         let mounts = host_mount_points().await;
@@ -128,7 +189,7 @@ impl SftpInfo {
         if mounts.iter().any(|m| m == &mount_point_str) {
             if is_healthy(&mount_point_str).await {
                 info!("[sftp] {} already mounted", mount_point_str);
-                register_mount(device_id, &mount_point);
+                ours.register(device_id, &mount_point);
                 open(&mount_point_str).await?;
                 return Ok(mount_point);
             }
@@ -267,43 +328,19 @@ impl SftpInfo {
             anyhow::bail!("sshfs failed: {}", String::from_utf8_lossy(&stderr).trim());
         }
 
-        register_mount(device_id, &mount_point);
+        ours.register(device_id, &mount_point);
         open(&mount_point_str).await?;
         Ok(mount_point)
     }
 }
 
-/// If the device's share is already mounted and responsive, open it in the
-/// file manager and return true — the caller can then skip the whole
-/// phone round-trip (sftp.request → sftp packet → mount).
-pub async fn open_mounted(device_id: &str, device_name: &str) -> bool {
-    let lock = op_lock(device_id);
-    let _guard = lock.lock().await;
-
-    let mount_point = mount_point_for(device_id, device_name);
-    let mount_point_str = mount_point.to_string_lossy().into_owned();
-
-    if !host_mount_points()
-        .await
-        .iter()
-        .any(|m| m == &mount_point_str)
-    {
-        return false;
-    }
-    if !is_healthy(&mount_point_str).await {
-        return false;
-    }
-    register_mount(device_id, &mount_point);
-    open(&mount_point_str).await.is_ok()
-}
-
 /// Unmount a device's share. Returns Ok(true) if a live mount was actually
 /// unmounted, Ok(false) if there was nothing mounted.
-pub async fn unmount(device_id: &str, device_name: &str) -> anyhow::Result<bool> {
-    let lock = op_lock(device_id);
+pub async fn unmount(ours: &Mounts, device_id: &str, device_name: &str) -> anyhow::Result<bool> {
+    let lock = ours.op_lock(device_id);
     let _guard = lock.lock().await;
 
-    let mount_point = mount_point_for(device_id, device_name);
+    let mount_point = ours.mount_point_for(device_id, device_name);
     let mount_point_str = mount_point.to_string_lossy().into_owned();
 
     let mounts = host_mount_points().await;
@@ -322,7 +359,7 @@ pub async fn unmount(device_id: &str, device_name: &str) -> anyhow::Result<bool>
         unmounted = true;
     }
 
-    unregister_mount(device_id);
+    ours.unregister(device_id);
     cleanup_mount_dir(&mount_point_str).await;
     Ok(unmounted)
 }
@@ -331,13 +368,8 @@ pub async fn unmount(device_id: &str, device_name: &str) -> anyhow::Result<bool>
 /// shutdown, after which the mounts would only go stale. Bounded overall so
 /// a single wedged mount can't hold up process exit (the phone should see
 /// the disconnect promptly).
-pub async fn unmount_all() {
-    let entries: Vec<(String, PathBuf)> = {
-        let guard = MOUNTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-    };
+pub async fn unmount_all(ours: &Mounts) {
+    let entries = ours.known();
     if entries.is_empty() {
         return;
     }
@@ -349,7 +381,7 @@ pub async fn unmount_all() {
                 info!("[sftp] unmounting {} on shutdown", mount_point_str);
                 let _ = force_unmount(&mount_point_str).await;
             }
-            unregister_mount(&device_id);
+            ours.unregister(&device_id);
             cleanup_mount_dir(&mount_point_str).await;
         }
     };
@@ -359,23 +391,6 @@ pub async fn unmount_all() {
     {
         warn!("[sftp] shutdown unmount exceeded its time budget; exiting anyway");
     }
-}
-
-/// Which of the given (device_id, device_name) pairs currently have a live
-/// mount, checked against the host mount table in a single read.
-pub async fn mounted_devices(devices: &[(String, String)]) -> Vec<String> {
-    if devices.is_empty() {
-        return Vec::new();
-    }
-    let mounts = host_mount_points().await;
-    devices
-        .iter()
-        .filter(|(id, name)| {
-            let mp = mount_point_for(id, name).to_string_lossy().into_owned();
-            mounts.iter().any(|m| m == &mp)
-        })
-        .map(|(id, _)| id.clone())
-        .collect()
 }
 
 /// Specific, actionable reasons `browse()` can't proceed — surfaced to the
@@ -500,48 +515,34 @@ fn sanitize_name(device_id: &str, device_name: &str) -> String {
         .trim_matches('.')
         .to_string();
     if cleaned.is_empty() {
-        format!("device-{}", &device_id[..device_id.len().min(8)])
+        // By characters: a byte slice panics inside a multi-byte character.
+        let short: String = device_id.chars().take(8).collect();
+        format!("device-{short}")
     } else {
         cleaned
     }
 }
 
-fn mount_point_for(device_id: &str, device_name: &str) -> PathBuf {
-    let guard = MOUNTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(existing) = guard.get(device_id) {
-        return existing.clone();
-    }
-    let mut candidate = mounts_base_dir().join(sanitize_name(device_id, device_name));
-    // Two devices with the same human name must not fight over one mount
-    // point; disambiguate the second with a device-id suffix.
-    let taken_by_other = guard
+/// A mount point for this device, unless another known device already uses its
+/// name: two phones with the same human name get a device-ID suffix.
+fn free_mount_point(
+    device_id: &str,
+    device_name: &str,
+    known: &HashMap<String, PathBuf>,
+) -> PathBuf {
+    let candidate = mounts_base_dir().join(sanitize_name(device_id, device_name));
+    let taken_by_other = known
         .iter()
         .any(|(id, path)| id != device_id && *path == candidate);
-    if taken_by_other {
-        let suffix: String = device_id.chars().take(6).collect();
-        candidate = mounts_base_dir().join(format!(
-            "{} ({})",
-            sanitize_name(device_id, device_name),
-            suffix
-        ));
+    if !taken_by_other {
+        return candidate;
     }
-    candidate
-}
-
-fn register_mount(device_id: &str, mount_point: &Path) {
-    MOUNTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(device_id.to_string(), mount_point.to_path_buf());
-}
-
-fn unregister_mount(device_id: &str) {
-    MOUNTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(device_id);
+    let suffix: String = device_id.chars().take(6).collect();
+    mounts_base_dir().join(format!(
+        "{} ({})",
+        sanitize_name(device_id, device_name),
+        suffix
+    ))
 }
 
 /// Reads the host's `/proc/mounts` (via `host_command`, so this is the
@@ -717,5 +718,25 @@ mod tests {
     fn sanitize_empty_falls_back_to_id() {
         assert_eq!(sanitize_name("abcdef1234", "///"), "---");
         assert_eq!(sanitize_name("abcdef1234", ""), "device-abcdef12");
+    }
+
+    #[test]
+    fn fallback_name_never_splits_a_character() {
+        assert_eq!(sanitize_name("abcdefgé12", ""), "device-abcdefgé");
+        assert_eq!(sanitize_name("é", ""), "device-é");
+    }
+
+    #[test]
+    fn two_phones_with_one_name_get_separate_mount_points() {
+        let mounts = Mounts::default();
+        let first = mounts.mount_point_for("aaaaaa11", "Pixel");
+        mounts.register("aaaaaa11", &first);
+        let second = mounts.mount_point_for("bbbbbb22", "Pixel");
+        assert_ne!(first, second);
+        assert!(second.ends_with("Pixel (bbbbbb)"), "{second:?}");
+        assert_eq!(mounts.mount_point_for("aaaaaa11", "Renamed"), first, "kept");
+
+        mounts.unregister("aaaaaa11");
+        assert!(mounts.known().is_empty());
     }
 }

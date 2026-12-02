@@ -1,6 +1,6 @@
 import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
-import { Caption, Card, FadeText, Icon } from "../components/primitives.slint";
+import { Caption, Card, Icon } from "../components/primitives.slint";
 import { IconButton } from "../components/buttons.slint";
 import { AccentSlider } from "../components/accent-slider.slint";
 
@@ -129,10 +129,10 @@ export component NowPlaying inherits Card {
             }
             VerticalLayout {
                 spacing: 6px;
-                // Long titles fade out instead of pushing the controls.
-                FadeText { text: root.track-title; text-color: Theme.fg; font-size: 20px; font-weight: 600; }
+                // Long titles end in "…": a fade can't match the cover behind it.
+                Text { text: root.track-title; color: Theme.fg; font-size: 20px; font-weight: 600; overflow: elide; wrap: no-wrap; }
                 // Same colour as the title, so it stays readable over the cover art.
-                FadeText { text: root.track-subtitle; text-color: Theme.fg.transparentize(25%); font-size: 14px; }
+                Text { text: root.track-subtitle; color: Theme.fg.transparentize(25%); font-size: 14px; overflow: elide; wrap: no-wrap; }
                 if root.length-ms > 0: VerticalLayout {
                     spacing: 6px;
                     Rectangle { height: 18px; }

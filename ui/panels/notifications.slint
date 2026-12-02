@@ -40,7 +40,13 @@ export component NotificationsPane inherits VerticalLayout {
             // Rectangle in between stops the layout from overriding that height with its own.
             min-height: self.gone ? 0 : content.min-height;
             preferred-height: self.gone ? 0 : content.preferred-height;
-            animate min-height, preferred-height { duration: 220ms; delay: 240ms; easing: ease-in; }
+            // The delay is only for Clear all, so the rows leave first. Expand and collapse
+            // start at once and settle quickly.
+            animate min-height, preferred-height {
+                duration: self.gone ? 220ms : 160ms;
+                delay: self.gone ? 240ms : 0ms;
+                easing: ease-out;
+            }
             Rectangle {
                 clip: true;
                 border-radius: Theme.radius;
@@ -126,7 +132,7 @@ export component NotificationsPane inherits VerticalLayout {
                             animate background { duration: Theme.quick; }
                             opacity: 0;
                             init => { self.opacity = 1; }
-                            animate opacity { duration: Theme.smooth; easing: ease-out; }
+                            animate opacity { duration: Theme.quick; easing: ease-out; }
                             accessible-role: button;
                             accessible-label: "Show all " + g.app + " notifications";
                             clicked => { g.expanded = true; }
@@ -166,7 +172,7 @@ export component NotificationsPane inherits VerticalLayout {
                             padding-top: g.notices.length > 1 ? 4px : 0px;
                             opacity: 0;
                             init => { self.opacity = 1; }
-                            animate opacity { duration: Theme.smooth; easing: ease-out; }
+                            animate opacity { duration: Theme.quick; easing: ease-out; }
                             for n[i] in g.notices: VerticalLayout {
                                 spacing: 6px;
                                 if i > 0: Divider { }

@@ -23,13 +23,21 @@ fn main() -> AppResult {
         return snapshot(&window, path.into());
     }
     let tray = tray(&window)?;
-    if std::env::var_os("LASSO_PREVIEW").is_none() {
+    let shutdown = if std::env::var_os("LASSO_PREVIEW").is_none() {
         // Fails if KDE Connect already owns port 1716; it shares our config.
-        lasso::live::start(&window, Some(&tray), lasso::platform::native())
-            .map_err(|e| format!("KDE Connect engine: {e:#}"))?;
-    }
+        Some(
+            lasso::live::start(&window, Some(&tray), lasso::platform::native())
+                .map_err(|e| format!("KDE Connect engine: {e:#}"))?,
+        )
+    } else {
+        None
+    };
     window.show()?;
     slint::run_event_loop_until_quit()?;
+    // Unmount phone storage before exit; a mount left behind goes stale.
+    if let Some(shutdown) = shutdown {
+        shutdown.run();
+    }
     Ok(())
 }
 

@@ -263,7 +263,8 @@ impl Display for DeviceType {
 }
 
 impl ProtocolPacket {
-    pub fn new(t: PacketType, body: Value) -> Self {
+    /// Raw constructor; outside this module packets are built from typed bodies.
+    fn new(t: PacketType, body: Value) -> Self {
         Self {
             id: Some(
                 SystemTime::now()
@@ -278,6 +279,11 @@ impl ProtocolPacket {
         }
     }
 
+    /// Packet with an empty body (`{}`), for plain requests.
+    pub fn empty(t: PacketType) -> Self {
+        Self::new(t, Value::Object(Default::default()))
+    }
+
     /// Packet from a serializable body. Our bodies are derive(Serialize)
     /// structs with string map keys, so encoding cannot fail; if it ever
     /// did, the packet goes out with an empty body and the error is logged.
@@ -289,16 +295,12 @@ impl ProtocolPacket {
         Self::new(t, value)
     }
 
-    pub fn new_with_payload(
-        t: PacketType,
-        body: Value,
-        payload_size: u64,
-        payload_transfer_info: Option<PacketPayloadTransferInfo>,
-    ) -> Self {
+    /// Typed body announcing a payload of `payload_size` bytes; the sender fills
+    /// in `payload_transfer_info` once its listener is up.
+    pub fn from_body_with_payload(t: PacketType, body: &impl Serialize, payload_size: u64) -> Self {
         Self {
             payload_size: Some(payload_size),
-            payload_transfer_info,
-            ..Self::new(t, body)
+            ..Self::from_body(t, body)
         }
     }
 

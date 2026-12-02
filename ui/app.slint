@@ -33,6 +33,8 @@ export component MainWindow inherits Window {
     callback action(DeviceAction);
     // Show a transferred file in the file manager.
     callback open-folder(string);
+    callback cancel-transfer(string);
+    callback clear-transfer(string);
     callback pair-device(string);
     // True while the Connect dialog is open: the app looks for devices only then.
     in-out property <bool> connecting;
@@ -141,7 +143,7 @@ export component MainWindow inherits Window {
     // A paired phone is connected now.
     property <bool> phone-up: root.devices.length > 0 && root.device.connected;
     // Nothing for Home to show without the phone: no player and no notification on this computer.
-    property <bool> home-empty: root.notices.length == 0 && !root.bar-has-media && root.device-transfers.length == 0;
+    property <bool> home-empty: root.notices.length == 0 && !root.bar-has-media && (!root.phone-up || root.device-transfers.length == 0);
     // Home works without the phone: this computer's media and notifications need none. Its top
     // card holds the player, so the bottom bar stays out while Home is up.
     property <bool> home-pane: root.selected-section == 0 && (root.phone-up || !root.home-empty);
@@ -225,6 +227,8 @@ export component MainWindow inherits Window {
                         root.open-folder(path);
                         if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
                     }
+                    cancel-transfer(id) => { root.cancel-transfer(id); }
+                    clear-transfer(id) => { root.clear-transfer(id); }
                     action(kind) => {
                         root.action(kind);
                         if !root.live {
@@ -265,7 +269,7 @@ export component MainWindow inherits Window {
                 if root.home-pane: HomePane {
                     has-media: root.bar-has-media;
                     notices: root.notices;
-                    transfers: root.device-transfers;
+                    transfers: root.phone-up ? root.device-transfers : [];
                     notice-action(id, label) => {
                         root.notice-action(id, label);
                         if !root.live { root.preview-feedback = "Notification actions are not connected in this preview."; }
@@ -286,6 +290,8 @@ export component MainWindow inherits Window {
                         root.open-folder(path);
                         if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
                     }
+                    cancel-transfer(id) => { root.cancel-transfer(id); }
+                    clear-transfer(id) => { root.clear-transfer(id); }
 
                     // The player the bar shows: the phone's, else one on this computer.
                     if root.bar-has-media: NowPlaying {

@@ -14,6 +14,8 @@ export component HomePane inherits ScrollView {
     callback dismiss-notice(string);
     callback reply-to-notice(string, string);
     callback open-folder(string);
+    callback cancel-transfer(string);
+    callback clear-transfer(string);
 
     opacity: 0;
     init => { self.opacity = 1; }
@@ -49,6 +51,8 @@ export component HomePane inherits ScrollView {
                     TransferRow {
                         item: t;
                         open-folder(path) => { root.open-folder(path); }
+                        cancel(id) => { root.cancel-transfer(id); }
+                        clear(id) => { root.clear-transfer(id); }
                     }
                 }
             }

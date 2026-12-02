@@ -9,7 +9,10 @@ use libpulse_binding::{
     volume::{ChannelVolumes, Volume},
 };
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -25,7 +28,7 @@ const MAX_VOLUME: u32 = 0x10000;
 // Protocol types
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SinkInfo {
     pub name: String,
     pub description: String,
@@ -40,6 +43,15 @@ pub struct SinkInfo {
 pub struct SystemVolume {
     #[serde(rename = "sinkList")]
     pub sink_list: Vec<SinkInfo>,
+}
+
+/// Outgoing per-sink change, the short form of a `kdeconnect.systemvolume` packet.
+#[derive(Debug, Clone, Serialize)]
+struct SinkUpdate<'a> {
+    name: &'a str,
+    volume: u32,
+    muted: bool,
+    enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +71,7 @@ pub struct SystemVolumeRequest {
 #[derive(Debug)]
 enum PaMessage {
     GetSinks,
+    SinksChanged,
     SetSinkVolume(String, u32),
     SetSinkMute(String, bool),
 }
@@ -67,9 +80,11 @@ enum PaMessage {
 // Connection wrapper
 // ---------------------------------------------------------------------------
 
+/// One device's PulseAudio worker. Owned by the engine; dropping it ends the worker.
 #[derive(Clone)]
-struct PaConnection {
+pub struct PaConnection {
     tx: mpsc::UnboundedSender<PaMessage>,
+    initialized: Arc<AtomicBool>,
 }
 
 impl PaConnection {
@@ -78,27 +93,16 @@ impl PaConnection {
     }
 }
 
-// Global map: device_id → PA connection handle.
-static PA_CONNECTIONS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, PaConnection>>> =
-    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
-
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 impl SystemVolumeRequest {
-    pub async fn handle(&self, device: &Device) {
+    pub fn handle(&self, device: &Device, conn: Option<&PaConnection>) {
         info!(
             "[systemvolume] handle called: request_sinks={:?} name={:?} volume={:?} muted={:?}",
             self.request_sinks, self.name, self.volume, self.muted
         );
-        let conn = {
-            let map = PA_CONNECTIONS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.get(&device.device_id.0).cloned()
-        };
-
         let Some(conn) = conn else {
             warn!("[systemvolume] no PA connection for {}", device.device_id);
             return;
@@ -110,10 +114,18 @@ impl SystemVolumeRequest {
             return;
         }
 
-        if let Some(name) = self.name.clone() {
+        if !conn.initialized.load(Ordering::Acquire) {
+            return;
+        }
+
+        if let Some(name) = self
+            .name
+            .clone()
+            .filter(|name| !name.is_empty() && !name.contains('\0'))
+        {
             if let Some(vol) = self.volume {
                 debug!("[systemvolume] set volume {} on '{}'", vol, name);
-                conn.send(PaMessage::SetSinkVolume(name.clone(), vol));
+                conn.send(PaMessage::SetSinkVolume(name.clone(), vol.min(MAX_VOLUME)));
             }
             if let Some(muted) = self.muted {
                 debug!("[systemvolume] set mute {} on '{}'", muted, name);
@@ -123,31 +135,18 @@ impl SystemVolumeRequest {
     }
 }
 
-/// Called on device connect — starts the persistent PA thread for this device.
-pub fn on_device_connect(device_id: DeviceId, core_tx: mpsc::UnboundedSender<CoreEvent>) {
-    info!("[systemvolume] on_device_connect for {}", device_id.0);
-
-    let (tx, rx) = mpsc::unbounded_channel::<PaMessage>();
-    let conn = PaConnection { tx };
-
-    {
-        let mut map = PA_CONNECTIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Drop the old sender — this closes the old thread's channel, causing it to exit cleanly.
-        map.remove(&device_id.0);
-        map.insert(device_id.0.clone(), conn);
+impl PaConnection {
+    /// Start the persistent PA thread for this device. The thread ends once the
+    /// returned handle and its clones are dropped.
+    pub fn start(device_id: DeviceId, core_tx: mpsc::UnboundedSender<CoreEvent>) -> Self {
+        info!("[systemvolume] starting PA worker for {}", device_id.0);
+        let (tx, rx) = mpsc::unbounded_channel::<PaMessage>();
+        let changes = tx.downgrade();
+        let initialized = Arc::new(AtomicBool::new(false));
+        let worker_initialized = initialized.clone();
+        std::thread::spawn(move || pa_thread(device_id, core_tx, rx, changes, worker_initialized));
+        Self { tx, initialized }
     }
-
-    let did = device_id.clone();
-    std::thread::spawn(move || {
-        pa_thread(did.clone(), core_tx, rx);
-        let mut map = PA_CONNECTIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.remove(&did.0);
-        info!("[systemvolume] PA thread exited for {}", did.0);
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -158,10 +157,12 @@ fn pa_thread(
     device_id: DeviceId,
     core_tx: mpsc::UnboundedSender<CoreEvent>,
     mut rx: mpsc::UnboundedReceiver<PaMessage>,
+    changes: mpsc::WeakUnboundedSender<PaMessage>,
+    initialized: Arc<AtomicBool>,
 ) {
     let mut retry_count: u32 = 0;
 
-    'outer: loop {
+    'outer: while !rx.is_closed() {
         if retry_count > 0 {
             let delay_ms = (100u64 * (1u64 << (retry_count - 1).min(6))).min(5000);
             info!(
@@ -243,32 +244,27 @@ fn pa_thread(
         info!("[systemvolume] PA connected");
         retry_count = 0;
 
-        // Subscribe to sink changes — signal ourselves via the message channel.
-        let did_sub = device_id.clone();
+        // A server change can switch the default output without changing a sink.
+        let changes = changes.clone();
         context.set_subscribe_callback(Some(Box::new(move |facility, _op, _index| {
-            if facility == Some(Facility::Sink) {
-                let map = PA_CONNECTIONS
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(conn) = map.get(&did_sub.0) {
-                    conn.send(PaMessage::GetSinks);
-                }
+            if matches!(facility, Some(Facility::Sink | Facility::Server))
+                && let Some(tx) = changes.upgrade()
+            {
+                let _ = tx.send(PaMessage::SinksChanged);
             }
         })));
-        context.subscribe(InterestMaskSet::SINK, |_| {});
+        context.subscribe(InterestMaskSet::SINK | InterestMaskSet::SERVER, |_| {});
 
-        // Send initial sink list.
         mainloop.unlock();
-        if let Some(sinks) = enumerate_sinks(&mut mainloop, &context) {
-            info!(
-                "[systemvolume] sending {} initial sink(s) to phone",
-                sinks.len()
-            );
-            send_sink_list(sinks, &device_id, &core_tx);
+        // Never replay commands from before the audio server reconnected.
+        while rx.try_recv().is_ok() {}
+        let mut previous = enumerate_sinks(&mut mainloop, &context);
+        if let Some(sinks) = &previous {
+            send_sink_list(sinks, &device_id, &core_tx, &initialized);
         }
 
         // Message loop.
-        loop {
+        while !rx.is_closed() {
             // Check context is still alive.
             mainloop.lock();
             let state = context.get_state();
@@ -277,6 +273,7 @@ fn pa_thread(
             match state {
                 ContextState::Ready => {}
                 _ => {
+                    initialized.store(false, Ordering::Release);
                     warn!("[systemvolume] PA context lost — reconnecting");
                     context.disconnect();
                     mainloop.stop();
@@ -286,43 +283,41 @@ fn pa_thread(
             }
 
             match rx.try_recv() {
-                Ok(PaMessage::GetSinks) => {
-                    // Drain duplicate GetSinks — only respond once.
-                    while matches!(rx.try_recv(), Ok(PaMessage::GetSinks)) {}
+                Ok(message @ (PaMessage::GetSinks | PaMessage::SinksChanged)) => {
                     if let Some(sinks) = enumerate_sinks(&mut mainloop, &context) {
-                        send_sink_list(sinks, &device_id, &core_tx);
-                    }
-                }
-                Ok(PaMessage::SetSinkVolume(name, volume)) => {
-                    // Deduplicate rapid volume changes for the same sink.
-                    let mut final_vol = volume;
-                    while let Ok(PaMessage::SetSinkVolume(n, v)) = rx.try_recv() {
-                        if n == name {
-                            final_vol = v;
+                        if let Some(old) = previous
+                            .as_deref()
+                            .filter(|_| matches!(message, PaMessage::SinksChanged))
+                            && let Some(updates) = sink_updates(old, &sinks)
+                        {
+                            for packet in updates {
+                                send_sink_packet(packet, &device_id, &core_tx);
+                            }
+                        } else {
+                            send_sink_list(&sinks, &device_id, &core_tx, &initialized);
                         }
+                        previous = Some(sinks);
                     }
-                    info!("[systemvolume] set volume {} on '{}'", final_vol, name);
-                    set_volume(&mut mainloop, &context, &name, final_vol);
                 }
-                Ok(PaMessage::SetSinkMute(name, muted)) => {
+                Ok(PaMessage::SetSinkVolume(name, volume))
+                    if initialized.load(Ordering::Acquire) =>
+                {
+                    set_volume(&mut mainloop, &context, &name, volume);
+                }
+                Ok(PaMessage::SetSinkMute(name, muted)) if initialized.load(Ordering::Acquire) => {
                     info!("[systemvolume] set mute {} on '{}'", muted, name);
                     set_mute(&mut mainloop, &context, &name, muted);
                 }
+                Ok(_) => {}
                 Err(mpsc::error::TryRecvError::Empty) => {
                     // Nothing pending — yield briefly.
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    info!(
-                        "[systemvolume] channel closed for {} — exiting",
-                        device_id.0
-                    );
-                    context.disconnect();
-                    mainloop.stop();
-                    return;
-                }
+                Err(mpsc::error::TryRecvError::Disconnected) => break,
             }
         }
+        context.disconnect();
+        mainloop.stop();
     }
 }
 
@@ -367,6 +362,8 @@ fn enumerate_sinks(mainloop: &mut Mainloop, context: &Context) -> Option<Vec<Sin
 
     if !wait_for_operation(mainloop, &op, 3) {
         warn!("[systemvolume] get_server_info timed out");
+        mainloop.unlock();
+        return None;
     }
     mainloop.unlock();
 
@@ -404,7 +401,7 @@ fn enumerate_sinks(mainloop: &mut Mainloop, context: &Context) -> Option<Vec<Sin
 }
 
 fn set_volume(mainloop: &mut Mainloop, context: &Context, name: &str, volume: u32) {
-    let channels: Arc<Mutex<u8>> = Arc::new(Mutex::new(2));
+    let channels = Arc::new(Mutex::new(None));
     let channels_cb = Arc::clone(&channels);
 
     mainloop.lock();
@@ -413,15 +410,18 @@ fn set_volume(mainloop: &mut Mainloop, context: &Context, name: &str, volume: u3
         if let ListResult::Item(info) = result {
             *channels_cb
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = info.channel_map.len();
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(info.channel_map.len());
         }
     });
 
-    wait_for_operation(mainloop, &op, 3);
-
-    let ch = *channels
+    let ready = wait_for_operation(mainloop, &op, 3);
+    let channels = *channels
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(ch) = channels.filter(|&ch| ready && ch > 0) else {
+        mainloop.unlock();
+        return;
+    };
     let mut cvol = ChannelVolumes::default();
     cvol.set(ch, Volume(volume));
 
@@ -463,15 +463,139 @@ fn pa_sink_to_info(info: &PASinkInfo, default_sink: &Option<String>) -> Option<S
     })
 }
 
+/// Keep the phone's existing sink objects when only their values changed.
+/// A different output layout needs a complete list instead.
+fn sink_updates(old: &[SinkInfo], new: &[SinkInfo]) -> Option<Vec<ProtocolPacket>> {
+    if old.len() != new.len()
+        || old.iter().zip(new).any(|(a, b)| {
+            a.name != b.name || a.description != b.description || a.max_volume != b.max_volume
+        })
+    {
+        return None;
+    }
+
+    Some(
+        old.iter()
+            .zip(new)
+            .filter(|(a, b)| a != b)
+            .map(|(_, sink)| {
+                ProtocolPacket::from_body(
+                    PacketType::SystemVolume,
+                    &SinkUpdate {
+                        name: &sink.name,
+                        volume: sink.volume,
+                        muted: sink.muted,
+                        enabled: sink.enabled,
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
 fn send_sink_list(
-    sinks: Vec<SinkInfo>,
+    sinks: &[SinkInfo],
     device_id: &DeviceId,
     core_tx: &mpsc::UnboundedSender<CoreEvent>,
+    initialized: &AtomicBool,
 ) {
-    let packet =
-        ProtocolPacket::from_body(PacketType::SystemVolume, &SystemVolume { sink_list: sinks });
-    let _ = core_tx.send(CoreEvent::SendPacket {
-        device: device_id.clone(),
-        packet,
-    });
+    let packet = ProtocolPacket::from_body(
+        PacketType::SystemVolume,
+        &SystemVolume {
+            sink_list: sinks.to_vec(),
+        },
+    );
+    let queued = send_sink_packet(packet, device_id, core_tx);
+    initialized.store(queued && !sinks.is_empty(), Ordering::Release);
+}
+
+fn send_sink_packet(
+    packet: ProtocolPacket,
+    device_id: &DeviceId,
+    core_tx: &mpsc::UnboundedSender<CoreEvent>,
+) -> bool {
+    core_tx
+        .send(CoreEvent::SendPacket {
+            device: device_id.clone(),
+            packet,
+        })
+        .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn phone_volume_starts_from_the_pc_and_updates_after_initialization() {
+        let device = Device {
+            device_id: DeviceId("volume-test".into()),
+            ..Default::default()
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let initialized = Arc::new(AtomicBool::new(false));
+        let conn = PaConnection {
+            tx,
+            initialized: initialized.clone(),
+        };
+        let set = SystemVolumeRequest {
+            request_sinks: None,
+            name: Some("speakers".into()),
+            volume: Some(45_875),
+            muted: None,
+            enabled: None,
+        };
+        set.handle(&device, Some(&conn));
+        assert!(
+            rx.try_recv().is_err(),
+            "the phone must not overwrite the initial volume"
+        );
+
+        let initial = SinkInfo {
+            name: "speakers".into(),
+            description: "Speakers".into(),
+            muted: false,
+            volume: 32_768,
+            max_volume: MAX_VOLUME,
+            enabled: true,
+        };
+        let (core, mut packets) = mpsc::unbounded_channel();
+        send_sink_list(
+            std::slice::from_ref(&initial),
+            &device.device_id,
+            &core,
+            &initialized,
+        );
+        let first = packets.try_recv().ok().and_then(|event| match event {
+            CoreEvent::SendPacket { packet, .. } => Some(packet.body),
+            _ => None,
+        });
+        assert_eq!(
+            first.map(|body| body["sinkList"][0]["volume"].clone()),
+            Some(32_768.into())
+        );
+
+        set.handle(&device, Some(&conn));
+        assert!(
+            matches!(rx.try_recv(), Ok(PaMessage::SetSinkVolume(name, 45_875)) if name == "speakers")
+        );
+
+        let changed = SinkInfo {
+            volume: 45_875,
+            ..initial.clone()
+        };
+        let updates = sink_updates(&[initial], std::slice::from_ref(&changed)).unwrap_or_default();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].body["volume"], 45_875);
+        assert_eq!(updates[0].body["name"], "speakers");
+        assert!(sink_updates(&[], std::slice::from_ref(&changed)).is_none());
+        assert_eq!(
+            sink_updates(
+                std::slice::from_ref(&changed),
+                std::slice::from_ref(&changed)
+            )
+            .map(|packets| packets.len()),
+            Some(0)
+        );
+    }
 }

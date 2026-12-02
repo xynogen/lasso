@@ -85,6 +85,41 @@ impl Covers {
         });
         None
     }
+
+    /// The one cover decision for a track, shared by the window and the phone:
+    /// the player's own file if it is a readable image, else one lookup result,
+    /// else none. A file that fails to decode does not block the lookup.
+    pub(super) fn pick(&self, own: Option<PathBuf>, artist: &str, title: &str) -> Option<PathBuf> {
+        own.filter(|path| is_image(path))
+            .or_else(|| self.get(artist, title))
+    }
+}
+
+/// Whether `path` decodes as an image, by the same decoder the window draws with.
+/// Remembered by path, size and modified time: the poll asks every second, and a
+/// full decode each time would be wasted work. A file that changes is checked again.
+fn is_image(path: &std::path::Path) -> bool {
+    static CHECKED: Mutex<Option<HashMap<PathBuf, (Stamp, bool)>>> = Mutex::new(None);
+    let stamp = stamp(path);
+    let mut checked = CHECKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let checked = checked.get_or_insert_with(HashMap::new);
+    if let Some((seen, ok)) = checked.get(path)
+        && *seen == stamp
+    {
+        return *ok;
+    }
+    let ok = Image::load_from_path(path).is_ok_and(|image| image.size().width > 0);
+    // ponytail: grows by one entry per distinct cover path; covers are few per session.
+    checked.insert(path.to_path_buf(), (stamp, ok));
+    ok
+}
+
+fn stamp(path: &std::path::Path) -> Stamp {
+    std::fs::metadata(path)
+        .ok()
+        .map(|f| (f.len(), f.modified().ok()))
 }
 
 /// Size and modified time of a file. The phone writes its art in chunks, so a half-written
@@ -105,12 +140,10 @@ impl CoverImage {
         artist: &str,
         title: &str,
     ) -> (Image, Color) {
-        let Some(path) = own.or_else(|| covers.get(artist, title)) else {
+        let Some(path) = covers.pick(own, artist, title) else {
             return (Image::default(), Color::from_rgb_u8(0, 0, 0));
         };
-        let stamp = std::fs::metadata(&path)
-            .ok()
-            .map(|f| (f.len(), f.modified().ok()));
+        let stamp = stamp(&path);
         let mut last = self.0.borrow_mut();
         if let Some((cached, seen, image, tint)) = last.as_ref()
             && *cached == path
@@ -206,7 +239,7 @@ fn fetch_art(artist: &str, title: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{
         sync::{
             atomic::{AtomicUsize, Ordering::SeqCst},
@@ -219,7 +252,7 @@ mod tests {
 
     use super::*;
 
-    const PNG_1X1: &[u8] = &[
+    pub(in crate::live) const PNG_1X1: &[u8] = &[
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
         0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
         0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,

@@ -112,6 +112,7 @@ fn transfer_row(t: &kdeconnect_core::filetransfer::TransferInfo) -> Transfer {
     };
     let detail = match t.state.as_str() {
         "failed" => format!("{direction} \u{b7} Failed: {}", t.error),
+        "cancelled" => format!("{direction} \u{b7} Cancelled"),
         "completed" => format!("{direction} \u{b7} {}", state::human_size(t.total_bytes)),
         _ => format!(
             "{} of {}",
@@ -120,10 +121,12 @@ fn transfer_row(t: &kdeconnect_core::filetransfer::TransferInfo) -> Transfer {
         ),
     };
     Transfer {
+        id: t.transfer_id.as_str().into(),
         name: t.filename.as_str().into(),
         detail: detail.into(),
         progress: progress.clamp(0.0, 1.0),
         done,
+        running: t.state == "transferring",
         path: t.path.as_str().into(),
     }
 }
