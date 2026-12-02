@@ -14,8 +14,8 @@ use super::Engine;
 /// focus, so it is polled.
 const POLL: Duration = Duration::from_secs(1);
 
-/// The last text both sides agree on. A copy from the phone is written here first, so the
-/// poll does not send it straight back.
+/// Last synchronized text. Keep the lock across clipboard I/O so the poll can't observe a
+/// phone write before its echo has been recorded.
 #[derive(Clone, Default)]
 pub(super) struct ClipboardSync(Arc<Mutex<String>>);
 
@@ -26,19 +26,23 @@ impl ClipboardSync {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Text the phone sent. True when it differs from what is here and must be written.
-    fn phone_copied(&self, text: &str) -> bool {
+    fn phone_copied(
+        &self,
+        text: String,
+        write: impl FnOnce(&str) -> Result<(), arboard::Error>,
+    ) -> Result<(), arboard::Error> {
         let mut last = self.last();
-        if text.is_empty() || *last == text {
-            return false;
+        if !text.is_empty() && *last != text {
+            write(&text)?;
+            *last = text;
         }
-        text.clone_into(&mut last);
-        true
+        Ok(())
     }
 
     /// Text read on this computer. `Some` when it is new and goes to the phone.
-    fn here_copied(&self, text: String) -> Option<String> {
+    fn here_copied(&self, read: impl FnOnce() -> Option<String>) -> Option<String> {
         let mut last = self.last();
+        let text = read()?;
         if text.is_empty() || *last == text {
             return None;
         }
@@ -48,10 +52,7 @@ impl ClipboardSync {
 
     /// Put the phone's text on this computer's clipboard. Blocks; call off the UI thread.
     pub(super) fn write_from_phone(&self, text: String) {
-        if !self.phone_copied(&text) {
-            return;
-        }
-        if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+        if let Err(e) = self.phone_copied(text, |text| arboard::Clipboard::new()?.set_text(text)) {
             tracing::warn!("cannot write phone clipboard: {e}");
         }
     }
@@ -73,8 +74,8 @@ impl ClipboardSync {
                             .ok();
                     }
                     // ponytail: text only; arboard skips sources that offer other text types.
-                    let text = clipboard.as_mut().and_then(|c| c.get_text().ok());
-                    if let Some(text) = text.and_then(|t| sync.here_copied(t))
+                    if let Some(text) =
+                        sync.here_copied(|| clipboard.as_mut().and_then(|c| c.get_text().ok()))
                         && !first
                         && engine.send(AppEvent::ShareClipboard(text)).is_err()
                     {
@@ -95,20 +96,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_copy_from_the_phone_is_not_sent_back() {
+    fn a_failed_phone_write_can_be_retried_without_echo() {
         let sync = ClipboardSync::default();
-        assert!(sync.phone_copied("from phone"));
-        assert_eq!(sync.here_copied("from phone".into()), None, "no echo");
-        assert!(!sync.phone_copied("from phone"), "already here");
+        assert_eq!(
+            sync.here_copied(|| Some("local".into())),
+            Some("local".into())
+        );
+        assert!(
+            sync.phone_copied("from phone".into(), |_| Err(
+                arboard::Error::ClipboardOccupied
+            ))
+            .is_err()
+        );
+        assert_eq!(sync.here_copied(|| Some("local".into())), None);
+        sync.phone_copied("from phone".into(), |text| {
+            assert_eq!(text, "from phone");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            sync.here_copied(|| Some("from phone".into())),
+            None,
+            "no echo"
+        );
+        sync.phone_copied("from phone".into(), |_| panic!("already here"))
+            .unwrap();
     }
 
     #[test]
     fn only_new_text_from_here_goes_to_the_phone() {
         let sync = ClipboardSync::default();
-        assert_eq!(sync.here_copied("a".into()), Some("a".into()));
-        assert_eq!(sync.here_copied("a".into()), None);
-        assert_eq!(sync.here_copied(String::new()), None, "empty is never sent");
-        assert_eq!(sync.here_copied("b".into()), Some("b".into()));
-        assert!(!sync.phone_copied(""), "empty is never written");
+        assert_eq!(sync.here_copied(|| Some("a".into())), Some("a".into()));
+        assert_eq!(sync.here_copied(|| Some("a".into())), None);
+        assert_eq!(
+            sync.here_copied(|| Some(String::new())),
+            None,
+            "empty is never sent"
+        );
+        assert_eq!(sync.here_copied(|| Some("b".into())), Some("b".into()));
+        sync.phone_copied(String::new(), |_| panic!("empty is never written"))
+            .unwrap();
     }
 }
