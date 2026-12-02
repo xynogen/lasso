@@ -2,7 +2,9 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
     state::{self, AppState},
-    ui::{self, CommandPreview, MainWindow, Nearby, PhoneFile, PhoneFolder, Transfer, Tray},
+    ui::{
+        self, CommandPreview, FileKind, MainWindow, Nearby, PhoneFile, PhoneFolder, Transfer, Tray,
+    },
 };
 
 use super::selected_id;
@@ -35,7 +37,7 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
         ui.set_sims(ModelRc::default());
         ui.set_can_browse_storage(device.is_some_and(|d| d.connected));
     }
-    if changed.devices || changed.storage {
+    if changed.devices || changed.storage || changed.transfers {
         ui.set_phone_folder(phone_folder(state, device));
     }
     if changed.devices || changed.messages {
@@ -57,6 +59,7 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
 }
 
 /// The open phone folder for the selected device, or a closed one.
+/// Hidden entries (names starting with `.`) are left out, as phone file managers do.
 pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>) -> PhoneFolder {
     let Some((open, device)) = state
         .storage
@@ -66,31 +69,85 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
     else {
         return PhoneFolder::default();
     };
-    let title = match open.path.rsplit('/').find(|part| !part.is_empty()) {
-        Some(name) if !open.parents.is_empty() => name,
-        _ => device.name.as_str(),
-    };
+    let crumbs: Vec<SharedString> = std::iter::once(device.name.as_str())
+        .chain(open.trail.iter().map(|p| p.name.as_str()))
+        .map(Into::into)
+        .collect();
+    let at_roots = open.trail.is_empty();
+    let now = state::now_ms();
     let files: Vec<PhoneFile> = open
         .entries
         .iter()
-        .map(|e| PhoneFile {
-            name: e.name.as_str().into(),
-            path: e.path.as_str().into(),
-            folder: e.is_dir,
-            detail: if e.is_dir {
-                SharedString::default()
-            } else {
-                state::human_size(e.size).into()
-            },
+        .filter(|e| !e.name.starts_with('.'))
+        .map(|e| {
+            let when = state::relative_time(
+                e.modified
+                    .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok()),
+                now,
+            );
+            // ponytail: matched by name, so a file the phone shared with the same name counts too.
+            let transfer = state
+                .transfers
+                .iter()
+                .find(|t| !e.is_dir && t.device_id == device.id && t.filename == e.name);
+            let (progress, saved, detail) = match transfer {
+                Some(t) if t.state == "transferring" => {
+                    let row = transfer_row(t);
+                    (row.progress, String::new(), row.detail.to_string())
+                }
+                Some(t) if t.state == "completed" => {
+                    (1.0, t.path.clone(), "Saved to Downloads".to_owned())
+                }
+                _ => (
+                    -1.0,
+                    String::new(),
+                    match (e.is_dir, when.is_empty()) {
+                        (true, _) => when,
+                        (false, true) => state::human_size(e.size),
+                        (false, false) => format!("{} \u{b7} {when}", state::human_size(e.size)),
+                    },
+                ),
+            };
+            PhoneFile {
+                name: e.name.as_str().into(),
+                path: e.path.as_str().into(),
+                kind: file_kind(&e.name, e.is_dir, at_roots),
+                detail: detail.into(),
+                progress,
+                saved: saved.into(),
+            }
         })
         .collect();
     PhoneFolder {
         open: true,
-        title: title.into(),
-        can_go_up: !open.parents.is_empty(),
+        crumbs: ModelRc::new(VecModel::from(crumbs)),
         loading: open.loading,
         error: open.error.as_str().into(),
         files: ModelRc::new(VecModel::from(files)),
+    }
+}
+
+/// The icon for a phone entry, from its extension.
+fn file_kind(name: &str, is_dir: bool, at_roots: bool) -> FileKind {
+    if is_dir {
+        return if at_roots {
+            FileKind::Drive
+        } else {
+            FileKind::Folder
+        };
+    }
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "bmp" | "dng") => {
+            FileKind::Image
+        }
+        Some("mp4" | "mkv" | "webm" | "mov" | "3gp" | "avi") => FileKind::Video,
+        Some("mp3" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "wav" | "amr") => FileKind::Audio,
+        Some(
+            "pdf" | "txt" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "md" | "csv",
+        ) => FileKind::Document,
+        Some("zip" | "rar" | "7z" | "tar" | "gz" | "apk") => FileKind::Archive,
+        _ => FileKind::Other,
     }
 }
 

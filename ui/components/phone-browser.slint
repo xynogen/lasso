@@ -1,68 +1,125 @@
 import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
-import { PhoneFolder } from "../models.slint";
+import { FileKind, PhoneFolder } from "../models.slint";
 import { Caption, Card, Divider, Heading, Icon } from "primitives.slint";
-import { IconButton, Pressable } from "buttons.slint";
+import { Pressable } from "buttons.slint";
 
-// The phone's storage, one folder at a time. A folder opens on click; a file downloads.
+// The phone's storage, one folder at a time. The path on top jumps back; a folder opens
+// on click; a file downloads on click and shows its progress in its own row.
 export component PhoneBrowser inherits VerticalLayout {
     in property <PhoneFolder> folder;
     callback open(string);
     callback download(string);
-    callback up();
-    callback close();
+    // 0 is the storage roots, n the n-th folder on the path.
+    callback back-to(int);
+    callback show-saved(string);
     spacing: 8px;
     HorizontalLayout {
-        spacing: 4px;
-        if root.folder.can-go-up: IconButton {
-            label: "Back";
-            icon: IconSet.ArrowLeft;
-            clicked => { root.up(); }
-        }
-        Heading { text: root.folder.title; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-        IconButton {
-            label: "Close phone storage";
-            icon: IconSet.X;
-            clicked => { root.close(); }
+        spacing: 2px;
+        alignment: start;
+        for crumb[i] in root.folder.crumbs: HorizontalLayout {
+            property <bool> current: i == root.folder.crumbs.length - 1;
+            spacing: 2px;
+            if i > 0: Icon { icon: IconSet.ChevronRight; size: 14px; y: (parent.height - self.height) / 2; }
+            Pressable {
+                enabled: !current;
+                height: 28px;
+                border-radius: Theme.button-radius;
+                background: self.hovered && !current ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: i == 0 ? "Back to storage list" : "Back to " + crumb;
+                clicked => { root.back-to(i); }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 6px;
+                    if i == 0: Icon { icon: IconSet.Smartphone; size: 14px; tint: current ? Theme.fg : Theme.accent-fg; y: (parent.height - self.height) / 2; }
+                    Text {
+                        text: crumb;
+                        color: current ? Theme.fg : Theme.accent-fg;
+                        font-size: 13px;
+                        font-weight: current ? 600 : 400;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
     }
     Card {
         VerticalLayout {
             // One message instead of rows: loading, the phone's error, or an empty folder.
-            if root.folder.loading || root.folder.error != "" || root.folder.files.length == 0: HorizontalLayout {
-                padding: 16px;
+            if root.folder.loading || root.folder.error != "" || root.folder.files.length == 0: VerticalLayout {
+                padding: 32px;
+                spacing: 8px;
+                alignment: center;
+                Icon {
+                    icon: root.folder.loading ? IconSet.RefreshCw : root.folder.error != "" ? IconSet.TriangleAlert : IconSet.FolderOpen;
+                    size: 28px;
+                    x: (parent.width - self.width) / 2;
+                }
                 Text {
-                    text: root.folder.loading ? "Asking the phone…" : root.folder.error != "" ? root.folder.error : "This folder is empty.";
+                    text: root.folder.loading ? "Opening…" : root.folder.error != "" ? root.folder.error : "This folder is empty.";
                     color: Theme.fg2;
                     wrap: word-wrap;
-                    font-size: 12px;
+                    font-size: 13px;
+                    horizontal-alignment: center;
                 }
             }
             for f[i] in root.folder.loading || root.folder.error != "" ? [] : root.folder.files: VerticalLayout {
-                if i > 0: Divider { }
+                property <bool> dir: f.kind == FileKind.folder || f.kind == FileKind.drive;
+                property <bool> busy: f.progress >= 0 && f.progress < 1 && f.saved == "";
+                if i > 0: HorizontalLayout { padding-left: 60px; Divider { } }
                 Pressable {
-                    height: 44px;
+                    height: 56px;
                     accessible-role: button;
-                    accessible-label: (f.folder ? "Open " : "Download ") + f.name;
+                    accessible-label: (dir ? "Open " : f.saved != "" ? "Show in folder: " : "Download ") + f.name;
                     background: self.hovered ? Theme.hover : transparent;
                     clicked => {
-                        if f.folder { root.open(f.path); } else { root.download(f.path); }
+                        if dir { root.open(f.path); }
+                        else if f.saved != "" { root.show-saved(f.saved); }
+                        else if !busy { root.download(f.path); }
                     }
                     HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 16px;
                         spacing: 12px;
-                        Icon {
-                            icon: f.folder ? IconSet.Folder : IconSet.File;
-                            size: 20px;
-                            tint: f.folder ? Theme.accent-fg : Theme.fg;
+                        Rectangle {
+                            width: 32px;
+                            height: 32px;
                             y: (parent.height - self.height) / 2;
+                            border-radius: 8px;
+                            background: (dir ? Theme.accent : Theme.fg2).transparentize(85%);
+                            Icon {
+                                icon: f.kind == FileKind.drive ? IconSet.HardDrive
+                                    : f.kind == FileKind.folder ? IconSet.Folder
+                                    : f.kind == FileKind.image ? IconSet.FileImage
+                                    : f.kind == FileKind.video ? IconSet.FileVideo
+                                    : f.kind == FileKind.audio ? IconSet.FileAudio
+                                    : f.kind == FileKind.document ? IconSet.FileText
+                                    : f.kind == FileKind.archive ? IconSet.FileArchive : IconSet.File;
+                                size: 18px;
+                                tint: dir ? Theme.accent-fg : Theme.fg;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
                         }
-                        Heading { text: f.name; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                        Caption { text: f.detail; font-size: 12px; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            Heading { text: f.name; overflow: elide; }
+                            if busy: Rectangle {
+                                height: 4px;
+                                border-radius: 2px;
+                                background: Theme.line;
+                                Rectangle { x: 0; width: parent.width * f.progress; border-radius: 2px; background: Theme.accent; }
+                            }
+                            if f.detail != "": Caption { text: f.detail; font-size: 12px; overflow: elide; }
+                        }
+                        // What a click does: open, download, wait, or show the saved copy.
                         Icon {
-                            icon: f.folder ? IconSet.ChevronRight : IconSet.Download;
-                            size: 16px;
+                            icon: dir ? IconSet.ChevronRight : f.saved != "" ? IconSet.CircleCheck : busy ? IconSet.Loader : IconSet.Download;
+                            size: 18px;
+                            tint: f.saved != "" ? Theme.ok : dir ? Theme.fg2 : Theme.accent-fg;
                             y: (parent.height - self.height) / 2;
                         }
                     }

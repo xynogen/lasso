@@ -30,26 +30,17 @@ impl AppState {
             .collect()
     }
 
-    /// Open a phone folder: `parents` is where the back button goes. Shows loading
+    /// Open the phone folder at the end of `trail` (the roots when empty). Shows loading
     /// until the engine answers with the entries.
-    pub fn open_folder(&mut self, device: &str, path: &str, parents: Vec<String>) -> Changed {
+    pub fn open_folder(&mut self, device: &str, trail: Vec<super::Place>) -> Changed {
         self.storage = Some(super::Storage {
             device: device.to_owned(),
-            path: path.to_owned(),
-            parents,
+            trail,
             loading: true,
             ..Default::default()
         });
         Changed {
             storage: true,
-            ..Changed::default()
-        }
-    }
-
-    /// Leave the storage browser.
-    pub fn close_storage(&mut self) -> Changed {
-        Changed {
-            storage: self.storage.take().is_some(),
             ..Changed::default()
         }
     }
@@ -191,10 +182,10 @@ impl AppState {
                 if let Some(open) = self
                     .storage
                     .as_mut()
-                    .filter(|s| s.device == device.0 && (s.path == path || path.is_empty()))
+                    .filter(|s| s.device == device.0 && (s.path() == path || path.is_empty()))
                 {
                     match entries {
-                        Ok(entries) if open.path == path => {
+                        Ok(entries) if open.path() == path => {
                             open.entries = entries;
                             open.loading = false;
                         }
@@ -411,7 +402,11 @@ mod tests {
     fn the_storage_browser_shows_only_the_folder_on_screen() {
         let mut state = AppState::default();
         state.apply(connected(PHONE, "Pixel", PairState::Paired));
-        state.open_folder(PHONE, "/sdcard", vec![String::new()]);
+        let place = |path: &str| crate::state::Place {
+            name: path.into(),
+            path: path.into(),
+        };
+        state.open_folder(PHONE, vec![place("/sdcard")]);
         assert!(state.storage.as_ref().unwrap().loading);
 
         // A slow answer for a folder the user already left is dropped.
@@ -424,7 +419,7 @@ mod tests {
         assert_eq!(open.entries[0].name, "DCIM");
 
         // The engine refusing (not connected, plugin off) comes with an empty path.
-        state.open_folder(PHONE, "/sdcard/DCIM", vec![String::new(), "/sdcard".into()]);
+        state.open_folder(PHONE, vec![place("/sdcard"), place("/sdcard/DCIM")]);
         state.apply(folder("", Err("file access is off")));
         let open = state.storage.as_ref().unwrap();
         assert_eq!(open.error, "file access is off");

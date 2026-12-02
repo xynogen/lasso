@@ -26,8 +26,11 @@ export struct NoticeGroup { app: string, time: string, artwork: image, expanded:
 export enum DeviceAction { find, send-files, browse-storage, unpair }
 
 // One file or folder on the phone. `path` is passed back to open or download it.
-export struct PhoneFile { name: string, path: string, folder: bool, detail: string }
-// The open phone folder. `title` is the folder name, or the phone's name at the roots.
-export struct PhoneFolder { open: bool, title: string, can-go-up: bool, loading: bool, error: string, files: [PhoneFile] }
+// `progress` is -1 until a download starts; `saved` is the local copy once done.
+export enum FileKind { folder, drive, image, video, audio, document, archive, other }
+export struct PhoneFile { name: string, path: string, kind: FileKind, detail: string, progress: float, saved: string }
+// The open phone folder. `crumbs` starts with the phone's name (the storage roots)
+// and ends with the folder on screen.
+export struct PhoneFolder { open: bool, crumbs: [string], loading: bool, error: string, files: [PhoneFile] }
 
 export struct CommandPreview { id: string, name: string, detail: string }

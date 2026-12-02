@@ -1,4 +1,4 @@
-import { CommandPreview, Conversation, Device, Nearby, NoticeGroup, PhoneFolder, Transfer } from "models.slint";
+import { CommandPreview, Conversation, Device, FileKind, Nearby, NoticeGroup, PhoneFolder, Transfer } from "models.slint";
 
 // Defaults used before the live adapter supplies models.
 export global Preview {
@@ -22,12 +22,13 @@ export global Preview {
     ];
 
     out property <PhoneFolder> phone-folder: {
-        open: true, title: "DCIM", can-go-up: true,
+        open: true, crumbs: ["Pixel 9 Pro", "Internal storage", "DCIM"],
         files: [
-            { name: "Camera", path: "/storage/emulated/0/DCIM/Camera", folder: true },
-            { name: "Screenshots", path: "/storage/emulated/0/DCIM/Screenshots", folder: true },
-            { name: "IMG_2041.HEIC", path: "/storage/emulated/0/DCIM/IMG_2041.HEIC", detail: "3.4 MB" },
-            { name: "VID_0512.mp4", path: "/storage/emulated/0/DCIM/VID_0512.mp4", detail: "48.2 MB" },
+            { name: "Camera", path: "/storage/emulated/0/DCIM/Camera", kind: FileKind.folder, detail: "5 min ago", progress: -1 },
+            { name: "Screenshots", path: "/storage/emulated/0/DCIM/Screenshots", kind: FileKind.folder, detail: "2 d ago", progress: -1 },
+            { name: "IMG_2041.HEIC", path: "/storage/emulated/0/DCIM/IMG_2041.HEIC", kind: FileKind.image, detail: "Saved to Downloads", progress: 1, saved: "/home/me/Downloads/IMG_2041.HEIC" },
+            { name: "VID_0512.mp4", path: "/storage/emulated/0/DCIM/VID_0512.mp4", kind: FileKind.video, detail: "19.3 MB of 48.2 MB", progress: 0.4 },
+            { name: "Trip.pdf", path: "/storage/emulated/0/DCIM/Trip.pdf", kind: FileKind.document, detail: "820 KB · 1 h ago", progress: -1 },
         ],
     };
 

@@ -47,7 +47,7 @@ fn the_phone_folder_reaches_the_window() -> TestResult {
     let mut state = phone_state();
     live::refresh(&ui, &state, &Changed::all());
     ui.set_selected_device(0);
-    let changed = state.open_folder("p", "", Vec::new());
+    let changed = state.open_folder("p", Vec::new());
     live::refresh(&ui, &state, &changed);
     assert!(ui.get_phone_folder().open, "opening shows the browser");
     assert!(ui.get_phone_folder().loading);
@@ -57,18 +57,32 @@ fn the_phone_folder_reaches_the_window() -> TestResult {
         ConnectionEvent::PhoneFolder {
             device: DeviceId("p".into()),
             path: String::new(),
-            entries: Ok(vec![kdeconnect_core::plugins::sftp::Entry {
-                name: "Internal storage".into(),
-                path: "/storage/emulated/0".into(),
-                is_dir: true,
-                size: 0,
-                modified: None,
-            }]),
+            entries: Ok(vec![
+                kdeconnect_core::plugins::sftp::Entry {
+                    name: "Internal storage".into(),
+                    path: "/storage/emulated/0".into(),
+                    is_dir: true,
+                    size: 0,
+                    modified: None,
+                },
+                kdeconnect_core::plugins::sftp::Entry {
+                    name: ".hidden".into(),
+                    path: "/storage/.hidden".into(),
+                    is_dir: true,
+                    size: 0,
+                    modified: None,
+                },
+            ]),
         },
     );
     let folder = ui.get_phone_folder();
     assert!(!folder.loading);
-    assert_eq!(folder.files.row_count(), 1);
+    assert_eq!(folder.files.row_count(), 1, "dot entries stay hidden");
+    assert_eq!(
+        folder.crumbs.row_count(),
+        1,
+        "the roots show the phone's name only"
+    );
     Ok(())
 }
 

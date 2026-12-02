@@ -1,10 +1,9 @@
 import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
-import { Caption, Card, Divider, Heading, Icon, Page, PageHeader } from "../components/primitives.slint";
-import { Pressable, TextButton } from "../components/buttons.slint";
-import { TransferRow } from "../components/transfer-row.slint";
+import { Icon, Page, PageHeader } from "../components/primitives.slint";
+import { IconButton, Pressable, TextButton, ButtonTone } from "../components/buttons.slint";
 import { PhoneBrowser } from "../components/phone-browser.slint";
-import { DeviceAction, PhoneFolder, Transfer } from "../models.slint";
+import { DeviceAction, PhoneFolder } from "../models.slint";
 
 // Drop target and file picker in one: files dragged onto the window highlight it,
 // a click opens the file dialog.
@@ -38,57 +37,50 @@ component DropZone inherits Pressable {
                 : "Drop files here to send to " + device-name;
             color: Theme.fg; font-size: 14px; font-weight: 600; horizontal-alignment: center;
         }
-        Caption { text: active ? "They start sending right away." : "or click to choose files"; font-size: 12px; horizontal-alignment: center; }
     }
 }
 
+// The phone's storage. Sending goes through the button or a drop anywhere on the window;
+// transfers show on Home.
 export component FilesPane inherits Page {
-    in property <[Transfer]> transfers;
     in property <string> device-name;
     in property <bool> can-browse;
     in property <int> hovered-files;
+    in property <PhoneFolder> phone-folder;
     callback action(DeviceAction);
     callback open-folder(string);
-    callback cancel-transfer(string);
-    callback clear-transfer(string);
-    in property <PhoneFolder> phone-folder;
     callback open-phone-folder(string);
     callback download-phone-file(string);
-    callback phone-folder-up();
-    callback close-phone-folder();
+    callback phone-folder-back-to(int);
+    // The browser opens on the storage list when the page shows.
+    init => {
+        if root.can-browse && !root.phone-folder.open { root.action(DeviceAction.browse-storage); }
+    }
     PageHeader {
         title: "Files";
-        if root.can-browse && !root.phone-folder.open: TextButton { icon: IconSet.FolderOpen; text: "Browse phone storage"; clicked => { root.action(DeviceAction.browse-storage); } }
+        if root.phone-folder.open: IconButton {
+            label: "Reload folder";
+            icon: IconSet.RefreshCw;
+            y: (parent.height - self.height) / 2;
+            clicked => { root.phone-folder-back-to(root.phone-folder.crumbs.length - 1); }
+        }
+        TextButton {
+            icon: IconSet.Upload;
+            text: "Send files";
+            tone: ButtonTone.primary;
+            clicked => { root.action(DeviceAction.send-files); }
+        }
     }
-    if root.phone-folder.open: PhoneBrowser {
-        folder: root.phone-folder;
-        open(path) => { root.open-phone-folder(path); }
-        download(path) => { root.download-phone-file(path); }
-        up => { root.phone-folder-up(); }
-        close => { root.close-phone-folder(); }
-    }
-    DropZone {
+    if root.hovered-files > 0 || !root.can-browse: DropZone {
         device-name: root.device-name;
         hovered-files: root.hovered-files;
         clicked => { root.action(DeviceAction.send-files); }
     }
-    HorizontalLayout {
-        spacing: 8px;
-        Heading { text: "Transfers"; vertical-alignment: center; horizontal-stretch: 1; }
-        Caption { text: "Received files go to Downloads"; vertical-alignment: center; }
-    }
-    if root.transfers.length == 0: Caption { text: "Nothing sent or received yet."; font-size: 12px; }
-    if root.transfers.length > 0: Card {
-        VerticalLayout {
-            for t[i] in root.transfers: VerticalLayout {
-                if i > 0: Divider { }
-                TransferRow {
-                    item: t;
-                    open-folder(path) => { root.open-folder(path); }
-                    cancel(id) => { root.cancel-transfer(id); }
-                    clear(id) => { root.clear-transfer(id); }
-                }
-            }
-        }
+    if root.hovered-files == 0 && root.phone-folder.open: PhoneBrowser {
+        folder: root.phone-folder;
+        open(path) => { root.open-phone-folder(path); }
+        download(path) => { root.download-phone-file(path); }
+        back-to(depth) => { root.phone-folder-back-to(depth); }
+        show-saved(path) => { root.open-folder(path); }
     }
 }

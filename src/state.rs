@@ -58,14 +58,26 @@ pub struct Changed {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Storage {
     pub device: String,
-    /// Folder on the phone; empty for the list of storage roots.
-    pub path: String,
-    /// Folders entered, for the back button. Empty at the roots.
-    pub parents: Vec<String>,
+    /// Folders entered from the storage roots; the last is on screen. Empty at the roots.
+    pub trail: Vec<Place>,
     pub entries: Vec<kdeconnect_core::plugins::sftp::Entry>,
     /// Waiting for the phone; the first folder also waits for its server to start.
     pub loading: bool,
     pub error: String,
+}
+
+/// A phone folder: its shown name and its path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    pub name: String,
+    pub path: String,
+}
+
+impl Storage {
+    /// The folder on screen; empty for the list of storage roots.
+    pub fn path(&self) -> &str {
+        self.trail.last().map_or("", |p| p.path.as_str())
+    }
 }
 
 impl Changed {

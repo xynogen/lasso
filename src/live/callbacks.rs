@@ -49,33 +49,33 @@ fn device_action(
             });
         }
         // Opens the storage roots; the phone starts its server on this first request.
-        DeviceAction::BrowseStorage => open_phone_folder(engine, ui, &device, "", Vec::new()),
+        DeviceAction::BrowseStorage => open_phone_folder(engine, ui, &device, Vec::new()),
         DeviceAction::Unpair => send(engine, AppEvent::Unpair(device)),
     }
 }
 
-/// Show `path` as loading and ask the engine for its entries.
+/// Show the folder at the end of `trail` as loading and ask the engine for its entries.
 fn open_phone_folder(
     engine: &Engine,
     ui: &MainWindow,
     device: &DeviceId,
-    path: &str,
-    parents: Vec<String>,
+    trail: Vec<state::Place>,
 ) {
+    let path = trail.last().map(|p| p.path.clone()).unwrap_or_default();
     with_shared(|s| {
-        let changed = s.state.open_folder(&device.0, path, parents);
+        let changed = s.state.open_folder(&device.0, trail);
         refresh(ui, &s.state, &changed);
     });
     send(
         engine,
         AppEvent::ListPhoneFolder {
             device: device.clone(),
-            path: path.to_owned(),
+            path,
         },
     );
 }
 
-/// The Files page's storage browser: open a folder, go back, download, close.
+/// The Files page's storage browser: open a folder, jump back along the path, download.
 fn bind_phone_storage(ui: &MainWindow, engine: &Engine) {
     let weak = ui.as_weak();
     let engine_open = engine.clone();
@@ -84,27 +84,39 @@ fn bind_phone_storage(ui: &MainWindow, engine: &Engine) {
         let Some(device) = selected_id(&ui) else {
             return;
         };
-        let mut parents = Vec::new();
+        let mut trail = Vec::new();
         with_shared(|s| {
             if let Some(open) = &s.state.storage {
-                parents = open.parents.clone();
-                parents.push(open.path.clone());
+                let name = open
+                    .entries
+                    .iter()
+                    .find(|e| e.path == path.as_str())
+                    .map_or_else(|| path.to_string(), |e| e.name.clone());
+                trail = open.trail.clone();
+                trail.push(state::Place {
+                    name,
+                    path: path.to_string(),
+                });
             }
         });
-        open_phone_folder(&engine_open, &ui, &device, &path, parents);
+        open_phone_folder(&engine_open, &ui, &device, trail);
     });
     let weak = ui.as_weak();
-    let engine_up = engine.clone();
-    ui.on_phone_folder_up(move || {
+    let engine_back = engine.clone();
+    // `depth` 0 is the storage roots, n the n-th folder on the path.
+    ui.on_phone_folder_back_to(move |depth| {
         let Some(ui) = weak.upgrade() else { return };
         let Some(device) = selected_id(&ui) else {
             return;
         };
-        let mut parents = None;
-        with_shared(|s| parents = s.state.storage.as_ref().map(|o| o.parents.clone()));
-        let Some(mut parents) = parents else { return };
-        let path = parents.pop().unwrap_or_default();
-        open_phone_folder(&engine_up, &ui, &device, &path, parents);
+        let mut trail = Vec::new();
+        with_shared(|s| {
+            if let Some(open) = &s.state.storage {
+                trail = open.trail.clone();
+            }
+        });
+        trail.truncate(usize::try_from(depth).unwrap_or(0));
+        open_phone_folder(&engine_back, &ui, &device, trail);
     });
     let weak = ui.as_weak();
     let engine_download = engine.clone();
@@ -120,14 +132,6 @@ fn bind_phone_storage(ui: &MainWindow, engine: &Engine) {
                 path: path.to_string(),
             },
         );
-    });
-    let weak = ui.as_weak();
-    ui.on_close_phone_folder(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        with_shared(|s| {
-            let changed = s.state.close_storage();
-            refresh(&ui, &s.state, &changed);
-        });
     });
 }
 

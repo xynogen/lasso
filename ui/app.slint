@@ -114,8 +114,8 @@ export component MainWindow inherits Window {
     in-out property <PhoneFolder> phone-folder;
     callback open-phone-folder(string);
     callback download-phone-file(string);
-    callback phone-folder-up();
-    callback close-phone-folder();
+    // 0 is the storage roots, n the n-th folder on the path.
+    callback phone-folder-back-to(int);
     in-out property <[NoticeGroup]> notices: selected-device == 0 ? Preview.phone-notices : Preview.tablet-notices;
     in property <[Transfer]> device-transfers: selected-device == 0 ? transfers : [];
     in-out property <int> selected-device: 0;
@@ -226,23 +226,19 @@ export component MainWindow inherits Window {
                     opacity: 0;
                     init => { self.opacity = 1; }
                     animate opacity { duration: Theme.smooth; easing: ease-out; }
-                    transfers: root.device-transfers;
                     can-browse: root.can-browse-storage;
                     phone-folder: root.phone-folder;
                     open-phone-folder(path) => { root.open-phone-folder(path); }
-                    download-phone-file(path) => { root.download-phone-file(path); }
-                    phone-folder-up => { root.phone-folder-up(); }
-                    close-phone-folder => {
-                        root.close-phone-folder();
-                        if !root.live { root.phone-folder = { open: false }; }
+                    download-phone-file(path) => {
+                        root.download-phone-file(path);
+                        if !root.live { root.preview-feedback = "Downloading is not connected in this preview."; }
                     }
+                    phone-folder-back-to(depth) => { root.phone-folder-back-to(depth); }
                     hovered-files: root.hovered-files;
                     open-folder(path) => {
                         root.open-folder(path);
                         if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
                     }
-                    cancel-transfer(id) => { root.cancel-transfer(id); }
-                    clear-transfer(id) => { root.clear-transfer(id); }
                     action(kind) => {
                         root.action(kind);
                         if !root.live && kind == DeviceAction.browse-storage {
