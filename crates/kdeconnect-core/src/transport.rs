@@ -244,13 +244,19 @@ async fn complete_handshake(
     ));
 }
 
+/// How long a phone may stay silent before it shows as offline. Lower notices a
+/// lost phone sooner; too low marks it offline during a short Wi-Fi stall (it
+/// reconnects by itself once the network is back).
+const LINK_TIMEOUT: Duration = Duration::from_secs(8);
+
 /// The heartbeat: probe idle sockets without sending a KDE Connect ping (a ping
 /// shows a notification on the phone). An idle but reachable peer stays online; a
-/// silent network failure times out in about 30 seconds.
+/// silent network failure times out after about [`LINK_TIMEOUT`].
 fn apply_keepalive(stream: &TcpStream) {
+    // Checked every 2 s: 2 s idle + 3 unanswered probes 2 s apart = 8 s.
     let keepalive = TcpKeepalive::new()
-        .with_time(Duration::from_secs(15))
-        .with_interval(Duration::from_secs(5))
+        .with_time(Duration::from_secs(2))
+        .with_interval(Duration::from_secs(2))
         .with_retries(3);
     let sock_ref = socket2::SockRef::from(stream);
     if let Err(e) = sock_ref.set_tcp_keepalive(&keepalive) {
@@ -259,9 +265,9 @@ fn apply_keepalive(stream: &TcpStream) {
     // Keepalive only probes an idle socket. Lasso sends media updates all the time,
     // and unacknowledged data makes Linux retry for about 15 minutes instead
     // (tcp_retries2), so a phone that left Wi-Fi stayed "connected". Give up after
-    // 30 s without an acknowledgement, the same as the idle case.
+    // the same time without an acknowledgement.
     #[cfg(target_os = "linux")]
-    if let Err(e) = sock_ref.set_tcp_user_timeout(Some(Duration::from_secs(30))) {
+    if let Err(e) = sock_ref.set_tcp_user_timeout(Some(LINK_TIMEOUT)) {
         warn!("Failed to set TCP user timeout: {}", e);
     }
 }
@@ -772,16 +778,13 @@ mod connection_tests {
             assert!(socket.keepalive().unwrap());
             assert_eq!(
                 socket.tcp_user_timeout().unwrap(),
-                Some(Duration::from_secs(30)),
+                Some(LINK_TIMEOUT),
                 "unacknowledged data must not hold a dead link for minutes"
             );
-            assert_eq!(
-                socket.tcp_keepalive_time().unwrap(),
-                Duration::from_secs(15)
-            );
+            assert_eq!(socket.tcp_keepalive_time().unwrap(), Duration::from_secs(2));
             assert_eq!(
                 socket.tcp_keepalive_interval().unwrap(),
-                Duration::from_secs(5)
+                Duration::from_secs(2)
             );
             assert_eq!(socket.tcp_keepalive_retries().unwrap(), 3);
         }
