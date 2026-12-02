@@ -31,12 +31,8 @@ export component LocalPlayer inherits Rectangle {
     }
 
     background: Theme.sidebar;
-    // Puts the top line level with the sidebar divider above Connect: 16 padding + 44 row + 4 + 8 + 4 + 1.
-    height: 77px;
     accessible-role: groupbox;
     accessible-label: root.on-phone ? "Playing on the phone" : "Playing on this computer";
-    // Inset 16 px on both sides, like the divider above Connect in the sidebar.
-    Rectangle { x: 16px; y: 0; width: root.width - 32px; height: 1px; background: Theme.line; }
     HorizontalLayout {
         padding-left: Theme.page-padding; padding-right: Theme.page-padding + 8px; spacing: 12px;
         if root.art.width > 0: Rectangle {

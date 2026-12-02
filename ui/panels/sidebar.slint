@@ -182,9 +182,8 @@ export component Sidebar inherits Rectangle {
                 }
             }
         }
-        Rectangle { height: 8px; }
-        Divider { }
-        Rectangle { height: 8px; }
+        // Leave space for the shared footer divider drawn by MainWindow.
+        Rectangle { height: 25px; }
         NavRow {
             title: "Connect";
             icon: IconSet.CirclePlus;

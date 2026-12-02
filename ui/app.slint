@@ -2,7 +2,7 @@
 import { Palette } from "std-widgets.slint";
 import { IconSet, Icon as LucideIcon } from "@lucide";
 import { ButtonTone, TextButton } from "components/buttons.slint";
-import { Caption, EmptyState } from "components/primitives.slint";
+import { Caption, Divider, EmptyState } from "components/primitives.slint";
 import { CommandPreview, Conversation, Device, DeviceAction, Nearby, NoticeGroup, PhoneFolder, Section, Transfer } from "models.slint";
 import { CommandsPane } from "panels/commands.slint";
 import { ConnectDialog } from "panels/connect-dialog.slint";
@@ -153,11 +153,13 @@ export component MainWindow inherits Window {
     // Home works without the phone: this computer's media and notifications need none. Its top
     // card holds the player, so the bottom bar stays out while Home is up.
     property <bool> home-pane: root.selected-section == 0 && (root.phone-up || !root.home-empty);
+    property <bool> show-player-bar: !root.home-pane && root.bar-has-media;
+    property <length> footer-height: 77px;
     property <LucideIcon> phone: IconSet.Smartphone;
     property <LucideIcon> tablet: IconSet.Tablet;
 
     HorizontalLayout {
-        Sidebar {
+        sidebar := Sidebar {
             devices: root.devices;
             device: root.device;
             badges: root.badges;
@@ -331,7 +333,8 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if !root.home-pane && root.bar-has-media: LocalPlayer {
+                if root.show-player-bar: LocalPlayer {
+                    height: root.footer-height;
                     on-phone: root.bar-on-phone;
                     art: root.bar-art;
                     fallback: root.bar-fallback;
@@ -349,6 +352,11 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+    Divider {
+        x: 16px;
+        y: root.height - root.footer-height;
+        width: (root.show-player-bar ? root.width : sidebar.width) - 32px;
     }
     if root.connecting: ConnectDialog {
         nearby: root.nearby;
