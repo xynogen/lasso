@@ -3,7 +3,7 @@ import { Palette } from "std-widgets.slint";
 import { IconSet, Icon as LucideIcon } from "@lucide";
 import { ButtonTone, TextButton } from "components/buttons.slint";
 import { Caption, EmptyState } from "components/primitives.slint";
-import { CommandPreview, Conversation, Device, DeviceAction, Nearby, NoticeGroup, Section, Transfer } from "models.slint";
+import { CommandPreview, Conversation, Device, DeviceAction, Nearby, NoticeGroup, PhoneFolder, Section, Transfer } from "models.slint";
 import { CommandsPane } from "panels/commands.slint";
 import { ConnectDialog } from "panels/connect-dialog.slint";
 import { FilesPane } from "panels/files.slint";
@@ -110,6 +110,12 @@ export component MainWindow inherits Window {
     in property <bool> conversations-loading;
     in property <[string]> sims: selected-device == 0 ? ["SIM 1", "SIM 2"] : [];
     in property <bool> can-browse-storage: selected-device == 0;
+    // The phone folder open on the Files page; `open` is false when not browsing.
+    in-out property <PhoneFolder> phone-folder;
+    callback open-phone-folder(string);
+    callback download-phone-file(string);
+    callback phone-folder-up();
+    callback close-phone-folder();
     in-out property <[NoticeGroup]> notices: selected-device == 0 ? Preview.phone-notices : Preview.tablet-notices;
     in property <[Transfer]> device-transfers: selected-device == 0 ? transfers : [];
     in-out property <int> selected-device: 0;
@@ -222,6 +228,14 @@ export component MainWindow inherits Window {
                     animate opacity { duration: Theme.smooth; easing: ease-out; }
                     transfers: root.device-transfers;
                     can-browse: root.can-browse-storage;
+                    phone-folder: root.phone-folder;
+                    open-phone-folder(path) => { root.open-phone-folder(path); }
+                    download-phone-file(path) => { root.download-phone-file(path); }
+                    phone-folder-up => { root.phone-folder-up(); }
+                    close-phone-folder => {
+                        root.close-phone-folder();
+                        if !root.live { root.phone-folder = { open: false }; }
+                    }
                     hovered-files: root.hovered-files;
                     open-folder(path) => {
                         root.open-folder(path);
@@ -231,10 +245,10 @@ export component MainWindow inherits Window {
                     clear-transfer(id) => { root.clear-transfer(id); }
                     action(kind) => {
                         root.action(kind);
-                        if !root.live {
-                            root.preview-feedback = kind == DeviceAction.browse-storage
-                                ? "Phone storage browsing is not connected in this preview."
-                                : "File sending is not connected in this preview.";
+                        if !root.live && kind == DeviceAction.browse-storage {
+                            root.phone-folder = Preview.phone-folder;
+                        } else if !root.live {
+                            root.preview-feedback = "File sending is not connected in this preview.";
                         }
                     }
                 }

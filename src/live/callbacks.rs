@@ -48,16 +48,87 @@ fn device_action(
                 }
             });
         }
-        // Lists the storage roots; the phone starts its server on this first request.
-        DeviceAction::BrowseStorage => send(
-            engine,
-            AppEvent::ListPhoneFolder {
-                device,
-                path: String::new(),
-            },
-        ),
+        // Opens the storage roots; the phone starts its server on this first request.
+        DeviceAction::BrowseStorage => open_phone_folder(engine, ui, &device, "", Vec::new()),
         DeviceAction::Unpair => send(engine, AppEvent::Unpair(device)),
     }
+}
+
+/// Show `path` as loading and ask the engine for its entries.
+fn open_phone_folder(
+    engine: &Engine,
+    ui: &MainWindow,
+    device: &DeviceId,
+    path: &str,
+    parents: Vec<String>,
+) {
+    with_shared(|s| {
+        let changed = s.state.open_folder(&device.0, path, parents);
+        refresh(ui, &s.state, &changed);
+    });
+    send(
+        engine,
+        AppEvent::ListPhoneFolder {
+            device: device.clone(),
+            path: path.to_owned(),
+        },
+    );
+}
+
+/// The Files page's storage browser: open a folder, go back, download, close.
+fn bind_phone_storage(ui: &MainWindow, engine: &Engine) {
+    let weak = ui.as_weak();
+    let engine_open = engine.clone();
+    ui.on_open_phone_folder(move |path| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(device) = selected_id(&ui) else {
+            return;
+        };
+        let mut parents = Vec::new();
+        with_shared(|s| {
+            if let Some(open) = &s.state.storage {
+                parents = open.parents.clone();
+                parents.push(open.path.clone());
+            }
+        });
+        open_phone_folder(&engine_open, &ui, &device, &path, parents);
+    });
+    let weak = ui.as_weak();
+    let engine_up = engine.clone();
+    ui.on_phone_folder_up(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(device) = selected_id(&ui) else {
+            return;
+        };
+        let mut parents = None;
+        with_shared(|s| parents = s.state.storage.as_ref().map(|o| o.parents.clone()));
+        let Some(mut parents) = parents else { return };
+        let path = parents.pop().unwrap_or_default();
+        open_phone_folder(&engine_up, &ui, &device, &path, parents);
+    });
+    let weak = ui.as_weak();
+    let engine_download = engine.clone();
+    ui.on_download_phone_file(move |path| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(device) = selected_id(&ui) else {
+            return;
+        };
+        send(
+            &engine_download,
+            AppEvent::DownloadPhoneFile {
+                device,
+                path: path.to_string(),
+            },
+        );
+    });
+    let weak = ui.as_weak();
+    ui.on_close_phone_folder(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        with_shared(|s| {
+            let changed = s.state.close_storage();
+            refresh(&ui, &s.state, &changed);
+        });
+    });
 }
 
 /// Move the phone's current player to `ms`. Does nothing without one.
@@ -213,6 +284,7 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
     bind_file_drop(ui, engine.clone());
     bind_notifications(ui, &engine);
     bind_messages(ui, &engine);
+    bind_phone_storage(ui, &engine);
     ui.on_cancel_transfer({
         let engine = engine.clone();
         move |id| send(&engine, AppEvent::CancelTransfer(id.to_string()))

@@ -1,0 +1,73 @@
+import { IconSet } from "@lucide";
+import { Theme } from "../theme.slint";
+import { PhoneFolder } from "../models.slint";
+import { Caption, Card, Divider, Heading, Icon } from "primitives.slint";
+import { IconButton, Pressable } from "buttons.slint";
+
+// The phone's storage, one folder at a time. A folder opens on click; a file downloads.
+export component PhoneBrowser inherits VerticalLayout {
+    in property <PhoneFolder> folder;
+    callback open(string);
+    callback download(string);
+    callback up();
+    callback close();
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 4px;
+        if root.folder.can-go-up: IconButton {
+            label: "Back";
+            icon: IconSet.ArrowLeft;
+            clicked => { root.up(); }
+        }
+        Heading { text: root.folder.title; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+        IconButton {
+            label: "Close phone storage";
+            icon: IconSet.X;
+            clicked => { root.close(); }
+        }
+    }
+    Card {
+        VerticalLayout {
+            // One message instead of rows: loading, the phone's error, or an empty folder.
+            if root.folder.loading || root.folder.error != "" || root.folder.files.length == 0: HorizontalLayout {
+                padding: 16px;
+                Text {
+                    text: root.folder.loading ? "Asking the phone…" : root.folder.error != "" ? root.folder.error : "This folder is empty.";
+                    color: Theme.fg2;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                }
+            }
+            for f[i] in root.folder.loading || root.folder.error != "" ? [] : root.folder.files: VerticalLayout {
+                if i > 0: Divider { }
+                Pressable {
+                    height: 44px;
+                    accessible-role: button;
+                    accessible-label: (f.folder ? "Open " : "Download ") + f.name;
+                    background: self.hovered ? Theme.hover : transparent;
+                    clicked => {
+                        if f.folder { root.open(f.path); } else { root.download(f.path); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        Icon {
+                            icon: f.folder ? IconSet.Folder : IconSet.File;
+                            size: 20px;
+                            tint: f.folder ? Theme.accent-fg : Theme.fg;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Heading { text: f.name; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        Caption { text: f.detail; font-size: 12px; vertical-alignment: center; }
+                        Icon {
+                            icon: f.folder ? IconSet.ChevronRight : IconSet.Download;
+                            size: 16px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

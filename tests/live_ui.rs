@@ -40,6 +40,38 @@ fn apply_and_refresh(ui: &MainWindow, state: &mut AppState, event: ConnectionEve
     live::refresh(ui, state, &changed);
 }
 
+/// The Files page shows the folder the engine answered with.
+#[test]
+fn the_phone_folder_reaches_the_window() -> TestResult {
+    let ui = headless_window()?;
+    let mut state = phone_state();
+    live::refresh(&ui, &state, &Changed::all());
+    ui.set_selected_device(0);
+    let changed = state.open_folder("p", "", Vec::new());
+    live::refresh(&ui, &state, &changed);
+    assert!(ui.get_phone_folder().open, "opening shows the browser");
+    assert!(ui.get_phone_folder().loading);
+    apply_and_refresh(
+        &ui,
+        &mut state,
+        ConnectionEvent::PhoneFolder {
+            device: DeviceId("p".into()),
+            path: String::new(),
+            entries: Ok(vec![kdeconnect_core::plugins::sftp::Entry {
+                name: "Internal storage".into(),
+                path: "/storage/emulated/0".into(),
+                is_dir: true,
+                size: 0,
+                modified: None,
+            }]),
+        },
+    );
+    let folder = ui.get_phone_folder();
+    assert!(!folder.loading);
+    assert_eq!(folder.files.row_count(), 1);
+    Ok(())
+}
+
 fn notification(id: &str, app: &str, cancel: bool) -> ConnectionEvent {
     ConnectionEvent::Notification((
         DeviceId("p".into()),

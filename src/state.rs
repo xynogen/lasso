@@ -39,6 +39,8 @@ pub struct AppState {
     pub seen: HashMap<(String, i64), i64>,
     /// (device, thread) -> history page state, set when Lasso asks the phone for it.
     pub history: HashMap<(String, i64), History>,
+    /// The phone folder open on the Files page; `None` when not browsing.
+    pub storage: Option<Storage>,
 }
 
 /// What changed, so the adapter refreshes only what it must.
@@ -49,6 +51,21 @@ pub struct Changed {
     pub transfers: bool,
     pub notifications: bool,
     pub messages: bool,
+    pub storage: bool,
+}
+
+/// One device's phone storage, as the Files page shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Storage {
+    pub device: String,
+    /// Folder on the phone; empty for the list of storage roots.
+    pub path: String,
+    /// Folders entered, for the back button. Empty at the roots.
+    pub parents: Vec<String>,
+    pub entries: Vec<kdeconnect_core::plugins::sftp::Entry>,
+    /// Waiting for the phone; the first folder also waits for its server to start.
+    pub loading: bool,
+    pub error: String,
 }
 
 impl Changed {
@@ -59,6 +76,7 @@ impl Changed {
             transfers: true,
             notifications: true,
             messages: true,
+            storage: true,
         }
     }
 }

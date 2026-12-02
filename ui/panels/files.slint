@@ -3,7 +3,8 @@ import { Theme } from "../theme.slint";
 import { Caption, Card, Divider, Heading, Icon, Page, PageHeader } from "../components/primitives.slint";
 import { Pressable, TextButton } from "../components/buttons.slint";
 import { TransferRow } from "../components/transfer-row.slint";
-import { DeviceAction, Transfer } from "../models.slint";
+import { PhoneBrowser } from "../components/phone-browser.slint";
+import { DeviceAction, PhoneFolder, Transfer } from "../models.slint";
 
 // Drop target and file picker in one: files dragged onto the window highlight it,
 // a click opens the file dialog.
@@ -50,9 +51,21 @@ export component FilesPane inherits Page {
     callback open-folder(string);
     callback cancel-transfer(string);
     callback clear-transfer(string);
+    in property <PhoneFolder> phone-folder;
+    callback open-phone-folder(string);
+    callback download-phone-file(string);
+    callback phone-folder-up();
+    callback close-phone-folder();
     PageHeader {
         title: "Files";
-        if root.can-browse: TextButton { icon: IconSet.FolderOpen; text: "Browse phone storage"; clicked => { root.action(DeviceAction.browse-storage); } }
+        if root.can-browse && !root.phone-folder.open: TextButton { icon: IconSet.FolderOpen; text: "Browse phone storage"; clicked => { root.action(DeviceAction.browse-storage); } }
+    }
+    if root.phone-folder.open: PhoneBrowser {
+        folder: root.phone-folder;
+        open(path) => { root.open-phone-folder(path); }
+        download(path) => { root.download-phone-file(path); }
+        up => { root.phone-folder-up(); }
+        close => { root.close-phone-folder(); }
     }
     DropZone {
         device-name: root.device-name;

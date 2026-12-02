@@ -2,7 +2,7 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
     state::{self, AppState},
-    ui::{self, CommandPreview, MainWindow, Nearby, Transfer, Tray},
+    ui::{self, CommandPreview, MainWindow, Nearby, PhoneFile, PhoneFolder, Transfer, Tray},
 };
 
 use super::selected_id;
@@ -33,7 +33,10 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
         ui.set_commands(ModelRc::new(VecModel::from(commands)));
         // Sending is not wired yet.
         ui.set_sims(ModelRc::default());
-        ui.set_can_browse_storage(false);
+        ui.set_can_browse_storage(device.is_some_and(|d| d.connected));
+    }
+    if changed.devices || changed.storage {
+        ui.set_phone_folder(phone_folder(state, device));
     }
     if changed.devices || changed.messages {
         refresh_messages(ui, state, device);
@@ -50,6 +53,44 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
             .map(transfer_row)
             .collect();
         ui.set_device_transfers(ModelRc::new(VecModel::from(transfers)));
+    }
+}
+
+/// The open phone folder for the selected device, or a closed one.
+pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>) -> PhoneFolder {
+    let Some((open, device)) = state
+        .storage
+        .as_ref()
+        .zip(device)
+        .filter(|(open, device)| open.device == device.id)
+    else {
+        return PhoneFolder::default();
+    };
+    let title = match open.path.rsplit('/').find(|part| !part.is_empty()) {
+        Some(name) if !open.parents.is_empty() => name,
+        _ => device.name.as_str(),
+    };
+    let files: Vec<PhoneFile> = open
+        .entries
+        .iter()
+        .map(|e| PhoneFile {
+            name: e.name.as_str().into(),
+            path: e.path.as_str().into(),
+            folder: e.is_dir,
+            detail: if e.is_dir {
+                SharedString::default()
+            } else {
+                state::human_size(e.size).into()
+            },
+        })
+        .collect();
+    PhoneFolder {
+        open: true,
+        title: title.into(),
+        can_go_up: !open.parents.is_empty(),
+        loading: open.loading,
+        error: open.error.as_str().into(),
+        files: ModelRc::new(VecModel::from(files)),
     }
 }
 

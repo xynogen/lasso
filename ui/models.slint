@@ -25,4 +25,9 @@ export struct NoticeGroup { app: string, time: string, artwork: image, expanded:
 
 export enum DeviceAction { find, send-files, browse-storage, unpair }
 
+// One file or folder on the phone. `path` is passed back to open or download it.
+export struct PhoneFile { name: string, path: string, folder: bool, detail: string }
+// The open phone folder. `title` is the folder name, or the phone's name at the roots.
+export struct PhoneFolder { open: bool, title: string, can-go-up: bool, loading: bool, error: string, files: [PhoneFile] }
+
 export struct CommandPreview { id: string, name: string, detail: string }
