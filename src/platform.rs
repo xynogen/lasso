@@ -9,10 +9,8 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
-/// Clipboard, file dialog and file manager.
+/// File dialog and file manager.
 pub trait Desktop: Send + Sync {
-    /// Clipboard text, or why there is none (shown to the user).
-    fn clipboard_text(&self) -> Result<String, String>;
     /// Native file dialog. Blocks; call off the UI thread. Empty when the user cancels.
     fn pick_files(&self) -> Result<Vec<String>, String>;
     /// Show the folder that holds `path` in the file manager.
@@ -90,19 +88,6 @@ pub trait Notices: Send + Sync {
     fn watch(&self, on_notify: Box<dyn Fn(Notify) -> bool + Send>);
 }
 
-/// The clipboard hint, or the text when there is some.
-pub fn non_empty_clipboard(text: String) -> Result<String, String> {
-    if text.is_empty() {
-        // On Wayland the copy is gone when the app you copied from closes.
-        Err(
-            "The clipboard is empty. Copy the text again; keep the app you copied from open."
-                .into(),
-        )
-    } else {
-        Ok(text)
-    }
-}
-
 /// Everything the app needs from the operating system, as one trait. Each OS has one struct
 /// that implements it (`linux::Linux`, `windows::Windows`); `native()` picks it, and `live` only
 /// sees `Arc<dyn Os>`. A system with no support returns `Unsupported`.
@@ -128,9 +113,6 @@ pub fn native() -> Arc<dyn Os> {
 pub struct Unsupported;
 
 impl Desktop for Unsupported {
-    fn clipboard_text(&self) -> Result<String, String> {
-        Err("Not supported on this system.".into())
-    }
     fn pick_files(&self) -> Result<Vec<String>, String> {
         Err("Not supported on this system.".into())
     }
@@ -155,16 +137,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_empty_clipboard_gives_a_hint() {
-        assert_eq!(non_empty_clipboard("hi".into()), Ok("hi".into()));
-        assert!(non_empty_clipboard(String::new()).is_err_and(|hint| hint.contains("empty")));
-    }
-
-    #[test]
     fn an_unsupported_os_offers_nothing_and_fails_politely() {
         let os: Arc<dyn Os> = Arc::new(Unsupported);
         assert!(os.pick_files().is_err());
-        assert!(os.clipboard_text().is_err());
         assert!(os.list().is_empty());
         os.control("x", PlayerCommand::Next);
         os.watch(Box::new(|_| false));

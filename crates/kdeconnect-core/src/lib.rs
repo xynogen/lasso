@@ -564,6 +564,18 @@ impl KdeConnectCore {
                     }
                 }
             }
+            AppEvent::ShareClipboard(content) => {
+                let packet = ProtocolPacket::from_body(
+                    PacketType::Clipboard,
+                    &plugins::clipboard::Clipboard {
+                        content,
+                        timestamp: None,
+                    },
+                );
+                for device in self.links.keys() {
+                    self.send_or_log(device, packet.clone());
+                }
+            }
             AppEvent::CancelTransfer(transfer_id) => {
                 if !self.plugin_registry.transfers.cancel(&transfer_id) {
                     debug!("[core] transfer {transfer_id} already ended");

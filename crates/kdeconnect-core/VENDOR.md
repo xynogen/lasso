@@ -206,8 +206,13 @@ Engine rework (see `.pi/plans/engine-rework.md`):
   registry. The call signal is now unbounded and the MPRIS thread acts on the
   latest value, so a "call ended" can no longer be dropped by a full queue
   (before, a bounded queue of 1 and `send` could block the event loop).
-- Dead links are noticed in about 30 s (`transport.rs`): `TCP_USER_TIMEOUT` of
-  30 s next to the keepalive. Keepalive only probes idle sockets; with media
+- Clipboard sync without a button: `AppEvent::ShareClipboard(text)` sends text
+  copied on this computer to every linked device, through the gate (paired,
+  clipboard plugin on). The app polls the clipboard and drops echoes of the
+  phone's own copies.
+- Dead links are noticed in about 8 s (`transport.rs`, `LINK_TIMEOUT`): probes
+  every 2 s once idle, 3 unanswered probes end the link, and
+  `TCP_USER_TIMEOUT` of 8 s next to the keepalive. Keepalive only probes idle sockets; with media
   updates in flight Linux retried unacknowledged data for ~15 min
   (`tcp_retries2`), so a phone that left the network still showed as connected.
 - Volume changes of players on this computer reach the phone at once

@@ -20,7 +20,6 @@ export component Tray inherits SystemTrayIcon {
         MenuItem { title: device-line; enabled: false; }
         if has-device: MenuItem { title: "Find"; activated => { action(DeviceAction.find); } }
         if has-device: MenuItem { title: "Send File…"; activated => { action(DeviceAction.send-files); } }
-        if has-device: MenuItem { title: "Send Clipboard"; activated => { action(DeviceAction.clipboard); } }
         if media-line != "": MenuSeparator { }
         if media-line != "": MenuItem { title: media-line; enabled: false; }
         MenuSeparator { }

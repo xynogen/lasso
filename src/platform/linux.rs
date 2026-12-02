@@ -11,7 +11,7 @@ use zbus::{
     zvariant::OwnedValue,
 };
 
-use super::{Desktop, Notices, Notify, PlayerCommand, Players, Repeat, Track, non_empty_clipboard};
+use super::{Desktop, Notices, Notify, PlayerCommand, Players, Repeat, Track};
 use crate::state;
 
 pub struct Linux;
@@ -26,25 +26,6 @@ fn run_portal<T>(task: impl std::future::Future<Output = Result<T, String>>) -> 
 }
 
 impl Desktop for Linux {
-    fn clipboard_text(&self) -> Result<String, String> {
-        let text = match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-            Ok(text) => text,
-            // Some sources offer text only in types arboard skips; wl-paste asks the
-            // compositor for any text type.
-            Err(e) => {
-                tracing::warn!("cannot read the clipboard: {e}");
-                std::process::Command::new("wl-paste")
-                    .args(["--no-newline", "--type", "text"])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .and_then(|o| String::from_utf8(o.stdout).ok())
-                    .unwrap_or_default()
-            }
-        };
-        non_empty_clipboard(text)
-    }
-
     /// Native file dialog through the desktop portal.
     fn pick_files(&self) -> Result<Vec<String>, String> {
         run_portal(async {

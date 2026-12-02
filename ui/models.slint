@@ -23,6 +23,6 @@ export struct PhoneNotice { id: string, app: string, title: string, body: string
 // `keeps`: some rows cannot be cleared (music, downloads), so Clear all leaves the card.
 export struct NoticeGroup { app: string, time: string, artwork: image, expanded: bool, clearable: bool, keeps: bool, notices: [PhoneNotice] }
 
-export enum DeviceAction { find, clipboard, send-files, browse-storage, unpair }
+export enum DeviceAction { find, send-files, browse-storage, unpair }
 
 export struct CommandPreview { id: string, name: string, detail: string }

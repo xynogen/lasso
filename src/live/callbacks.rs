@@ -3,7 +3,6 @@ use kdeconnect_core::{
     device::DeviceId,
     event::AppEvent,
     plugins::{
-        clipboard::Clipboard,
         mpris::{MprisAction, MprisLoopStatus, MprisRequest},
         run_command::RunCommandRequest,
         sftp::SftpRequest,
@@ -38,22 +37,6 @@ fn device_action(
                 ProtocolPacket::empty(PacketType::FindMyPhoneRequest),
             ),
         ),
-        DeviceAction::Clipboard => match desktop.clipboard_text() {
-            Ok(content) => send(
-                engine,
-                packet(
-                    device,
-                    ProtocolPacket::from_body(
-                        PacketType::Clipboard,
-                        &Clipboard {
-                            content,
-                            timestamp: None,
-                        },
-                    ),
-                ),
-            ),
-            Err(why) => ui.set_preview_feedback(why.into()),
-        },
         DeviceAction::SendFiles => {
             let engine = engine.clone();
             let desktop = desktop.clone();

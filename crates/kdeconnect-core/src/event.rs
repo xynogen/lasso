@@ -57,6 +57,9 @@ pub enum AppEvent {
     Ping((DeviceId, String)),
     Unpair(DeviceId),
     SendFiles((DeviceId, Vec<String>)),
+    /// Text copied on this computer: sent to every connected device that is paired and has
+    /// the clipboard plugin on.
+    ShareClipboard(String),
     /// Stop a running upload or download, by `TransferInfo::transfer_id`.
     CancelTransfer(String),
     MprisAction((DeviceId, String, MprisAction)),

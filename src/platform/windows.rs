@@ -1,8 +1,6 @@
-//! Windows: native file dialog and Explorer. Clipboard through `arboard`.
+//! Windows: native file dialog and Explorer.
 
-use super::{
-    Desktop, Notices, Notify, PlayerCommand, Players, Track, Unsupported, non_empty_clipboard,
-};
+use super::{Desktop, Notices, Notify, PlayerCommand, Players, Track, Unsupported};
 
 pub struct Windows;
 
@@ -23,16 +21,6 @@ impl Notices for Windows {
 }
 
 impl Desktop for Windows {
-    fn clipboard_text(&self) -> Result<String, String> {
-        let text = arboard::Clipboard::new()
-            .and_then(|mut c| c.get_text())
-            .unwrap_or_else(|e| {
-                tracing::warn!("cannot read the clipboard: {e}");
-                String::new()
-            });
-        non_empty_clipboard(text)
-    }
-
     /// Native Windows file dialog. Blocks; call off the UI thread.
     fn pick_files(&self) -> Result<Vec<String>, String> {
         Ok(rfd::FileDialog::new()

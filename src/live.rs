@@ -7,6 +7,7 @@
 mod art;
 mod bar;
 mod callbacks;
+mod clipboard;
 mod local_media;
 mod messages;
 mod models;
@@ -81,6 +82,8 @@ pub fn start(
     let trust = trust::TrustStore::open()?;
     let state = AppState::with_trusted(trust.list());
 
+    let clipboard = clipboard::ClipboardSync::default();
+    let incoming_clipboard = clipboard.clone();
     std::thread::Builder::new()
         .name("kdeconnect".into())
         .spawn(move || {
@@ -108,17 +111,12 @@ pub fn start(
                 tokio::spawn(async move { core.run_event_loop().await });
                 while let Some(event) = events.recv().await {
                     if let ConnectionEvent::ClipboardReceived(content) = event {
-                        match tokio::task::spawn_blocking(move || {
-                            if content.is_empty() {
-                                return Ok(());
-                            }
-                            arboard::Clipboard::new().and_then(|mut c| c.set_text(content))
-                        })
-                        .await
-                        {
-                            Ok(Ok(())) => {}
-                            Ok(Err(e)) => tracing::warn!("cannot write phone clipboard: {e}"),
-                            Err(e) => tracing::warn!("clipboard worker failed: {e}"),
+                        let clipboard = incoming_clipboard.clone();
+                        let written = tokio::task::spawn_blocking(move || {
+                            clipboard.write_from_phone(content);
+                        });
+                        if let Err(e) = written.await {
+                            tracing::warn!("clipboard worker failed: {e}");
                         }
                         continue;
                     }
@@ -157,6 +155,7 @@ pub fn start(
         }
     });
     pc_notifications::start(window, &*os);
+    clipboard.watch(engine.clone());
     install_media(window, tray, &engine, os.clone(), Arc::new(art::Itunes));
     bind_window(window, engine.clone(), os.clone());
     if let Some(tray) = tray {

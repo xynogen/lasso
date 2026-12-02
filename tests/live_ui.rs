@@ -257,9 +257,6 @@ fn notifications_group_keep_open_groups_and_use_live_icons() -> TestResult {
 struct NoPlayers;
 
 impl Desktop for NoPlayers {
-    fn clipboard_text(&self) -> Result<String, String> {
-        Err("none".into())
-    }
     fn pick_files(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
