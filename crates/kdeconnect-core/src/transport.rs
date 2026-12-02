@@ -247,11 +247,12 @@ async fn complete_handshake(
 /// How long a phone may stay silent before it shows as offline. Lower notices a
 /// lost phone sooner; too low marks it offline during a short Wi-Fi stall (it
 /// reconnects by itself once the network is back).
+#[cfg(target_os = "linux")]
 const LINK_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The heartbeat: probe idle sockets without sending a KDE Connect ping (a ping
 /// shows a notification on the phone). An idle but reachable peer stays online; a
-/// silent network failure times out after about [`LINK_TIMEOUT`].
+/// silent network failure times out after about 8 seconds.
 fn apply_keepalive(stream: &TcpStream) {
     // Checked every 2 s: 2 s idle + 3 unanswered probes 2 s apart = 8 s.
     let keepalive = TcpKeepalive::new()

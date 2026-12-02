@@ -325,7 +325,7 @@ impl MprisRequest {
         &self,
         device: &Device,
         core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
-        art: &LocalArt,
+        _art: &LocalArt,
     ) {
         debug!("mpris request received: {:?}", self);
 
@@ -346,7 +346,7 @@ impl MprisRequest {
             });
         } else {
             #[cfg(target_os = "linux")]
-            self.handle_player_request(device, core_tx, art).await;
+            self.handle_player_request(device, core_tx, _art).await;
         }
     }
 
