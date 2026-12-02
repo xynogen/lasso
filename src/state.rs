@@ -28,6 +28,8 @@ pub struct AppState {
     pub transfers: Vec<TransferInfo>,
     /// Phone notifications per device, newest first.
     pub notifications: BTreeMap<String, Vec<Notification>>,
+    /// Notifications from this computer's apps, newest first. Not tied to a device.
+    pub pc_notifications: Vec<Notification>,
     /// SMS/MMS per device, then per thread, oldest first.
     pub messages: BTreeMap<String, BTreeMap<i64, Vec<SmsMessage>>>,
     /// Contact names per device, keyed by `phone_key`.

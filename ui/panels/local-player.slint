@@ -2,6 +2,7 @@ import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
 import { Caption, FadeText, Icon } from "../components/primitives.slint";
 import { IconButton } from "../components/buttons.slint";
+import { AccentSlider } from "../components/accent-slider.slint";
 
 // Media bar at the bottom of the window. Shows the phone's player or one on this computer.
 export component LocalPlayer inherits Rectangle {
@@ -12,9 +13,22 @@ export component LocalPlayer inherits Rectangle {
     // True: the phone's player. False: a player on this computer.
     in property <bool> on-phone;
     in property <image> art;
+    in property <color> fallback;
+    // Track length and position in ms. The slider shows when the track has a length.
+    in property <float> length-ms;
+    in-out property <float> position-ms;
+    in property <bool> can-seek;
+    callback seek(int);
+    callback dragging-changed(bool);
     callback previous();
     callback play-pause();
     callback next();
+
+    // ms -> "m:ss"
+    function clock(ms: float) -> string {
+        let s = floor(max(0, ms) / 1000);
+        floor(s / 60) + ":" + (mod(s, 60) < 10 ? "0" : "") + mod(s, 60)
+    }
 
     background: Theme.sidebar;
     // Puts the top line level with the sidebar divider above Connect: 16 padding + 44 row + 4 + 8 + 4 + 1.
@@ -30,11 +44,32 @@ export component LocalPlayer inherits Rectangle {
             border-radius: 6px; clip: true;
             Image { source: root.art; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
         }
-        if root.art.width == 0: Icon { icon: root.on-phone ? IconSet.Smartphone : IconSet.Monitor; size: 18px; y: (parent.height - self.height) / 2; }
+        if root.art.width == 0: Rectangle {
+            width: 40px; height: 40px; y: (parent.height - self.height) / 2;
+            border-radius: 6px; background: root.fallback;
+            Icon { icon: root.on-phone ? IconSet.Smartphone : IconSet.Monitor; size: 18px; tint: black.transparentize(55%); }
+        }
         VerticalLayout {
             alignment: center; spacing: 2px; horizontal-stretch: 1; min-width: 0;
             FadeText { text: root.title; font-weight: 600; fade-to: Theme.sidebar; }
             Caption { text: root.subtitle; overflow: elide; }
+        }
+        if root.length-ms > 0: HorizontalLayout {
+            spacing: 8px; horizontal-stretch: 2; min-width: 120px;
+            Caption { text: root.clock(seek.value); font-size: 12px; vertical-alignment: center; }
+            seek := AccentSlider {
+                horizontal-stretch: 1;
+                y: (parent.height - self.height) / 2;
+                changed dragging => { root.dragging-changed(self.dragging); }
+                value <=> root.position-ms;
+                maximum: root.length-ms;
+                step: 5000;
+                enabled: root.can-seek;
+                label: "Playback position";
+                value-text: root.clock(self.value) + " of " + root.clock(root.length-ms);
+                committed(v) => { root.seek(round(v)); }
+            }
+            Caption { text: root.clock(root.length-ms); font-size: 12px; vertical-alignment: center; }
         }
         IconButton { label: "Previous track"; icon: IconSet.SkipBack; size: 20px; y: (parent.height - self.height) / 2; clicked => { root.previous(); } }
         IconButton {

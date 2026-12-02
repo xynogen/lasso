@@ -130,22 +130,26 @@ export component Sidebar inherits Rectangle {
             }
             Divider { }
         }
-        // Offline, every page shows only "Device offline", so the page links are hidden.
-        if root.device.connected: VerticalLayout {
+        VerticalLayout {
             spacing: 4px;
             padding-top: 12px;
+            // Home needs no phone: it shows this computer's media and notifications.
             NavRow {
                 title: "Home";
                 icon: IconSet.House;
                 selected: root.selected-section == 0;
                 clicked => { root.selected-section = 0; }
             }
-            for s[j] in root.pages: NavRow {
-                title: s.title;
-                icon: s.icon;
-                badge: root.badges[root.selected-device][j];
-                selected: root.selected-section == j + 1;
-                clicked => { root.selected-section = j + 1; }
+            // Offline, these pages have nothing to show, so their links are hidden.
+            if root.device.connected: VerticalLayout {
+                spacing: 4px;
+                for s[j] in root.pages: NavRow {
+                    title: s.title;
+                    icon: s.icon;
+                    badge: root.badges[root.selected-device][j];
+                    selected: root.selected-section == j + 1;
+                    clicked => { root.selected-section = j + 1; }
+                }
             }
         }
         Rectangle { vertical-stretch: 1; }

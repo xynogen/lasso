@@ -2748,6 +2748,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -25,7 +25,7 @@ fn main() -> AppResult {
     let tray = tray(&window)?;
     if std::env::var_os("LASSO_PREVIEW").is_none() {
         // Fails if KDE Connect already owns port 1716; it shares our config.
-        lasso::live::start(&window, Some(&tray))
+        lasso::live::start(&window, Some(&tray), lasso::platform::native())
             .map_err(|e| format!("KDE Connect engine: {e:#}"))?;
     }
     window.show()?;

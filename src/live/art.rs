@@ -10,10 +10,8 @@ use std::{
 
 use slint::{Color, Image};
 
-use super::media::art_tint;
-
 /// Where covers come from. Injected into `Covers`, so tests need no network.
-pub(super) trait ArtSource: Send + Sync {
+pub trait ArtSource: Send + Sync {
     /// A local image file for the track, or `None` when there is no cover.
     fn find(&self, artist: &str, title: &str) -> Option<PathBuf>;
 }
@@ -89,27 +87,65 @@ impl Covers {
     }
 }
 
+/// Size and modified time of a file. The phone writes its art in chunks, so a half-written
+/// file must not stay decoded once it is complete.
+type Stamp = Option<(u64, Option<std::time::SystemTime>)>;
+
 /// Decodes a cover file once, on the UI thread. Redraws reuse the last one.
 #[derive(Default)]
-pub(super) struct CoverImage(RefCell<Option<(PathBuf, Image, Color)>>);
+pub(super) struct CoverImage(RefCell<Option<(PathBuf, Stamp, Image, Color)>>);
 
 impl CoverImage {
     /// The cover and its tint for a track, or an empty image while there is none yet.
-    pub(super) fn of(&self, covers: &Covers, artist: &str, title: &str) -> (Image, Color) {
-        let Some(path) = covers.get(artist, title) else {
+    /// `own` is a cover file the player gave; it wins over a lookup.
+    pub(super) fn of(
+        &self,
+        own: Option<PathBuf>,
+        covers: &Covers,
+        artist: &str,
+        title: &str,
+    ) -> (Image, Color) {
+        let Some(path) = own.or_else(|| covers.get(artist, title)) else {
             return (Image::default(), Color::from_rgb_u8(0, 0, 0));
         };
+        let stamp = std::fs::metadata(&path)
+            .ok()
+            .map(|f| (f.len(), f.modified().ok()));
         let mut last = self.0.borrow_mut();
-        if let Some((cached, image, tint)) = last.as_ref()
+        if let Some((cached, seen, image, tint)) = last.as_ref()
             && *cached == path
+            && *seen == stamp
         {
             return (image.clone(), *tint);
         }
         let image = Image::load_from_path(&path).unwrap_or_default();
         let tint = art_tint(&image);
-        *last = Some((path, image.clone(), tint));
+        *last = Some((path, stamp, image.clone(), tint));
         (image, tint)
     }
+}
+
+/// Average colour of the track art for the player tint. Black when there is no art
+/// or most of it is near-white, since a white tint would wash out the card.
+pub(super) fn art_tint(art: &Image) -> Color {
+    let black = Color::from_rgb_u8(0, 0, 0);
+    let Some(buf) = art.to_rgb8() else {
+        return black;
+    };
+    // Full-size art can be megapixels; about 4096 samples is plenty for an average.
+    let px: Vec<_> = buf
+        .as_slice()
+        .iter()
+        .step_by((buf.as_slice().len() / 4096).max(1))
+        .collect();
+    let white = px.iter().filter(|p| p.r.min(p.g).min(p.b) >= 230).count();
+    if px.is_empty() || white * 2 > px.len() {
+        return black;
+    }
+    let sum = |f: fn(&&slint::Rgb8Pixel) -> u8| {
+        (px.iter().map(|p| f(p) as usize).sum::<usize>() / px.len()) as u8
+    };
+    Color::from_rgb_u8(sum(|p| p.r), sum(|p| p.g), sum(|p| p.b))
 }
 
 /// Cover URL from an iTunes Search API reply, at 600 px instead of the 100 px it offers.
@@ -179,7 +215,54 @@ mod tests {
         time::Duration,
     };
 
+    use slint::{Rgb8Pixel, SharedPixelBuffer};
+
     use super::*;
+
+    const PNG_1X1: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    fn img(pixels: &[(u8, u8, u8)]) -> Image {
+        let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(pixels.len() as u32, 1);
+        for (d, &(r, g, b)) in buf.make_mut_slice().iter_mut().zip(pixels) {
+            *d = Rgb8Pixel { r, g, b };
+        }
+        Image::from_rgb8(buf)
+    }
+
+    #[test]
+    fn tint_averages_art_and_falls_back_to_black() {
+        let black = Color::from_rgb_u8(0, 0, 0);
+        assert_eq!(art_tint(&Image::default()), black);
+        assert_eq!(
+            art_tint(&img(&[(200, 0, 0), (100, 0, 50)])),
+            Color::from_rgb_u8(150, 0, 25)
+        );
+        assert_eq!(
+            art_tint(&img(&[(255, 255, 255), (250, 240, 235), (200, 0, 0)])),
+            black
+        );
+    }
+
+    #[test]
+    fn a_cover_file_is_decoded_again_once_it_is_complete() {
+        let path =
+            std::env::temp_dir().join(format!("lasso-test-{}-cover.png", std::process::id()));
+        let covers = Covers::new(Fake::new(None), Arc::new(|| {}));
+        let image = CoverImage::default();
+        let width = || image.of(Some(path.clone()), &covers, "", "").0.size().width;
+        // The phone has written only the first bytes.
+        std::fs::write(&path, &PNG_1X1[..10]).unwrap_or_default();
+        assert_eq!(width(), 0);
+        std::fs::write(&path, PNG_1X1).unwrap_or_default();
+        assert_eq!(width(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
 
     struct Fake {
         path: Option<&'static str>,
@@ -244,6 +327,29 @@ mod tests {
         assert_eq!(covers.get("", ""), None);
         assert_eq!(source.calls.load(SeqCst), 1);
         assert_eq!(redraws.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn a_cover_the_player_gave_is_used_without_any_lookup() {
+        let source = Fake::new(Some("/c/lookup"));
+        let covers = Covers::new(source.clone(), Arc::new(|| {}));
+        let image = CoverImage::default();
+        // A file that does not exist loads as an empty image, but the lookup must not start.
+        image.of(
+            Some(PathBuf::from("/no/such/own.png")),
+            &covers,
+            "Artist",
+            "Title",
+        );
+        assert_eq!(source.calls.load(SeqCst), 0);
+        image.of(None, &covers, "Artist", "Title");
+        for _ in 0..1000 {
+            if source.calls.load(SeqCst) == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(source.calls.load(SeqCst), 1);
     }
 
     #[test]

@@ -6,9 +6,7 @@ use crate::{
 };
 
 use super::selected_id;
-use super::{
-    media::refresh_media, messages::refresh_messages, notifications::refresh_notifications,
-};
+use super::{messages::refresh_messages, notifications::refresh_notifications};
 
 /// Fill the window's models from `state`. Public so tests can check the mapping.
 pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
@@ -19,8 +17,7 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
     let selected = selected_id(ui);
     let device = selected.as_ref().and_then(|id| state.devices.get(&id.0));
     if changed.devices || changed.media {
-        refresh_media(ui, selected.as_ref().and_then(|id| state.media.get(&id.0)));
-        super::bar::show(ui);
+        super::bar::show(ui, state);
         let commands: Vec<CommandPreview> = device
             .map(|d| {
                 d.commands
@@ -42,11 +39,8 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
         refresh_messages(ui, state, device);
     }
     if changed.devices || changed.notifications {
-        let list = selected
-            .as_ref()
-            .and_then(|id| state.notifications.get(&id.0))
-            .map_or(&[][..], Vec::as_slice);
-        refresh_notifications(ui, list);
+        let list = state.panel_notifications(selected.as_ref().map(|id| id.0.as_str()));
+        refresh_notifications(ui, &list);
     }
     if changed.devices || changed.transfers {
         let transfers: Vec<Transfer> = state
@@ -146,14 +140,4 @@ pub(super) fn refresh_tray(tray: &Tray, state: &AppState) {
     };
     tray.set_device_line(line);
     tray.set_has_device(device.is_some());
-    let media = device
-        .and_then(|d| state.media.get(&d.id))
-        .filter(|m| !m.title.is_empty());
-    tray.set_media_line(media.map_or_else(SharedString::default, |m| {
-        if m.artist.is_empty() {
-            m.title.as_str().into()
-        } else {
-            format!("{} \u{2014} {}", m.title, m.artist).into()
-        }
-    }));
 }

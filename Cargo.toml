@@ -40,6 +40,8 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 [target.'cfg(target_os = "linux")'.dependencies]
 # Controls for players on this computer; same version the engine uses.
 mpris = "2.1.0"
+# Reads this computer's notifications (D-Bus monitor); same version the engine uses.
+zbus = "5.17.0"
 ashpd = { version = "0.13.12", features = ["file_chooser", "open_uri"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -3,7 +3,6 @@ import { Theme } from "../theme.slint";
 import { Caption, Card, FadeText, Icon } from "../components/primitives.slint";
 import { IconButton } from "../components/buttons.slint";
 import { AccentSlider } from "../components/accent-slider.slint";
-import { DeviceAction } from "../models.slint";
 
 // A window onto the Now Playing picture. The notch draws it in three pieces (card and two
 // corners); `shift` is this piece's x inside the full picture, so the pieces line up.
@@ -46,27 +45,30 @@ component CoverArt inherits Rectangle {
 
 export component NowPlaying inherits Card {
     in-out property <bool> playing;
-    // Title and transport only: no seek bar, clock or volume. For a player on this computer.
-    in property <bool> simple;
+    // What the player can do. A control it cannot do is not drawn: the seek bar needs a track
+    // length, shuffle and repeat need the player to report them, volume needs a volume.
+    in property <bool> has-volume: true;
     in property <string> track-title;
     in property <string> track-subtitle;
     // Art the phone sent; empty until it arrives, then a generic music icon shows.
     in property <image> track-art;
+    // Colour of the tile that stands in for a missing cover.
+    in property <color> fallback: Theme.accent;
     // Average colour of `track-art`; black when it is mostly white.
     in property <color> track-tint;
-    // From kdeconnect.mpris `shuffle` / `loopStatus`; hidden when the peer does not report them.
-    // The stock Android app reports neither and ignores setShuffle / setLoopStatus.
     in property <bool> can-shuffle;
     in-out property <bool> shuffle;
     // "None", "Track", "Playlist", or "" when unknown.
     in-out property <string> loop-status;
     in-out property <float> volume;
-    // From kdeconnect.mpris: `length` and `pos` in ms, `canSeek`.
+    // Track length and position in ms.
     in property <float> length-ms;
     in-out property <float> position-ms;
     in property <bool> can-seek;
     callback dragging-changed(bool);
-    callback action(DeviceAction);
+    callback volume-dragging-changed(bool);
+    callback previous();
+    callback next();
     callback play-pause();
     callback seek(int);
     callback set-volume(int);
@@ -102,6 +104,15 @@ export component NowPlaying inherits Card {
         HorizontalLayout {
             spacing: 20px;
             // Cover beside the title and seek bar; the controls row keeps the full width.
+            // No cover yet, or none exists: a plain tile in its place, so the card keeps its layout.
+            if root.track-art.width == 0: Rectangle {
+                width: 112px;
+                height: 112px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                background: root.fallback;
+                Icon { icon: IconSet.Music; size: 40px; tint: black.transparentize(55%); }
+            }
             if root.track-art.width > 0: Rectangle {
                 width: 112px;
                 height: 112px;
@@ -122,10 +133,9 @@ export component NowPlaying inherits Card {
                 FadeText { text: root.track-title; text-color: Theme.fg; font-size: 20px; font-weight: 600; }
                 // Same colour as the title, so it stays readable over the cover art.
                 FadeText { text: root.track-subtitle; text-color: Theme.fg.transparentize(25%); font-size: 14px; }
-                if !root.simple: VerticalLayout {
+                if root.length-ms > 0: VerticalLayout {
                     spacing: 6px;
                     Rectangle { height: 18px; }
-                    // Seek bar: `pos` / `length` from kdeconnect.mpris (ms); seeking sends SetPosition.
                     seek := AccentSlider {
                         changed dragging => { root.dragging-changed(self.dragging); }
                         value <=> root.position-ms;
@@ -154,7 +164,6 @@ export component NowPlaying inherits Card {
                 height: parent.height;
                 alignment: center;
                 spacing: 16px;
-                // Shown only when the phone's player reports shuffle / repeat.
                 if root.can-shuffle: IconButton {
                     label: root.shuffle ? "Shuffle on" : "Shuffle off";
                     icon: IconSet.Shuffle;
@@ -162,7 +171,7 @@ export component NowPlaying inherits Card {
                     y: (parent.height - self.height) / 2;
                     clicked => { root.shuffle = !root.shuffle; root.set-shuffle(root.shuffle); }
                 }
-                IconButton { label: "Previous"; icon: IconSet.SkipBack; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.action(DeviceAction.previous); } }
+                IconButton { label: "Previous"; icon: IconSet.SkipBack; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.previous(); } }
                 IconButton {
                     label: root.playing ? "Pause" : "Play";
                     icon: root.playing ? IconSet.Pause : IconSet.Play;
@@ -176,7 +185,7 @@ export component NowPlaying inherits Card {
                     animate transform-scale { duration: Theme.quick; easing: ease-out; }
                     clicked => { root.playing = !root.playing; root.play-pause(); }
                 }
-                IconButton { label: "Next"; icon: IconSet.SkipForward; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.action(DeviceAction.next); } }
+                IconButton { label: "Next"; icon: IconSet.SkipForward; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.next(); } }
                 // Off -> all -> one, like YouTube Music.
                 if root.loop-status != "": IconButton {
                     label: root.loop-status == "None" ? "Repeat off" : root.loop-status == "Track" ? "Repeat one" : "Repeat all";
@@ -189,7 +198,7 @@ export component NowPlaying inherits Card {
                     }
                 }
             }
-            if !root.simple: HorizontalLayout {
+            if root.has-volume: HorizontalLayout {
                 width: parent.width;
                 height: parent.height;
                 alignment: end;
@@ -200,6 +209,7 @@ export component NowPlaying inherits Card {
                     // Short, so it clears the centred transport when shuffle and repeat show.
                     width: 100px;
                     y: (parent.height - self.height) / 2;
+                    changed dragging => { root.volume-dragging-changed(self.dragging); }
                     value <=> root.volume;
                     label: "Media volume";
                     committed(v) => { root.set-volume(round(v)); }

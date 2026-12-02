@@ -1,82 +1,119 @@
-//! The media source for players on this computer (MPRIS over D-Bus, Linux only).
-//!
-//! The engine also registers the phone's players on D-Bus (`KDEConnect_…`); those
-//! belong to the phone's own source, so they are skipped here.
+//! The media source for players on this computer. The OS side is `platform::Players`, so this
+//! file has no OS code and is the same on every system.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use slint::ComponentHandle;
 
 use super::{
     art::{CoverImage, Covers},
-    bar::{MediaSource, Now},
+    bar::{Context, MediaSource, Now},
 };
-use crate::ui::MainWindow;
+use crate::{
+    platform::{PlayerCommand, Players, Repeat, Track},
+    ui::MainWindow,
+};
 
-#[derive(Debug, Clone, PartialEq, Default)]
-struct Track {
-    bus: String,
-    title: String,
-    artist: String,
-    /// Artist, or the player's name when the track has none.
-    subtitle: String,
-    playing: bool,
-}
+/// How often the players are read.
+const POLL: Duration = Duration::from_secs(1);
 
 /// The player to show: a playing one first, else the first with a track.
 fn pick(tracks: &[Track]) -> Option<usize> {
     tracks
         .iter()
         .enumerate()
-        .filter(|(_, t)| !t.title.is_empty() && !t.bus.contains("KDEConnect_"))
+        .filter(|(_, t)| !t.title.is_empty())
         .min_by_key(|(_, t)| !t.playing)
         .map(|(i, _)| i)
 }
 
 /// What to publish given the players read now and what is `shown`: `Some(new)` on a
-/// change, `None` when nothing changed. Takes the players as a parameter so tests need no D-Bus.
-#[cfg(any(target_os = "linux", test))]
+/// change, `None` when nothing changed.
 fn changed(tracks: &[Track], shown: &mut Option<Track>) -> Option<Option<Track>> {
-    let now = pick(tracks).and_then(|i| tracks.get(i)).cloned();
+    let mut now = pick(tracks).and_then(|i| tracks.get(i)).cloned();
+    // Firefox reports position 0 for a second or two after a seek. A playing track does not jump
+    // to 0 on its own, so keep the clock running until the player reports a real position.
+    // ponytail: a real restart to 0 is shown one report late; the player's own clock is not
+    // trusted either way, so a player that is stuck at 0 shows a running clock until it moves.
+    if let (Some(now), Some(before)) = (now.as_mut(), shown.as_ref())
+        && now.playing
+        && now.position_ms == 0
+        && before.position_ms > 0
+        && now.id == before.id
+        && now.title == before.title
+    {
+        now.position_ms = (before.position_ms + POLL.as_millis() as u64).min(now.length_ms);
+    }
     (now != *shown).then(|| {
         shown.clone_from(&now);
         now
     })
 }
 
-#[derive(Clone, Copy)]
-enum Act {
-    Previous,
-    PlayPause,
-    Next,
-}
-
 pub(super) struct ComputerSource {
     /// The track now playing. Written by the poll thread.
     track: Arc<Mutex<Option<Track>>>,
+    players: Arc<dyn Players>,
     covers: Arc<Covers>,
     image: CoverImage,
 }
 
 impl ComputerSource {
-    pub(super) fn new(ui: &MainWindow, covers: Arc<Covers>) -> Self {
+    pub(super) fn new(ui: &MainWindow, covers: Arc<Covers>, players: Arc<dyn Players>) -> Self {
         let track = Arc::<Mutex<Option<Track>>>::default();
-        #[cfg(target_os = "linux")]
-        linux::poll(ui.as_weak(), track.clone());
-        #[cfg(not(target_os = "linux"))]
-        let _ = ui; // No MPRIS here: this source stays empty and the bar hides.
+        let (weak, shown, source) = (ui.as_weak(), track.clone(), players.clone());
+        std::thread::spawn(move || {
+            let mut last = None;
+            loop {
+                if let Some(now) = changed(&source.list(), &mut last) {
+                    if let Ok(mut shown) = shown.lock() {
+                        *shown = now;
+                    }
+                    if weak
+                        .upgrade_in_event_loop(|ui| super::bar::redraw(&ui))
+                        .is_err()
+                    {
+                        break; // UI is gone.
+                    }
+                }
+                std::thread::sleep(POLL);
+            }
+        });
         Self {
             track,
+            players,
             covers,
             image: CoverImage::default(),
         }
     }
+
+    /// Runs off the UI thread: a player that is slow to answer must not freeze the window.
+    fn control(&self, command: PlayerCommand) {
+        let Some(id) = self
+            .track
+            .lock()
+            .ok()
+            .and_then(|t| t.as_ref().map(|t| t.id.clone()))
+        else {
+            return;
+        };
+        let players = self.players.clone();
+        std::thread::spawn(move || players.control(&id, command));
+    }
 }
 
 impl MediaSource for ComputerSource {
-    fn now(&self) -> Option<Now> {
+    fn now(&self, _: &Context) -> Option<Now> {
         let track = self.track.lock().ok()?.clone()?;
-        let (art, tint) = self.image.of(&self.covers, &track.artist, &track.title);
+        let (art, tint) = self.image.of(
+            track.art_file.clone(),
+            &self.covers,
+            &track.artist,
+            &track.title,
+        );
         Some(Now {
             title: track.title,
             subtitle: track.subtitle,
@@ -84,117 +121,53 @@ impl MediaSource for ComputerSource {
             on_phone: false,
             art,
             tint,
+            length_ms: track.length_ms as f32,
+            position_ms: track.position_ms as f32,
+            can_seek: track.can_seek && track.length_ms > 0,
+            volume: track.volume.map(f32::from),
+            shuffle: track.shuffle,
+            repeat: track.repeat,
         })
     }
 
+    fn seek(&self, ms: i64) {
+        self.control(PlayerCommand::Seek(ms));
+    }
+
+    fn set_volume(&self, percent: i64) {
+        self.control(PlayerCommand::Volume(percent.clamp(0, 100) as u8));
+    }
+
+    fn set_shuffle(&self, on: bool) {
+        self.control(PlayerCommand::Shuffle(on));
+    }
+
+    fn set_repeat(&self, repeat: Repeat) {
+        self.control(PlayerCommand::Repeat(repeat));
+    }
+
     fn previous(&self) {
-        control(Act::Previous);
+        self.control(PlayerCommand::Previous);
     }
 
     fn play_pause(&self) {
-        control(Act::PlayPause);
+        self.control(PlayerCommand::PlayPause);
     }
 
     fn next(&self) {
-        control(Act::Next);
-    }
-}
-
-#[cfg(target_os = "linux")]
-use linux::control;
-
-/// No MPRIS here: nothing to control.
-#[cfg(not(target_os = "linux"))]
-fn control(_: Act) {}
-
-#[cfg(target_os = "linux")]
-mod linux {
-    use std::{
-        sync::{Arc, Mutex},
-        time::Duration,
-    };
-
-    use slint::Weak;
-
-    use super::{Act, MainWindow, Track, changed, pick};
-    use crate::live::bar;
-
-    fn track(player: &mpris::Player) -> Track {
-        let meta = player.get_metadata().ok();
-        let title = meta.as_ref().and_then(|m| m.title()).unwrap_or_default();
-        let artist = meta
-            .as_ref()
-            .and_then(|m| m.artists())
-            .map(|a| a.join(", "))
-            .unwrap_or_default();
-        Track {
-            bus: player.bus_name().into(),
-            title: title.into(),
-            artist: artist.clone(),
-            subtitle: if artist.is_empty() {
-                player.identity().into()
-            } else {
-                artist
-            },
-            playing: matches!(
-                player.get_playback_status(),
-                Ok(mpris::PlaybackStatus::Playing)
-            ),
-        }
-    }
-
-    fn players() -> Vec<mpris::Player> {
-        mpris::PlayerFinder::new()
-            .ok()
-            .and_then(|finder| finder.find_all().ok())
-            .unwrap_or_default()
-    }
-
-    /// Runs off the UI thread: a player that is slow to answer must not freeze the window.
-    pub(super) fn control(act: Act) {
-        std::thread::spawn(move || {
-            let players = players();
-            let tracks: Vec<Track> = players.iter().map(track).collect();
-            let Some(player) = pick(&tracks).and_then(|i| players.get(i)) else {
-                return;
-            };
-            let result = match act {
-                Act::Previous => player.previous(),
-                Act::PlayPause => player.play_pause(),
-                Act::Next => player.next(),
-            };
-            if let Err(e) = result {
-                tracing::warn!("cannot control {}: {e}", player.identity());
-            }
-        });
-    }
-
-    pub(super) fn poll(ui: Weak<MainWindow>, shown: Arc<Mutex<Option<Track>>>) {
-        std::thread::spawn(move || {
-            let mut last = None;
-            loop {
-                let tracks: Vec<Track> = players().iter().map(track).collect();
-                if let Some(now) = changed(&tracks, &mut last) {
-                    if let Ok(mut shown) = shown.lock() {
-                        *shown = now;
-                    }
-                    if ui.upgrade_in_event_loop(|ui| bar::show(&ui)).is_err() {
-                        break; // UI is gone.
-                    }
-                }
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        });
+        self.control(PlayerCommand::Next);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex as StdMutex;
+
     use super::*;
 
-    fn t(bus: &str, title: &str, playing: bool) -> Track {
+    fn t(id: &str, title: &str, playing: bool) -> Track {
         Track {
-            bus: bus.into(),
+            id: id.into(),
             title: title.into(),
             playing,
             ..Default::default()
@@ -202,30 +175,95 @@ mod tests {
     }
 
     #[test]
-    fn picks_a_playing_local_player_and_skips_the_phone() {
+    fn picks_a_playing_player_with_a_title() {
         let tracks = [
-            t(
-                "org.mpris.MediaPlayer2.KDEConnect_p_Spotify",
-                "Phone song",
-                true,
-            ),
-            t("org.mpris.MediaPlayer2.mpv", "Paused", false),
-            t("org.mpris.MediaPlayer2.vlc", "Playing", true),
-            t("org.mpris.MediaPlayer2.firefox", "", true),
+            t("mpv", "Paused", false),
+            t("vlc", "Playing", true),
+            t("firefox", "", true),
         ];
-        assert_eq!(pick(&tracks), Some(2));
-        assert_eq!(pick(&tracks[..2]), Some(1));
-        assert_eq!(pick(&tracks[..1]), None);
+        assert_eq!(pick(&tracks), Some(1));
+        assert_eq!(pick(&tracks[..1]), Some(0));
+        assert_eq!(pick(&tracks[2..]), None);
         assert_eq!(pick(&[]), None);
+    }
+
+    /// A fake OS: fixed players, and a record of the commands sent to them.
+    struct FakePlayers(StdMutex<Vec<(String, PlayerCommand)>>);
+
+    impl Players for FakePlayers {
+        fn list(&self) -> Vec<Track> {
+            vec![t("mpv", "A", true)]
+        }
+        fn control(&self, id: &str, command: PlayerCommand) {
+            if let Ok(mut sent) = self.0.lock() {
+                sent.push((id.into(), command));
+            }
+        }
+    }
+
+    #[test]
+    fn the_fake_os_lists_and_controls_players() {
+        let os = FakePlayers(StdMutex::default());
+        assert_eq!(pick(&os.list()), Some(0));
+        os.control("mpv", PlayerCommand::Seek(5000));
+        assert_eq!(
+            os.0.lock().map(|s| s.clone()).unwrap_or_default(),
+            [("mpv".to_string(), PlayerCommand::Seek(5000))]
+        );
     }
 
     #[test]
     fn publishes_only_when_the_shown_track_changes() {
         let mut shown = None;
-        let first = [t("org.mpris.MediaPlayer2.mpv", "A", true)];
+        let first = [t("mpv", "A", true)];
         assert_eq!(changed(&[], &mut shown), None);
         assert_eq!(changed(&first, &mut shown), Some(first.first().cloned()));
         assert_eq!(changed(&first, &mut shown), None);
+        // A playing track moves on, so each poll publishes its new position.
+        let moved = [Track {
+            position_ms: 1000,
+            ..t("mpv", "A", true)
+        }];
+        assert_eq!(changed(&moved, &mut shown), Some(moved.first().cloned()));
         assert_eq!(changed(&[], &mut shown), Some(None));
+    }
+
+    #[test]
+    fn a_position_that_falls_to_zero_after_a_seek_keeps_the_clock_running() {
+        let at = |ms| {
+            [Track {
+                position_ms: ms,
+                length_ms: 100_000,
+                ..t("ff", "A", true)
+            }]
+        };
+        let mut shown = None;
+        changed(&at(30_000), &mut shown);
+        // The player glitches to 0: the clock goes on from 30 s.
+        let held = changed(&at(0), &mut shown).flatten().map(|t| t.position_ms);
+        assert_eq!(held, Some(31_000));
+        let held = changed(&at(0), &mut shown).flatten().map(|t| t.position_ms);
+        assert_eq!(held, Some(32_000));
+        // It recovers: the reported position is used again.
+        let back = changed(&at(40_000), &mut shown)
+            .flatten()
+            .map(|t| t.position_ms);
+        assert_eq!(back, Some(40_000));
+        // A paused track or another track at 0 is real.
+        let mut other = shown.clone();
+        let paused = [Track {
+            playing: false,
+            ..at(0)[0].clone()
+        }];
+        let held = changed(&paused, &mut other)
+            .flatten()
+            .map(|t| t.position_ms);
+        assert_eq!(held, Some(0));
+        let next = [Track {
+            title: "B".into(),
+            ..at(0)[0].clone()
+        }];
+        let held = changed(&next, &mut shown).flatten().map(|t| t.position_ms);
+        assert_eq!(held, Some(0));
     }
 }

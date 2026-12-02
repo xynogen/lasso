@@ -43,7 +43,6 @@ export component MainWindow inherits Window {
     property <int> connect-tab;
     callback accept-pairing(string);
     callback reject-pairing(string);
-    callback play-pause();
     // The bottom media bar. Rust picks the source (the phone first, else this computer) and
     // fills these; the preview shows the phone's sample track.
     in property <bool> bar-has-media: true;
@@ -52,20 +51,32 @@ export component MainWindow inherits Window {
     in property <string> bar-subtitle: "M83 — Hurry Up, We're Dreaming";
     in-out property <bool> bar-playing: true;
     in property <image> bar-art;
+    // Pastel colour from the title, for the stand-in tile while there is no cover.
+    in property <color> bar-fallback: #A8C8F0;
     in property <color> bar-tint: black;
     callback bar-previous();
     callback bar-play-pause();
+    in property <float> bar-length-ms: 243000;
+    in-out property <float> bar-position-ms: 84000;
+    in property <bool> bar-can-seek: true;
     callback bar-next();
-    callback set-volume(int);
-    callback set-shuffle(bool);
-    callback set-loop(string);
+    callback bar-seek(int);
+    // What the player can do; a control it cannot do is hidden.
+    in property <bool> bar-has-volume: true;
+    in-out property <float> bar-volume: 60;
+    callback bar-set-volume(int);
+    in property <bool> bar-can-shuffle: true;
+    in-out property <bool> bar-shuffle;
+    // "None", "Track", "Playlist", or "" when the player has no repeat.
+    in-out property <string> bar-loop-status: "Playlist";
+    callback bar-set-shuffle(bool);
+    callback bar-set-loop(string);
     // Fired when another device is selected, so live data for it can load.
     callback selection-changed();
     // False: built-in preview data. True: data comes from the KDE Connect engine.
     in property <bool> live;
     // Devices that asked to pair and wait for an answer.
     in property <[Nearby]> pair-requests;
-    callback seek(int);
     callback send-message(string, string, int);
     callback open-attachment(string);
     // SMS history, loaded per thread: the newest page on open, older pages on request.
@@ -107,34 +118,17 @@ export component MainWindow inherits Window {
         root.preview-feedback = "";
         if root.selected-section != 1 { root.conversation-selection = 0; }
     }
-    in-out property <bool> playing: true;
-    in property <bool> has-media: true;
-    in property <string> track-title: "Midnight City";
-    in property <string> track-subtitle: "M83 — Hurry Up, We're Dreaming";
-    // Art the phone sent; empty until it arrives, then a generic music icon shows.
-    in property <image> track-art;
-    // Average colour of `track-art`; black when it is mostly white.
-    in property <color> track-tint: black;
-    // From kdeconnect.mpris `shuffle` / `loopStatus`; hidden when the peer does not report them.
-    // The stock Android app reports neither and ignores setShuffle / setLoopStatus.
-    in-out property <bool> can-shuffle: true;
-    in-out property <bool> shuffle;
-    // "None", "Track", "Playlist", or "" when unknown.
-    in-out property <string> loop-status: "Playlist";
-    in-out property <float> volume: 60;
-    // From kdeconnect.mpris: `length` and `pos` in ms, `canSeek`.
-    in-out property <float> length-ms: 243000;
-    in-out property <float> position-ms: 84000;
-    in-out property <bool> can-seek: true;
     // True while the user drags the seek bar; pauses the local tick.
-    property <bool> seeking;
+    in-out property <bool> seeking;
+    // The volume slider is being dragged; a poll must not move it under the user.
+    in-out property <bool> volume-dragging;
 
-    // The phone sends `pos` only when something changes (play, pause, seek, new
-    // track), so the clock ticks here; each update from the phone re-syncs it.
+    // A player reports its position only when something changes (a phone: play, pause, seek,
+    // new track), so the clock ticks here; each update re-syncs it.
     Timer {
         interval: 1s;
-        running: root.playing && !root.seeking && root.position-ms < root.length-ms;
-        triggered => { root.position-ms = min(root.length-ms, root.position-ms + 1000); }
+        running: root.bar-playing && !root.seeking && root.bar-position-ms < root.bar-length-ms;
+        triggered => { root.bar-position-ms = min(root.bar-length-ms, root.bar-position-ms + 1000); }
     }
 
     property <[Section]> pages: [
@@ -144,7 +138,13 @@ export component MainWindow inherits Window {
     ];
     property <Device> device: devices[selected-device];
     // The Home page is showing; its top card holds the player, so the bottom bar stays out.
-    property <bool> home-pane: root.selected-section == 0 && root.devices.length > 0 && root.device.connected;
+    // A paired phone is connected now.
+    property <bool> phone-up: root.devices.length > 0 && root.device.connected;
+    // Nothing for Home to show without the phone: no player and no notification on this computer.
+    property <bool> home-empty: root.notices.length == 0 && !root.bar-has-media && root.device-transfers.length == 0;
+    // Home works without the phone: this computer's media and notifications need none. Its top
+    // card holds the player, so the bottom bar stays out while Home is up.
+    property <bool> home-pane: root.selected-section == 0 && (root.phone-up || !root.home-empty);
     property <LucideIcon> phone: IconSet.Smartphone;
     property <LucideIcon> tablet: IconSet.Tablet;
 
@@ -186,7 +186,7 @@ export component MainWindow inherits Window {
                     TextButton { icon: IconSet.Check; text: "Accept"; tone: ButtonTone.primary; accessible-label: "Accept pairing with " + r.name; clicked => { root.accept-pairing(r.id); } }
                 }
 
-                if root.devices.length > 0 && !root.device.connected: EmptyState {
+                if root.devices.length > 0 && !root.device.connected && (root.selected-section != 0 || root.home-empty): EmptyState {
                     icon: root.device.tablet ? root.tablet : root.phone;
                     opacity: 0;
                     init => { self.opacity = 1; }
@@ -254,7 +254,7 @@ export component MainWindow inherits Window {
                     TextButton { icon: IconSet.X; text: "Close"; tone: ButtonTone.quiet; accessible-label: "Close message"; clicked => { root.preview-feedback = ""; } }
                 }
 
-                if root.selected-section == 0 && root.devices.length == 0: EmptyState {
+                if root.selected-section == 0 && root.devices.length == 0 && root.home-empty: EmptyState {
                     icon: root.phone;
                     opacity: 0;
                     init => { self.opacity = 1; }
@@ -262,7 +262,7 @@ export component MainWindow inherits Window {
                     title: "No devices yet";
                     hint: "Open KDE Connect on your phone, on the same network, and pair it with this computer.";
                 }
-                if root.selected-section == 0 && root.devices.length > 0 && root.device.connected: HomePane {
+                if root.home-pane: HomePane {
                     has-media: root.bar-has-media;
                     notices: root.notices;
                     transfers: root.device-transfers;
@@ -287,39 +287,30 @@ export component MainWindow inherits Window {
                         if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
                     }
 
-                    if root.device.connected && root.has-media: NowPlaying {
-                        track-title: root.track-title;
-                        track-subtitle: root.track-subtitle;
-                        track-art: root.bar-art;
-                        track-tint: root.bar-tint;
-                        can-shuffle: root.can-shuffle;
-                        shuffle <=> root.shuffle;
-                        loop-status <=> root.loop-status;
-                        volume <=> root.volume;
-                        length-ms: root.length-ms;
-                        position-ms <=> root.position-ms;
-                        can-seek: root.can-seek;
-                        playing <=> root.playing;
-                        dragging-changed(dragging) => { root.seeking = dragging; }
-                        action(kind) => { root.action(kind); }
-                        play-pause => { root.play-pause(); }
-                        seek(v) => { root.seek(v); }
-                        set-volume(v) => { root.set-volume(v); }
-                        set-shuffle(v) => { root.set-shuffle(v); }
-                        set-loop(v) => { root.set-loop(v); }
-                    }
-                    // Nothing on the phone: the same card shows the player on this computer.
-                    if !root.has-media && root.bar-has-media: NowPlaying {
-                        simple: true;
+                    // The player the bar shows: the phone's, else one on this computer.
+                    if root.bar-has-media: NowPlaying {
+                        has-volume: root.bar-has-volume;
+                        can-shuffle: root.bar-can-shuffle;
+                        shuffle <=> root.bar-shuffle;
+                        loop-status <=> root.bar-loop-status;
+                        set-shuffle(on) => { root.bar-set-shuffle(on); }
+                        set-loop(mode) => { root.bar-set-loop(mode); }
+                        volume <=> root.bar-volume;
+                        volume-dragging-changed(dragging) => { root.volume-dragging = dragging; }
+                        set-volume(v) => { root.bar-set-volume(v); }
                         track-title: root.bar-title;
                         track-subtitle: root.bar-subtitle;
                         track-art: root.bar-art;
                         track-tint: root.bar-tint;
+                        fallback: root.bar-fallback;
                         playing <=> root.bar-playing;
-                        action(kind) => {
-                            if kind == DeviceAction.previous { root.bar-previous(); }
-                            if kind == DeviceAction.next { root.bar-next(); }
-                        }
+                        length-ms: root.bar-length-ms;
+                        position-ms <=> root.bar-position-ms;
+                        can-seek: root.bar-can-seek;
+                        dragging-changed(dragging) => { root.seeking = dragging; }
+                        seek(v) => { root.bar-seek(v); }
+                        previous => { root.bar-previous(); }
+                        next => { root.bar-next(); }
                         play-pause => { root.bar-play-pause(); }
                     }
                 }
@@ -327,9 +318,15 @@ export component MainWindow inherits Window {
                 if !root.home-pane && root.bar-has-media: LocalPlayer {
                     on-phone: root.bar-on-phone;
                     art: root.bar-art;
+                    fallback: root.bar-fallback;
                     title: root.bar-title;
                     subtitle: root.bar-subtitle;
                     playing: root.bar-playing;
+                    length-ms: root.bar-length-ms;
+                    position-ms <=> root.bar-position-ms;
+                    can-seek: root.bar-can-seek;
+                    dragging-changed(dragging) => { root.seeking = dragging; }
+                    seek(v) => { root.bar-seek(v); }
                     previous => { root.bar-previous(); }
                     play-pause => { root.bar-play-pause(); }
                     next => { root.bar-next(); }

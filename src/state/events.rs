@@ -1,12 +1,35 @@
 use kdeconnect_core::{
     device::{DeviceState, PairState},
     event::ConnectionEvent,
-    plugins::mpris::Mpris,
+    plugins::{mpris::Mpris, notification::Notification},
 };
 
 use super::{AppState, Changed};
 
 impl AppState {
+    /// Add a notification from this computer; one with the same id replaces its older row.
+    pub fn add_pc_notification(&mut self, notification: Notification) -> Changed {
+        self.pc_notifications.retain(|n| n.id != notification.id);
+        self.pc_notifications.insert(0, notification);
+        self.pc_notifications.truncate(50);
+        Changed {
+            notifications: true,
+            ..Changed::default()
+        }
+    }
+
+    /// Phone notifications of the selected device, then this computer's, for the panel.
+    pub fn panel_notifications(&self, device: Option<&str>) -> Vec<Notification> {
+        let phone = device
+            .and_then(|id| self.notifications.get(id))
+            .map_or(&[][..], Vec::as_slice);
+        phone
+            .iter()
+            .chain(&self.pc_notifications)
+            .cloned()
+            .collect()
+    }
+
     pub fn apply(&mut self, event: ConnectionEvent) -> Changed {
         let mut changed = Changed::default();
         match event {
@@ -237,5 +260,53 @@ mod tests {
             state.notifications[PHONE].is_empty(),
             "late icons do not revive rows"
         );
+    }
+
+    fn pc(id: &str) -> Notification {
+        Notification {
+            id: Some(id.into()),
+            app_name: Some("Firefox".into()),
+            ..Notification::default()
+        }
+    }
+
+    #[test]
+    fn the_panel_lists_phone_and_computer_notifications_together() {
+        let mut state = AppState::default();
+        state.notifications.insert(
+            PHONE.into(),
+            vec![Notification {
+                id: Some("phone-1".into()),
+                ..Notification::default()
+            }],
+        );
+        assert!(state.add_pc_notification(pc("pc-1")).notifications);
+        let ids = |device: Option<&str>| -> Vec<Option<String>> {
+            state
+                .panel_notifications(device)
+                .into_iter()
+                .map(|n| n.id)
+                .collect()
+        };
+        assert_eq!(
+            ids(Some(PHONE)),
+            [Some("phone-1".into()), Some("pc-1".into())]
+        );
+        // No phone selected or connected: the computer's notifications still show.
+        assert_eq!(ids(None), [Some("pc-1".into())]);
+        assert_eq!(ids(Some("other")), [Some("pc-1".into())]);
+    }
+
+    #[test]
+    fn an_updated_computer_notification_replaces_its_row_and_the_list_is_capped() {
+        let mut state = AppState::default();
+        state.add_pc_notification(pc("pc-1"));
+        state.add_pc_notification(pc("pc-1"));
+        assert_eq!(state.pc_notifications.len(), 1);
+        for i in 0..60 {
+            state.add_pc_notification(pc(&format!("n{i}")));
+        }
+        assert_eq!(state.pc_notifications.len(), 50);
+        assert_eq!(state.pc_notifications[0].id.as_deref(), Some("n59"));
     }
 }

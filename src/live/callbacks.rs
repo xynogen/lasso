@@ -4,18 +4,26 @@ use kdeconnect_core::{
     event::AppEvent,
     plugins::mpris::{MprisAction, MprisLoopStatus, MprisRequest},
 };
+use std::sync::Arc;
+
 use slint::{ComponentHandle, SharedString};
 
 use crate::{
+    platform::{Desktop, Repeat},
     state,
     ui::{DeviceAction, MainWindow, Tray},
 };
 
-use super::desktop::{clipboard_text, open_folder, pick_files};
 use super::{Engine, packet, refresh, selected_id, send, with_shared};
 use super::{messages::bind_messages, notifications::bind_notifications};
 
-fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, action: DeviceAction) {
+fn device_action(
+    engine: &Engine,
+    desktop: &Arc<dyn Desktop>,
+    ui: &MainWindow,
+    device: Option<DeviceId>,
+    action: DeviceAction,
+) {
     let Some(device) = device else { return };
     match action {
         DeviceAction::Find => send(
@@ -26,7 +34,7 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
                 serde_json::json!({}),
             ),
         ),
-        DeviceAction::Clipboard => match clipboard_text() {
+        DeviceAction::Clipboard => match desktop.clipboard_text() {
             Ok(text) => send(
                 engine,
                 packet(
@@ -39,8 +47,9 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
         },
         DeviceAction::SendFiles => {
             let engine = engine.clone();
+            let desktop = desktop.clone();
             let ui = ui.as_weak();
-            std::thread::spawn(move || match pick_files() {
+            std::thread::spawn(move || match desktop.pick_files() {
                 Ok(files) if files.is_empty() => {}
                 Ok(files) => send(&engine, AppEvent::SendFiles((device, files))),
                 Err(err) => {
@@ -48,8 +57,6 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
                 }
             });
         }
-        DeviceAction::Previous => player_action(engine, device, MprisAction::Previous),
-        DeviceAction::Next => player_action(engine, device, MprisAction::Next),
         DeviceAction::BrowseStorage => send(
             engine,
             packet(
@@ -59,6 +66,74 @@ fn device_action(engine: &Engine, ui: &MainWindow, device: Option<DeviceId>, act
             ),
         ),
         DeviceAction::Unpair => send(engine, AppEvent::Unpair(device)),
+    }
+}
+
+/// Move the phone's current player to `ms`. Does nothing without one.
+pub(super) fn player_seek(engine: &Engine, device: DeviceId, ms: i64) {
+    if let Some(player) = with_player(&device) {
+        let request = MprisRequest {
+            player: Some(player),
+            set_position: Some(ms),
+            ..Default::default()
+        };
+        send(engine, AppEvent::SendMprisRequest((device, request)));
+    }
+}
+
+/// Set the volume of the phone's current player, 0..=100. Does nothing without one.
+pub(super) fn player_volume(engine: &Engine, device: DeviceId, percent: i64) {
+    if let Some(player) = with_player(&device) {
+        let request = MprisRequest {
+            player: Some(player),
+            set_volume: Some(percent.clamp(0, 100)),
+            ..Default::default()
+        };
+        send(engine, AppEvent::SendMprisRequest((device, request)));
+    }
+}
+
+/// Turn the phone player's shuffle on or off. Does nothing without a player.
+pub(super) fn player_shuffle(engine: &Engine, device: DeviceId, on: bool) {
+    if let Some(player) = with_player(&device) {
+        let request = MprisRequest {
+            player: Some(player),
+            set_shuffle: Some(on),
+            ..Default::default()
+        };
+        send(engine, AppEvent::SendMprisRequest((device, request)));
+    }
+}
+
+impl From<Repeat> for MprisLoopStatus {
+    fn from(repeat: Repeat) -> Self {
+        match repeat {
+            Repeat::Off => Self::None,
+            Repeat::Track => Self::Track,
+            Repeat::All => Self::Playlist,
+        }
+    }
+}
+
+impl From<MprisLoopStatus> for Repeat {
+    fn from(status: MprisLoopStatus) -> Self {
+        match status {
+            MprisLoopStatus::None => Self::Off,
+            MprisLoopStatus::Track => Self::Track,
+            MprisLoopStatus::Playlist => Self::All,
+        }
+    }
+}
+
+/// Set the phone player's repeat. Does nothing without a player.
+pub(super) fn player_repeat(engine: &Engine, device: DeviceId, repeat: Repeat) {
+    if let Some(player) = with_player(&device) {
+        let request = MprisRequest {
+            player: Some(player),
+            set_loop_status: Some(repeat.into()),
+            ..Default::default()
+        };
+        send(engine, AppEvent::SendMprisRequest((device, request)));
     }
 }
 
@@ -82,12 +157,13 @@ fn with_player(device: &DeviceId) -> Option<String> {
     player
 }
 
-pub(super) fn bind_window(ui: &MainWindow, engine: Engine) {
+pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desktop>) {
     let weak = ui.as_weak();
     let e = engine.clone();
+    let d = desktop.clone();
     ui.on_action(move |action| {
         if let Some(ui) = weak.upgrade() {
-            device_action(&e, &ui, selected_id(&ui), action);
+            device_action(&e, &d, &ui, selected_id(&ui), action);
         }
     });
     let e = engine.clone();
@@ -111,7 +187,6 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine) {
     let e = engine.clone();
     ui.on_reject_pairing(move |id| send(&e, AppEvent::RejectPairing(DeviceId(id.into()))));
 
-    bind_media(ui, &engine);
     let weak = ui.as_weak();
     let e = engine.clone();
     ui.on_run_command(move |key| {
@@ -145,8 +220,9 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine) {
     let weak = ui.as_weak();
     ui.on_open_folder(move |path| {
         let weak = weak.clone();
+        let desktop = desktop.clone();
         std::thread::spawn(move || {
-            if let Err(err) = open_folder(&path) {
+            if let Err(err) = desktop.open_folder(&path) {
                 let _ = weak.upgrade_in_event_loop(move |ui| ui.set_preview_feedback(err.into()));
             }
         });
@@ -204,83 +280,12 @@ fn bind_file_drop(ui: &MainWindow, engine: Engine) {
     });
 }
 
-fn bind_media(ui: &MainWindow, engine: &Engine) {
-    let weak = ui.as_weak();
-    let e = engine.clone();
-    ui.on_play_pause(move || {
-        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
-            return;
-        };
-        player_action(&e, device, MprisAction::PlayPause);
-    });
-    let weak = ui.as_weak();
-    let e = engine.clone();
-    ui.on_seek(move |ms| {
-        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
-            return;
-        };
-        if let Some(player) = with_player(&device) {
-            let request = MprisRequest {
-                player: Some(player),
-                set_position: Some(i64::from(ms)),
-                ..Default::default()
-            };
-            send(&e, AppEvent::SendMprisRequest((device, request)));
-        }
-    });
-    let weak = ui.as_weak();
-    let e = engine.clone();
-    ui.on_set_shuffle(move |on| {
-        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
-            return;
-        };
-        if let Some(player) = with_player(&device) {
-            let request = MprisRequest {
-                player: Some(player),
-                set_shuffle: Some(on),
-                ..Default::default()
-            };
-            send(&e, AppEvent::SendMprisRequest((device, request)));
-        }
-    });
-    let weak = ui.as_weak();
-    let e = engine.clone();
-    ui.on_set_loop(move |status| {
-        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
-            return;
-        };
-        let status = match status.as_str() {
-            "Track" => MprisLoopStatus::Track,
-            "Playlist" => MprisLoopStatus::Playlist,
-            _ => MprisLoopStatus::None,
-        };
-        if let Some(player) = with_player(&device) {
-            let request = MprisRequest {
-                player: Some(player),
-                set_loop_status: Some(status),
-                ..Default::default()
-            };
-            send(&e, AppEvent::SendMprisRequest((device, request)));
-        }
-    });
-    let weak = ui.as_weak();
-    let e = engine.clone();
-    ui.on_set_volume(move |volume| {
-        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
-            return;
-        };
-        if let Some(player) = with_player(&device) {
-            let request = MprisRequest {
-                player: Some(player),
-                set_volume: Some(i64::from(volume.clamp(0, 100))),
-                ..Default::default()
-            };
-            send(&e, AppEvent::SendMprisRequest((device, request)));
-        }
-    });
-}
-
-pub(super) fn bind_tray(tray: &Tray, window: &MainWindow, engine: Engine) {
+pub(super) fn bind_tray(
+    tray: &Tray,
+    window: &MainWindow,
+    engine: Engine,
+    desktop: Arc<dyn Desktop>,
+) {
     let weak = window.as_weak();
     let e = engine.clone();
     tray.on_action(move |action| {
@@ -294,6 +299,6 @@ pub(super) fn bind_tray(tray: &Tray, window: &MainWindow, engine: Engine) {
                 .find(|d| d.connected)
                 .map(|d| DeviceId(d.id.clone()))
         });
-        device_action(&e, &ui, device, action);
+        device_action(&e, &desktop, &ui, device, action);
     });
 }

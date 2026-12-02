@@ -13,7 +13,8 @@ use kdeconnect_core::{
     trust::TrustedDevice,
 };
 use lasso::{
-    live,
+    live::{self, ArtSource},
+    platform::{Desktop, Notices, Notify, PlayerCommand, Players, Track},
     state::{AppState, Changed},
     ui::{MainWindow, NoticeGroup},
 };
@@ -158,10 +159,6 @@ fn devices_requests_and_commands_follow_the_selected_device() -> TestResult {
         ui.get_commands().row_data(0).map(|c| c.id),
         Some("k1".into())
     );
-    assert!(
-        !ui.get_has_media(),
-        "no fake track when the phone reports none"
-    );
 
     ui.set_selected_device(1);
     live::refresh(&ui, &state, &Changed::all());
@@ -243,8 +240,48 @@ fn notifications_group_keep_open_groups_and_use_live_icons() -> TestResult {
     Ok(())
 }
 
+/// An OS with no players and no notifications, so only the phone can show a track.
+struct NoPlayers;
+
+impl Desktop for NoPlayers {
+    fn clipboard_text(&self) -> Result<String, String> {
+        Err("none".into())
+    }
+    fn pick_files(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn open_folder(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Players for NoPlayers {
+    fn list(&self) -> Vec<Track> {
+        Vec::new()
+    }
+    fn control(&self, _: &str, _: PlayerCommand) {}
+}
+
+impl Notices for NoPlayers {
+    fn watch(&self, _: Box<dyn Fn(Notify) -> bool + Send>) {}
+}
+
+/// No cover anywhere but the phone: no network in tests.
+struct NoCovers;
+
+impl ArtSource for NoCovers {
+    fn find(&self, _: &str, _: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+fn engine() -> live::Engine {
+    // The receiver is dropped, so a button press only logs that the engine is gone.
+    std::sync::Arc::new(tokio::sync::mpsc::unbounded_channel().0)
+}
+
 #[test]
-fn album_art_ignores_a_late_download_for_an_old_track() -> TestResult {
+fn the_phone_track_reaches_the_bar_and_late_art_is_ignored() -> TestResult {
     let ui = headless_window()?;
     let mut state = phone_state();
     let track = |title: &str, url: &str| {
@@ -274,29 +311,41 @@ fn album_art_ignores_a_late_download_for_an_old_track() -> TestResult {
         PNG_1X1,
     )?;
 
+    live::install_media(
+        &ui,
+        None,
+        &engine(),
+        std::sync::Arc::new(NoPlayers),
+        std::sync::Arc::new(NoCovers),
+    );
     // Replace the built-in preview devices, so media goes to the phone.
     live::refresh(&ui, &state, &Changed::all());
+    assert!(
+        !ui.get_bar_has_media(),
+        "no fake track before the phone plays"
+    );
+
     apply_and_refresh(&ui, &mut state, track("One", "content://art/1"));
+    assert!(ui.get_bar_has_media());
+    assert_eq!(ui.get_bar_title(), "One");
+    assert!(ui.get_bar_on_phone());
     assert_eq!(
-        ui.get_track_art().size().width,
+        ui.get_bar_art().size().width,
         0,
-        "logo until the art arrives"
+        "a plain tile until the art arrives"
     );
     apply_and_refresh(&ui, &mut state, art_ready(&first_art));
-    assert_eq!(ui.get_track_art().size().width, 1, "the phone's picture");
+    assert_eq!(ui.get_bar_art().size().width, 1, "the phone's picture");
     assert!(
-        !ui.get_can_shuffle() && ui.get_loop_status().is_empty(),
+        !ui.get_bar_can_shuffle() && ui.get_bar_loop_status().is_empty(),
         "no shuffle/repeat buttons when the peer does not report them"
     );
 
     state.apply(track("Two", "content://art/2"));
     state.apply(art_ready(&first_art));
     live::refresh(&ui, &state, &Changed::all());
-    assert_eq!(
-        ui.get_track_art().size().width,
-        0,
-        "late old art is ignored"
-    );
+    assert_eq!(ui.get_bar_title(), "Two");
+    assert_eq!(ui.get_bar_art().size().width, 0, "late old art is ignored");
     Ok(())
 }
 

@@ -7,13 +7,13 @@
 mod art;
 mod bar;
 mod callbacks;
-mod desktop;
 mod local_media;
-mod media;
 mod messages;
 mod models;
 mod notifications;
+mod pc_notifications;
 
+pub use art::ArtSource;
 pub use messages::conversations;
 pub use models::refresh;
 
@@ -35,15 +35,18 @@ use slint::{ComponentHandle, Model};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
+    platform::Os,
     state::{self, AppState},
     ui::{MainWindow, Tray},
 };
 
-type Engine = Arc<UnboundedSender<AppEvent>>;
+/// How the window talks to the engine.
+pub type Engine = Arc<UnboundedSender<AppEvent>>;
 
-/// Start the engine and bind the window and tray to it.
+/// Start the engine and bind the window and tray to it. `os` is everything the operating system
+/// does for the app (dialogs, players, notifications); pass `platform::native()` or a fake.
 /// Returns once the engine is up, or the error that stopped it.
-pub fn start(window: &MainWindow, tray: Option<&Tray>) -> anyhow::Result<()> {
+pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyhow::Result<()> {
     let (ready_tx, ready_rx) = std_mpsc::channel::<anyhow::Result<Engine>>();
     let ui_weak = window.as_weak();
     let tray_weak = tray.map(Tray::as_weak);
@@ -127,31 +130,48 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>) -> anyhow::Result<()> {
             refresh_tray(tray, &shared.state);
         }
     });
-    // One cover lookup shared by both sources: it asks iTunes and redraws the bar on an answer.
-    let weak = window.as_weak();
-    let covers = Arc::new(art::Covers::new(
-        Arc::new(art::Itunes),
-        Arc::new(move || {
-            let _ = weak.upgrade_in_event_loop(|ui| bar::show(&ui));
-        }),
-    ));
-    bar::install(
-        window,
-        bar::MediaBar::new(vec![
-            // The phone comes first: when it has a track, the bar shows it.
-            Box::new(bar::PhoneSource::new(
-                window,
-                engine.clone(),
-                covers.clone(),
-            )),
-            Box::new(local_media::ComputerSource::new(window, covers)),
-        ]),
-    );
-    bind_window(window, engine.clone());
+    pc_notifications::start(window, &*os);
+    install_media(window, tray, &engine, os.clone(), Arc::new(art::Itunes));
+    bind_window(window, engine.clone(), os.clone());
     if let Some(tray) = tray {
-        bind_tray(tray, window, engine);
+        bind_tray(tray, window, engine, os);
     }
     Ok(())
+}
+
+/// Put the media bar, the Home player card and the tray line on the phone first, then on this computer's
+/// players. `art` finds covers that the player did not give. Tests pass fakes for both.
+pub fn install_media(
+    window: &MainWindow,
+    tray: Option<&Tray>,
+    engine: &Engine,
+    os: Arc<dyn Os>,
+    art: Arc<dyn ArtSource>,
+) {
+    // One cover lookup shared by both sources: it redraws the bar on an answer.
+    let weak = window.as_weak();
+    let covers = Arc::new(art::Covers::new(
+        art,
+        Arc::new(move || {
+            let _ = weak.upgrade_in_event_loop(|ui| bar::redraw(&ui));
+        }),
+    ));
+    let bar = bar::MediaBar::new(vec![
+        // The phone comes first: when it has a track, the bar shows it.
+        Box::new(bar::PhoneSource::new(
+            window,
+            engine.clone(),
+            covers.clone(),
+        )),
+        Box::new(local_media::ComputerSource::new(window, covers, os)),
+    ]);
+    bar::install(
+        window,
+        match tray {
+            Some(tray) => bar.with_tray(tray),
+            None => bar,
+        },
+    );
 }
 
 struct Shared {
@@ -161,6 +181,17 @@ struct Shared {
 thread_local! {
     /// App state, owned by the UI thread.
     static STATE: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+/// Add a notification from this computer's apps to the panel. Called on the UI thread.
+fn show_pc_notification(
+    ui: &MainWindow,
+    notification: kdeconnect_core::plugins::notification::Notification,
+) {
+    with_shared(|shared| {
+        let changed = shared.state.add_pc_notification(notification);
+        refresh(ui, &shared.state, &changed);
+    });
 }
 
 fn with_shared(f: impl FnOnce(&mut Shared)) {
