@@ -1,16 +1,294 @@
-//! Windows: native file dialog and Explorer.
+//! Windows: native file dialog, Explorer, and system media sessions.
 
-use super::{Desktop, Notices, Notify, PlayerCommand, Players, Track, Unsupported};
+use ::windows::{
+    Media::{
+        Control::{
+            GlobalSystemMediaTransportControlsSession as Session,
+            GlobalSystemMediaTransportControlsSessionManager as Sessions,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+        },
+        MediaPlaybackAutoRepeatMode as RepeatMode,
+    },
+    Win32::{
+        Foundation::CloseHandle,
+        Media::Audio::{
+            AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2,
+            IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+            eRender,
+        },
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Threading::{
+                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
+            WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+        },
+    },
+    core::{Interface, PWSTR, Result as WinResult},
+};
+
+use super::{Desktop, Notices, Notify, PlayerCommand, Players, Repeat, Track, Unsupported};
 
 pub struct Windows;
 
-// Not done yet: no media players or PC notifications on Windows. See `Unsupported`.
+// These calls run on the background threads used by ComputerSource.
+#[allow(unsafe_code)]
+fn with_sessions<T>(run: impl FnOnce(Vec<Session>) -> WinResult<T>) -> WinResult<T> {
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: balances a successful RoInitialize on this same thread.
+            unsafe { RoUninitialize() };
+        }
+    }
+    // SAFETY: this initializes WinRT on the calling thread; the guard stays on it.
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+    let _apartment = Apartment;
+    let manager = Sessions::RequestAsync()?.join()?;
+    let view = manager.GetSessions()?;
+    run((0..view.Size()?)
+        .filter_map(|index| view.GetAt(index).ok())
+        .collect())
+}
+
+const TICKS_PER_MS: i64 = 10_000;
+
+fn timeline_ms(start: i64, end: i64, position: i64) -> (u64, u64) {
+    let length = end.saturating_sub(start).max(0);
+    let position = position.saturating_sub(start).clamp(0, length);
+    (
+        (length / TICKS_PER_MS) as u64,
+        (position / TICKS_PER_MS) as u64,
+    )
+}
+
+fn browser_exe(id: &str) -> Option<&'static str> {
+    let id = id.to_ascii_lowercase();
+    match id.as_str() {
+        "chrome" | "chrome.exe" | "google.chrome" => Some("chrome.exe"),
+        "msedge" | "msedge.exe" | "microsoft.microsoftedge.stable" => Some("msedge.exe"),
+        "firefox" | "firefox.exe" | "mozilla.firefox" => Some("firefox.exe"),
+        "brave" | "brave.exe" | "bravesoftware.brave" => Some("brave.exe"),
+        "opera" | "opera.exe" | "opera stable" | "opera gx stable" => Some("opera.exe"),
+        "vivaldi" | "vivaldi.exe" | "vivaldi.vivaldi" => Some("vivaldi.exe"),
+        // Firefox's desktop app ID can include its installation hash.
+        id if id.strip_prefix("firefox-").is_some_and(|hash| {
+            hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        }) =>
+        {
+            Some("firefox.exe")
+        }
+        _ => None,
+    }
+}
+
+#[allow(unsafe_code)]
+fn process_exe(pid: u32) -> WinResult<String> {
+    let mut path = vec![0u16; 32_768];
+    let mut len = path.len() as u32;
+    // SAFETY: the buffer is writable for `len` UTF-16 units; the handle is closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        );
+        let closed = CloseHandle(process);
+        result?;
+        closed?;
+    }
+    let path = String::from_utf16_lossy(&path[..len as usize]);
+    Ok(path
+        .rsplit('\\')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase())
+}
+
+#[allow(unsafe_code)]
+fn browser_volumes(exe: &str) -> WinResult<Vec<ISimpleAudioVolume>> {
+    // SAFETY: with_sessions initialized COM on this thread. All interfaces stay on it.
+    unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+        let outputs = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let mut volumes = Vec::new();
+        for index in 0..outputs.GetCount()? {
+            let Ok(manager) = outputs
+                .Item(index)
+                .and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_INPROC_SERVER, None))
+            else {
+                continue;
+            };
+            let Ok(sessions) = manager.GetSessionEnumerator() else {
+                continue;
+            };
+            for index in 0..sessions.GetCount().unwrap_or(0) {
+                let Ok(session) = sessions.GetSession(index) else {
+                    continue;
+                };
+                if !session
+                    .GetState()
+                    .is_ok_and(|state| state != AudioSessionStateExpired)
+                {
+                    continue;
+                }
+                let pid = session
+                    .cast::<IAudioSessionControl2>()
+                    .and_then(|s| s.GetProcessId());
+                if pid.and_then(process_exe).is_ok_and(|name| name == exe)
+                    && let Ok(volume) = session.cast::<ISimpleAudioVolume>()
+                {
+                    volumes.push(volume);
+                }
+            }
+        }
+        Ok(volumes)
+    }
+}
+
+#[allow(unsafe_code)]
+fn browser_volume(id: &str) -> Option<u8> {
+    let sessions = browser_volumes(browser_exe(id)?).ok()?;
+    // SAFETY: the COM apartment is active and the interfaces were obtained on this thread.
+    sessions
+        .iter()
+        .filter_map(|session| unsafe { session.GetMasterVolume().ok() })
+        .filter(|level| level.is_finite())
+        .reduce(f32::max)
+        .map(|level| (level.clamp(0.0, 1.0) * 100.0).round() as u8)
+}
+
+#[allow(unsafe_code)]
+fn set_browser_volume(id: &str, percent: u8) -> WinResult<bool> {
+    let Some(exe) = browser_exe(id) else {
+        return Ok(false);
+    };
+    let level = f32::from(percent.min(100)) / 100.0;
+    let mut updated = false;
+    for session in browser_volumes(exe)? {
+        // SAFETY: same COM thread; a null event context is allowed.
+        unsafe { session.SetMasterVolume(level, std::ptr::null())? };
+        updated = true;
+    }
+    Ok(updated)
+}
+
+fn track(session: &Session) -> WinResult<Track> {
+    let id = session.SourceAppUserModelId()?.to_string();
+    let metadata = session.TryGetMediaPropertiesAsync()?.join()?;
+    let artist = metadata.Artist()?.to_string();
+    let playback = session.GetPlaybackInfo()?;
+    let controls = playback.Controls()?;
+    let (length_ms, position_ms) = session
+        .GetTimelineProperties()
+        .and_then(|t| {
+            Ok(timeline_ms(
+                t.StartTime()?.Duration,
+                t.EndTime()?.Duration,
+                t.Position()?.Duration,
+            ))
+        })
+        .unwrap_or_default();
+    let volume = browser_volume(&id);
+    Ok(Track {
+        player: id.clone(),
+        subtitle: if artist.is_empty() {
+            id.clone()
+        } else {
+            artist.clone()
+        },
+        id,
+        title: metadata.Title()?.to_string(),
+        artist,
+        playing: playback.PlaybackStatus()? == PlaybackStatus::Playing,
+        length_ms,
+        position_ms,
+        can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false),
+        shuffle: controls
+            .IsShuffleEnabled()
+            .unwrap_or(false)
+            .then(|| playback.IsShuffleActive().ok()?.Value().ok())
+            .flatten(),
+        repeat: controls
+            .IsRepeatEnabled()
+            .unwrap_or(false)
+            .then(|| match playback.AutoRepeatMode().ok()?.Value().ok()? {
+                RepeatMode::None => Some(Repeat::Off),
+                RepeatMode::Track => Some(Repeat::Track),
+                RepeatMode::List => Some(Repeat::All),
+                _ => None,
+            })
+            .flatten(),
+        volume,
+        art_file: None,
+    })
+}
+
 impl Players for Windows {
     fn list(&self) -> Vec<Track> {
-        Unsupported.list()
+        with_sessions(|sessions| {
+            Ok(sessions
+                .iter()
+                .filter_map(|session| track(session).ok())
+                .collect())
+        })
+        .inspect_err(|e| tracing::debug!("cannot list Windows media sessions: {e}"))
+        .unwrap_or_default()
     }
+
     fn control(&self, id: &str, command: PlayerCommand) {
-        Unsupported.control(id, command);
+        let result = with_sessions(|sessions| {
+            if let PlayerCommand::Volume(percent) = command {
+                return set_browser_volume(id, percent);
+            }
+            let mut matching = sessions
+                .into_iter()
+                .filter(|session| session.SourceAppUserModelId().is_ok_and(|name| name == id));
+            let Some(session) = matching.next() else {
+                return Ok(false);
+            };
+            // ponytail: app IDs can be shared by multiple sessions; don’t guess which to control.
+            if matching.next().is_some() {
+                return Ok(false);
+            }
+            match command {
+                PlayerCommand::Previous => session.TrySkipPreviousAsync(),
+                PlayerCommand::PlayPause => session.TryTogglePlayPauseAsync(),
+                PlayerCommand::Next => session.TrySkipNextAsync(),
+                PlayerCommand::Seek(ms) => {
+                    let timeline = session.GetTimelineProperties()?;
+                    let min = timeline.MinSeekTime()?.Duration;
+                    let max = timeline.MaxSeekTime()?.Duration;
+                    if min > max {
+                        return Ok(false);
+                    }
+                    let position = timeline
+                        .StartTime()?
+                        .Duration
+                        .saturating_add(ms.max(0).saturating_mul(TICKS_PER_MS));
+                    session.TryChangePlaybackPositionAsync(position.clamp(min, max))
+                }
+                PlayerCommand::Shuffle(on) => session.TryChangeShuffleActiveAsync(on),
+                PlayerCommand::Repeat(repeat) => {
+                    session.TryChangeAutoRepeatModeAsync(match repeat {
+                        Repeat::Off => RepeatMode::None,
+                        Repeat::Track => RepeatMode::Track,
+                        Repeat::All => RepeatMode::List,
+                    })
+                }
+                PlayerCommand::Volume(_) => return Ok(false),
+            }?
+            .join()
+        });
+        match result {
+            Ok(true) => {}
+            Ok(false) => tracing::debug!("Windows media control was not accepted for {id}"),
+            Err(e) => tracing::warn!("cannot control Windows media session {id}: {e}"),
+        }
     }
 }
 
@@ -42,5 +320,28 @@ impl Desktop for Windows {
             .spawn()
             .map(drop)
             .map_err(|e| format!("Cannot open the folder: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_volume_never_guesses_unknown_media_ids() {
+        assert_eq!(browser_exe("Chrome"), Some("chrome.exe"));
+        assert_eq!(browser_exe("MSEdge"), Some("msedge.exe"));
+        assert_eq!(browser_exe("Firefox-0123456789ABCDEF"), Some("firefox.exe"));
+        assert_eq!(browser_exe("Firefox-other"), None);
+        assert_eq!(browser_exe("Spotify.exe"), None);
+        assert_eq!(browser_exe("not-chrome.exe"), None);
+    }
+
+    #[test]
+    fn windows_timeline_uses_offsets_and_clamps_to_track() {
+        assert_eq!(timeline_ms(10_000, 50_000, 30_000), (4, 2));
+        assert_eq!(timeline_ms(10_000, 50_000, 70_000), (4, 4));
+        assert_eq!(timeline_ms(10_000, 50_000, 0), (4, 0));
+        assert_eq!(timeline_ms(50_000, 10_000, 30_000), (0, 0));
     }
 }

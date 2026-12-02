@@ -46,6 +46,10 @@ ashpd = { version = "0.13.12", features = ["file_chooser", "open_uri"] }
 
 [target.'cfg(windows)'.dependencies]
 rfd = "0.15"
+windows = { version = "0.62.2", features = [
+    "Media_Control", "Win32_Media_Audio", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT",
+] }
 
 [build-dependencies]
 lucide-slint = "1.84.0"

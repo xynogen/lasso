@@ -108,8 +108,7 @@ pub fn native() -> Arc<dyn Os> {
 /// An OS with no support, and the base for tests: dialogs fail with a message, and no
 /// players or notifications show. A real OS struct can use it for the parts it lacks.
 ///
-/// ponytail: Windows has no `Players` or `Notices` yet; they need the system media session and
-/// notification listener APIs. Replace its delegation to `Unsupported` with real ones.
+/// Windows still delegates `Notices` here until it has a native notification listener.
 pub struct Unsupported;
 
 impl Desktop for Unsupported {
