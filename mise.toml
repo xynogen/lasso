@@ -1,17 +1,21 @@
-# --- Setup ---
+# --- Build ---
+[tasks.build]
+description = "Build the debug app without launching it"
+run = "cargo build --locked --bin lasso"
+
 [tasks.install]
 description = "Fetch crates and build the app"
-run = "cargo build --locked --bin lasso"
+depends = ["build"]
 
 # --- Run ---
 [tasks.dev]
 description = "Run with mock data, no engine (LASSO_PREVIEW=1)"
 env = { LASSO_PREVIEW = "1" }
-run = "cargo run --bin lasso"
+run = "cargo run --locked --bin lasso"
 
 [tasks.live]
 description = "Run with the real engine on port 1716 (stop KDE Connect first)"
-run = "cargo run --bin lasso"
+run = "cargo run --locked --bin lasso"
 
 [tasks.snap]
 description = "Screenshot light and dark in Xvfb ([device,section] [tab-presses])"
@@ -48,7 +52,17 @@ esac
 '''
 
 [tasks.check]
-description = "Full gate: fmt, clippy, tests, build, Xvfb click test (scripts/check.sh)"
+description = "Check formatting, lint, test and build without opening a window"
+env = { SLINT_COMPILER_DENY_WARNINGS = "1" }
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --locked --workspace --all-targets -- -D warnings",
+  "cargo test --locked --workspace",
+  "cargo build --locked --bin lasso",
+]
+
+[tasks.check-ui]
+description = "Run the full Linux gate, including the Xvfb click test"
 run = "sh scripts/check.sh"
 
 [tasks.tidy]
