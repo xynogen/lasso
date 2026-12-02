@@ -244,8 +244,9 @@ async fn complete_handshake(
     ));
 }
 
-/// Probe idle sockets without sending a KDE Connect ping. An idle but reachable
-/// peer stays online; a silent network failure times out in about 30 seconds.
+/// The heartbeat: probe idle sockets without sending a KDE Connect ping (a ping
+/// shows a notification on the phone). An idle but reachable peer stays online; a
+/// silent network failure times out in about 30 seconds.
 fn apply_keepalive(stream: &TcpStream) {
     let keepalive = TcpKeepalive::new()
         .with_time(Duration::from_secs(15))
@@ -254,6 +255,14 @@ fn apply_keepalive(stream: &TcpStream) {
     let sock_ref = socket2::SockRef::from(stream);
     if let Err(e) = sock_ref.set_tcp_keepalive(&keepalive) {
         warn!("Failed to set TCP keepalive: {}", e);
+    }
+    // Keepalive only probes an idle socket. Lasso sends media updates all the time,
+    // and unacknowledged data makes Linux retry for about 15 minutes instead
+    // (tcp_retries2), so a phone that left Wi-Fi stayed "connected". Give up after
+    // 30 s without an acknowledgement, the same as the idle case.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = sock_ref.set_tcp_user_timeout(Some(Duration::from_secs(30))) {
+        warn!("Failed to set TCP user timeout: {}", e);
     }
 }
 
@@ -761,6 +770,11 @@ mod connection_tests {
             apply_keepalive(&socket);
             let socket = socket2::SockRef::from(&socket);
             assert!(socket.keepalive().unwrap());
+            assert_eq!(
+                socket.tcp_user_timeout().unwrap(),
+                Some(Duration::from_secs(30)),
+                "unacknowledged data must not hold a dead link for minutes"
+            );
             assert_eq!(
                 socket.tcp_keepalive_time().unwrap(),
                 Duration::from_secs(15)

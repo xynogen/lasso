@@ -565,6 +565,18 @@ pub fn monitor_mpris(
                                         ));
                                     }
                                 }
+                                // Push at once: the 2 s poll alone made the phone's slider
+                                // jump back while the user changed volume on this computer.
+                                Ok(mpris::Event::VolumeChanged(level)) if level.is_finite() => {
+                                    let volume = (level.clamp(0.0, 1.0) * 100.0).round() as i32;
+                                    broadcast(ProtocolPacket::from_body(
+                                        PacketType::Mpris,
+                                        &PlayerVolume {
+                                            player: &name,
+                                            volume,
+                                        },
+                                    ));
+                                }
                                 Err(e) => {
                                     tracing::warn!("MPRIS event error for {}: {}", name, e);
                                     break;

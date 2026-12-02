@@ -206,6 +206,13 @@ Engine rework (see `.pi/plans/engine-rework.md`):
   registry. The call signal is now unbounded and the MPRIS thread acts on the
   latest value, so a "call ended" can no longer be dropped by a full queue
   (before, a bounded queue of 1 and `send` could block the event loop).
+- Dead links are noticed in about 30 s (`transport.rs`): `TCP_USER_TIMEOUT` of
+  30 s next to the keepalive. Keepalive only probes idle sockets; with media
+  updates in flight Linux retried unacknowledged data for ~15 min
+  (`tcp_retries2`), so a phone that left the network still showed as connected.
+- Volume changes of players on this computer reach the phone at once
+  (`mpris.rs`, `Event::VolumeChanged`) instead of on the 2 s poll, so the
+  phone's slider no longer jumps back.
 - File transfers can be cancelled (`filetransfer.rs`): `Transfers` in the registry
   holds a cancel switch per running transfer; `AppEvent::CancelTransfer(id)` flips
   it. Waiting for the connection and copying both stop; the state becomes
