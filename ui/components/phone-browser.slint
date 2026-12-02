@@ -1,3 +1,4 @@
+import { Spinner } from "std-widgets.slint";
 import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
 import { FileKind, PhoneFolder } from "../models.slint";
@@ -52,8 +53,12 @@ export component PhoneBrowser inherits VerticalLayout {
                 padding: 32px;
                 spacing: 8px;
                 alignment: center;
-                Icon {
-                    icon: root.folder.loading ? IconSet.RefreshCw : root.folder.error != "" ? IconSet.TriangleAlert : IconSet.FolderOpen;
+                if root.folder.loading: HorizontalLayout {
+                    alignment: center;
+                    Spinner { indeterminate: true; width: 28px; height: 28px; accessible-role: none; }
+                }
+                if !root.folder.loading: Icon {
+                    icon: root.folder.error != "" ? IconSet.TriangleAlert : IconSet.FolderOpen;
                     size: 28px;
                     x: (parent.width - self.width) / 2;
                 }
