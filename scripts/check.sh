@@ -6,6 +6,12 @@ for tool in xvfb-run xdotool xauth timeout; do
     command -v "$tool" >/dev/null || { printf 'Missing smoke-test tool: %s\n' "$tool" >&2; exit 1; }
 done
 export SLINT_COMPILER_DENY_WARNINGS=1
+# Cargo never removes old test binaries (~700 MB each), so target grows without bound.
+# ponytail: over 10 GB means a full rebuild; use cargo-sweep if that gets slow.
+if [ "$(du -sk target 2>/dev/null | cut -f1)" -gt 10485760 ]; then
+    echo 'target/ is over 10 GB: cargo clean'
+    cargo clean
+fi
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
