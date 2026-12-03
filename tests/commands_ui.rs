@@ -65,11 +65,15 @@ fn whatsapp_is_available_without_an_android_connection() -> TestResult {
     assert!(ui.get_whatsapp_height() > 0.0);
     let width = ui.get_whatsapp_width();
     let height = ui.get_whatsapp_height();
-    click(&ui, LogicalPosition::new(226.0, 44.0));
+    // Empty space in the top bar collapses, like the button at its right edge.
+    click(&ui, LogicalPosition::new(150.0, 12.0));
     assert_eq!(ui.get_whatsapp_x(), 72.0);
     assert_eq!(ui.get_whatsapp_width(), width + 188.0);
     assert_eq!(ui.get_selected_section(), 4);
+    // Mid-rail is the page list; only the top bar expands the rail.
     click(&ui, LogicalPosition::new(36.0, 350.0));
+    assert_eq!(ui.get_whatsapp_x(), 72.0);
+    click(&ui, LogicalPosition::new(36.0, 70.0));
     assert_eq!(ui.get_whatsapp_x(), 260.0);
     assert_eq!(ui.get_whatsapp_width(), width);
     ui.window().set_size(LogicalSize::new(1600.0, 880.0));

@@ -91,7 +91,7 @@ export component NotificationRow inherits SwipeGestureHandler {
                 }
             }
             VerticalLayout {
-                spacing: 6px;
+                spacing: 4px;
                 horizontal-stretch: 1;
                 alignment: start;
                 HorizontalLayout {
@@ -101,12 +101,18 @@ export component NotificationRow inherits SwipeGestureHandler {
                     if root.notice.time != "": Caption { text: "· " + root.notice.time; vertical-alignment: center; horizontal-stretch: 0; }
                     Rectangle { horizontal-stretch: 1; }
                     // Quiet: swipe is the main way, the button keeps it reachable by mouse and keyboard.
-                    if root.notice.clearable: IconButton {
-                        label: "Dismiss " + root.notice.title;
-                        icon: IconSet.X;
-                        size: 14px;
-                        tint: Theme.fg2;
-                        clicked => { root.leave(root.width); }
+                    // A text-high box lets the button hang over the row, so it adds no gap under the name.
+                    if root.notice.clearable: Rectangle {
+                        width: dismiss.width;
+                        height: 20px;
+                        dismiss := IconButton {
+                            y: (parent.height - self.height) / 2;
+                            label: "Dismiss " + root.notice.title;
+                            icon: IconSet.X;
+                            size: 14px;
+                            tint: Theme.fg2;
+                            clicked => { root.leave(root.width); }
+                        }
                     }
                 }
                 // Chat apps: bubbles, the phone owner's replies on the right, like the chat itself.

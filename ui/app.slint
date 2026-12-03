@@ -91,6 +91,8 @@ export component MainWindow inherits Window {
     callback run-command(string);
     in property <bool> whatsapp-enabled;
     in-out property <string> whatsapp-error;
+    // WhatsApp Web notices in Home, shown on the sidebar entry.
+    in property <int> whatsapp-badge;
     out property <bool> whatsapp-visible: root.selected-section == 4 && !root.connecting && root.whatsapp-error == "";
     out property <bool> unpair-visible: sidebar.unpair-visible;
     out property <bool> confirming-unpair: sidebar.confirming-unpair;
@@ -177,6 +179,7 @@ export component MainWindow inherits Window {
             badges: root.badges;
             pages: root.pages;
             whatsapp-enabled: root.whatsapp-enabled;
+            whatsapp-badge: root.whatsapp-badge;
             phone: root.phone;
             tablet: root.tablet;
             selected-device <=> root.selected-device;

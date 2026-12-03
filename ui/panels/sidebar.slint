@@ -20,6 +20,7 @@ export component Sidebar inherits Rectangle {
     in property <[[int]]> badges;
     in property <[Section]> pages;
     in property <bool> whatsapp-enabled;
+    in property <int> whatsapp-badge;
     in property <LucideIcon> phone;
     in property <LucideIcon> tablet;
     in-out property <int> selected-device;
@@ -40,12 +41,22 @@ export component Sidebar inherits Rectangle {
 
     width: root.compact ? 72px : 260px;
     background: Theme.sidebar;
-    if root.compact: Pressable {
-        accessible-role: button;
-        accessible-label: "Expand sidebar";
+    // The whole top bar toggles the rail; the buttons inside it stay on top and keep their own clicks.
+    Pressable {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: header.y + header.height;
+        background: self.hovered ? Theme.hover.with-alpha(0.5) : transparent;
+        accessible-label: root.compact ? "Expand sidebar" : "Collapse sidebar";
         accessible-expandable: true;
-        accessible-expanded: false;
-        clicked => { root.compact = false; }
+        accessible-expanded: !root.compact;
+        clicked => { root.toggle(); }
+    }
+    function toggle() {
+        root.compact = !root.compact;
+        root.picking-device = false;
+        root.confirm-unpair = false;
     }
     VerticalLayout {
         padding: 16px;
@@ -55,7 +66,7 @@ export component Sidebar inherits Rectangle {
         spacing: 4px;
         // Device header grid: device icon (rings the phone) and name on row 0, the status line on row 1.
         // With more than one device the name opens the device list.
-        GridLayout {
+        header := GridLayout {
             // The status row collapses when offline or in the icon rail.
             spacing-vertical: !root.compact && root.device.connected ? 8px : 0;
             // Puts the icon at 12px, in line with the status row.
@@ -175,6 +186,7 @@ export component Sidebar inherits Rectangle {
                 compact: root.compact;
                 title: "WhatsApp";
                 icon-image: @image-url("../icons/whatsapp.svg");
+                badge: root.whatsapp-badge;
                 selected: root.selected-section == 4;
                 clicked => { root.selected-section = 4; }
             }
@@ -227,11 +239,7 @@ export component Sidebar inherits Rectangle {
         icon: IconSet.PanelLeftClose;
         size: 20px;
         accessible-expandable: true;
-        accessible-expanded: !root.compact;
-        clicked => {
-            root.compact = true;
-            root.picking-device = false;
-            root.confirm-unpair = false;
-        }
+        accessible-expanded: true;
+        clicked => { root.toggle(); }
     }
 }

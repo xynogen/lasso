@@ -119,8 +119,10 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
     let e = engine.clone();
     ui.on_notice_action(move |id, action| {
         if id.starts_with(state::WHATSAPP_WEB_NOTICE) {
+            // Opening the chat handles the notice, so it leaves Home like on a phone.
             if let Some(ui) = weak.upgrade() {
                 ui.set_selected_section(4);
+                ui.invoke_dismiss_notice(id);
             }
             return;
         }

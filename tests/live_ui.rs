@@ -40,6 +40,30 @@ fn apply_and_refresh(ui: &MainWindow, state: &mut AppState, event: ConnectionEve
     live::refresh(ui, state, &changed);
 }
 
+/// The WhatsApp sidebar entry counts the WhatsApp Web notices Home shows.
+#[test]
+fn whatsapp_web_notices_badge_the_whatsapp_entry() -> TestResult {
+    let ui = headless_window()?;
+    let mut state = AppState::default();
+    let notice = |id: &str| Notification {
+        id: Some(id.into()),
+        app_name: Some("WhatsApp".into()),
+        title: Some("Alex".into()),
+        text: Some(id.into()),
+        is_clearable: Some(true),
+        ..Default::default()
+    };
+    state.add_pc_notification(notice("lasso-whatsapp-web:7-1"));
+    state.add_pc_notification(notice("lasso-whatsapp-web:7-2"));
+    state.add_pc_notification(notice("desktop-mail"));
+    live::refresh(&ui, &state, &Changed::all());
+    assert_eq!(ui.get_whatsapp_badge(), 2);
+    state.pc_notifications.clear();
+    live::refresh(&ui, &state, &Changed::all());
+    assert_eq!(ui.get_whatsapp_badge(), 0);
+    Ok(())
+}
+
 /// The Files page shows the folder the engine answered with.
 #[test]
 fn the_phone_folder_reaches_the_window() -> TestResult {

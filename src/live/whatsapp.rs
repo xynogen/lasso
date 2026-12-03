@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicU32, Ordering},
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, ensure};
@@ -45,6 +45,10 @@ use crate::{
 
 const URL: &str = "https://web.whatsapp.com/";
 const MAX_FRAME: u64 = 64 * 1024;
+/// Lasso starts WhatsApp Web on its own this long after launch, once the window has settled.
+const PRELOAD_DELAY: Duration = Duration::from_secs(1);
+/// Page size, in pixels, until the WhatsApp tab has been laid out once.
+const PRELOAD_SIZE: (u16, u16) = (1000, 700);
 /// Longest title or text kept from one web notification.
 const MAX_NOTICE_CHARS: usize = 4000;
 /// WebKitGTK does not reliably raise `show-notification` for WhatsApp, so the page reports its
@@ -171,11 +175,10 @@ impl X11 {
     }
 
     /// Checked requests round-trip, so a later pipe message cannot overtake them.
+    /// At the root the window waits far off-screen and stays mapped, so the page keeps running.
     fn reparent(&self, window: u32, parent: u32) -> anyhow::Result<()> {
-        if parent == self.root {
-            self.conn.unmap_window(window)?.check()?;
-        }
-        self.conn.reparent_window(window, parent, 0, 0)?.check()?;
+        let at = if parent == self.root { -10_000 } else { 0 };
+        self.conn.reparent_window(window, parent, at, at)?.check()?;
         Ok(())
     }
 }
@@ -243,6 +246,8 @@ pub fn bind(ui: &MainWindow) -> Timer {
 
     let weak = ui.as_weak();
     let timer = Timer::default();
+    let started = Instant::now();
+    let preloaded = Cell::new(false);
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         let Some(ui) = weak.upgrade() else { return };
         let scale = ui.window().scale_factor();
@@ -259,7 +264,10 @@ pub fn bind(ui: &MainWindow) -> Timer {
         };
         let result = (|| -> anyhow::Result<()> {
             let mut browser = browser.borrow_mut();
-            if browser.is_none() && panel.visible {
+            // Start once on its own after launch, so WhatsApp is loaded before the first click.
+            let preload = !preloaded.get() && started.elapsed() >= PRELOAD_DELAY;
+            if browser.is_none() && (panel.visible || preload) {
+                preloaded.set(true);
                 *browser = Some(spawn(&ui)?);
             }
             let Some(browser) = browser.as_mut() else {
@@ -428,7 +436,8 @@ pub fn worker() -> anyhow::Result<()> {
         })?;
     gtk::glib::MainContext::default().block_on(async move {
         let mut web = None;
-        let mut previous: Option<Panel> = None;
+        let mut size = PRELOAD_SIZE;
+        let mut placed = None;
         while layouts.changed().await.is_ok() {
             let Some(panel) = *layouts.borrow_and_update() else {
                 continue;
@@ -439,38 +448,40 @@ pub fn worker() -> anyhow::Result<()> {
                     panel.width > 0 && panel.height > 0,
                     "invalid WhatsApp panel size"
                 );
-                let bounds = Rect {
-                    position: PhysicalPosition::new(0, 0).into(),
-                    size: PhysicalSize::new(u32::from(panel.width), u32::from(panel.height)).into(),
-                };
-                if previous.is_none_or(|old| {
-                    !old.visible
-                        || (old.x, old.y, old.width, old.height)
-                            != (panel.x, panel.y, panel.width, panel.height)
-                }) {
-                    if web.is_none() {
-                        web = Some(create(&fixed, bounds, x11.clone(), id, events.clone())?);
-                    }
-                    if let Some(web) = &web {
-                        web.set_bounds(bounds)?;
-                    }
-                    if previous.is_none_or(|old| !old.visible) {
-                        window.show_all();
-                    }
-                    x11.configure_window(
-                        id,
-                        &ConfigureWindowAux::new()
-                            .x(i32::from(panel.x))
-                            .y(i32::from(panel.y))
-                            .width(u32::from(panel.width))
-                            .height(u32::from(panel.height)),
-                    )?;
-                    x11.flush()?;
-                }
-            } else if previous.is_some_and(|old| old.visible) {
-                window.hide();
+                size = (panel.width, panel.height);
             }
-            previous = Some(panel);
+            let (width, height) = size;
+            // The page never hides: off-screen it keeps loading and stays laid out at the panel's
+            // last size, so opening the tab shows it at once.
+            let (x, y) = if panel.visible {
+                (i32::from(panel.x), i32::from(panel.y))
+            } else {
+                (-i32::from(width) - 100, -i32::from(height) - 100)
+            };
+            if placed == Some((x, y, width, height)) {
+                continue;
+            }
+            let bounds = Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(u32::from(width), u32::from(height)).into(),
+            };
+            match &web {
+                None => web = Some(create(&fixed, bounds, x11.clone(), id, events.clone())?),
+                Some(web) => web.set_bounds(bounds)?,
+            }
+            if placed.is_none() {
+                window.show_all();
+            }
+            x11.configure_window(
+                id,
+                &ConfigureWindowAux::new()
+                    .x(x)
+                    .y(y)
+                    .width(u32::from(width))
+                    .height(u32::from(height)),
+            )?;
+            x11.flush()?;
+            placed = Some((x, y, width, height));
         }
         Ok::<_, anyhow::Error>(())
     })

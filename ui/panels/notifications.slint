@@ -1,6 +1,6 @@
 import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
-import { Caption, Card, Divider, Heading, Icon } from "../components/primitives.slint";
+import { Caption, Card, Heading, Icon } from "../components/primitives.slint";
 import { IconButton, Pressable } from "../components/buttons.slint";
 import { NoticeGroup } from "../models.slint";
 import { AppMark } from "app-mark.slint";
@@ -167,15 +167,12 @@ export component NotificationsPane inherits VerticalLayout {
                             }
                         }
                         if g.notices.length == 1 || g.expanded: VerticalLayout {
-                            spacing: 10px;
-                            // Sets the rows apart from the group header.
-                            padding-top: g.notices.length > 1 ? 4px : 0px;
+                            // Grouped rows sit close under their header, without dividers, so they read as one group.
+                            spacing: 8px;
                             opacity: 0;
                             init => { self.opacity = 1; }
                             animate opacity { duration: Theme.quick; easing: ease-out; }
                             for n[i] in g.notices: VerticalLayout {
-                                spacing: 6px;
-                                if i > 0: Divider { }
                                 NotificationRow {
                                     notice: n;
                                     app: g.app;

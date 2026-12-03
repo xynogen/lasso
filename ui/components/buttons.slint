@@ -141,11 +141,25 @@ export component NavRow inherits Pressable {
             }
         }
     }
+    // In the icon rail the count sits on the icon's top-right corner.
     if root.compact && root.badge > 0: Rectangle {
-        x: parent.width - 14px;
-        y: 8px;
-        width: 8px; height: 8px; border-radius: 4px;
+        x: min(parent.width - self.width, parent.width / 2 + 4px);
+        y: 4px;
+        height: 16px;
+        width: max(16px, rail-count.preferred-width + 8px);
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: Theme.sidebar;
         background: Theme.accent;
+        rail-count := Text {
+            text: root.badge > 99 ? "99+" : root.badge;
+            color: white;
+            font-size: 10px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
     }
 }
 
@@ -154,8 +168,9 @@ export component IconButton inherits Pressable {
     in property <LucideIcon> icon;
     in property <length> size: 16px;
     in property <color> tint: Theme.fg;
-    width: 36px;
-    height: 36px;
+    // Sized from the icon: a fixed box would make small buttons pad out their rows.
+    width: root.size + 16px;
+    height: root.size + 16px;
     border-radius: Theme.button-radius;
     background: self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
     animate background { duration: Theme.quick; }

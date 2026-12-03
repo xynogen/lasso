@@ -46,6 +46,15 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
     if changed.devices || changed.notifications {
         let list = state.panel_notifications(selected.as_ref().map(|id| id.0.as_str()));
         refresh_notifications(ui, &list);
+        // The WhatsApp entry counts the web notices Home shows, not the hidden duplicates.
+        let web = list
+            .iter()
+            .filter(|n| {
+                n.id.as_deref()
+                    .is_some_and(|id| id.starts_with(state::WHATSAPP_WEB_NOTICE))
+            })
+            .count();
+        ui.set_whatsapp_badge(i32::try_from(web).unwrap_or(i32::MAX));
     }
     if changed.devices || changed.transfers {
         let transfers: Vec<Transfer> = state
