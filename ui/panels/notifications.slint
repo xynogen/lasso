@@ -99,7 +99,8 @@ export component NotificationsPane inherits VerticalLayout {
                                     }
                                     if g.artwork.width == 0: AppMark { app: g.app; glyph: 20px; width: 36px; height: 36px; border-radius: 8px; }
                                     Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
-                                    if g.time != "": Caption { text: "· " + g.time; vertical-alignment: center; horizontal-stretch: 0; }
+                                    if g.time != "": Caption { text: "·"; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
+                                    if g.time != "": Caption { text: g.time; vertical-alignment: center; horizontal-stretch: 0; }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                             }

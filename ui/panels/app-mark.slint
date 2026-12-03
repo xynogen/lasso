@@ -2,21 +2,31 @@ import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
 import { Icon } from "../components/primitives.slint";
 
+export global AppMarks {
+    public pure function brand(app: string) -> image {
+        return app.to-lowercase() == "whatsapp" ? @image-url("../icons/whatsapp.svg")
+             : app.to-lowercase() == "instagram" ? @image-url("../icons/instagram.svg")
+             : app.to-lowercase() == "gmail" ? @image-url("../icons/gmail.svg")
+             : @image-url("");
+    }
+}
+
 // App picture for a notification group: brand mark when known, else a Lucide icon.
 export component AppMark inherits Rectangle {
     in property <string> app;
     in property <length> glyph: 16px;
     property <string> key: app.to-lowercase();
+    property <image> brand: AppMarks.brand(app);
     background: Theme.line;
-    if key == "whatsapp" || key == "instagram": Image {
-        source: key == "whatsapp" ? @image-url("../icons/whatsapp.svg") : @image-url("../icons/instagram.svg");
+    if root.brand != @image-url(""): Image {
+        source: root.brand;
         width: root.glyph; height: root.glyph;
-        colorize: Theme.fg2;
+        colorize: key == "gmail" ? transparent : Theme.fg2;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         accessible-role: none;
     }
-    if key != "whatsapp" && key != "instagram": Icon {
+    if root.brand == @image-url(""): Icon {
         icon: key == "android system" ? IconSet.Info : IconSet.Bell;
         size: root.glyph;
         x: (parent.width - self.width) / 2;

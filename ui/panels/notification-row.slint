@@ -4,7 +4,7 @@ import { Caption, Heading, Icon } from "../components/primitives.slint";
 import { ButtonTone, IconButton, Pressable, TextButton } from "../components/buttons.slint";
 import { Field } from "../components/field.slint";
 import { PhoneNotice } from "../models.slint";
-import { AppMark } from "app-mark.slint";
+import { AppMark, AppMarks } from "app-mark.slint";
 
 // Swipe left or right to dismiss, like a phone notification.
 export component NotificationRow inherits SwipeGestureHandler {
@@ -62,27 +62,27 @@ export component NotificationRow inherits SwipeGestureHandler {
             width: parent.width;
             opacity: root.out ? 0 : 1 - min(0.7, abs(root.offset) / max(1px, root.width));
             animate opacity { duration: 180ms; delay: root.stagger; }
-            // Grouped: with the avatar padding below, the 28 px avatar centres under the 36 px
-            // header icon and the row text starts where the header text does.
+            // Match the group header's 36 px icon column.
             spacing: root.grouped ? 8px : 12px;
             // The phone's picture (sender photo or app icon), round like Android, with
             // the app as a badge. Without one: the app mark fills the circle.
             // Wrapped: a fixed-height child would cap the whole row at 40 px.
             VerticalLayout {
-                alignment: start;
-                padding-left: root.grouped ? 4px : 0px;
+                alignment: root.grouped ? center : start;
+                padding-left: root.grouped ? 8px : 0px;
                 padding-right: self.padding-left;
                 avatar := Rectangle {
                     // Under a group header the rows step down in size; alone, the row is the header.
-                    property <length> side: root.grouped ? 28px : 40px;
+                    property <length> side: root.grouped ? 20px : 40px;
                     width: self.side; height: self.side;
                     if root.notice.artwork.width > 0: Rectangle {
+                        width: avatar.side; height: avatar.side;
                         border-radius: avatar.side / 2;
                         clip: true;
                         Image { source: root.notice.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
                     }
                     // Badge only with a brand mark: a generic bell over the app's own icon says nothing.
-                    if root.notice.artwork.width > 0 && (root.app.to-lowercase() == "whatsapp" || root.app.to-lowercase() == "instagram"): AppMark {
+                    if root.notice.artwork.width > 0 && AppMarks.brand(root.app) != @image-url(""): AppMark {
                         app: root.app; glyph: avatar.side / 4;
                         width: avatar.side * 0.45; height: self.width; x: avatar.side - self.width + 4px; y: self.x;
                         border-radius: self.width / 2; border-width: 2px; border-color: Theme.card;
@@ -98,7 +98,8 @@ export component NotificationRow inherits SwipeGestureHandler {
                     spacing: 8px;
                     Heading { text: root.notice.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; max-width: 300px; }
                     if !root.grouped && root.app != root.notice.title: Caption { text: root.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
-                    if root.notice.time != "": Caption { text: "· " + root.notice.time; vertical-alignment: center; horizontal-stretch: 0; }
+                    if root.notice.time != "": Caption { text: "·"; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
+                    if root.notice.time != "": Caption { text: root.notice.time; vertical-alignment: center; horizontal-stretch: 0; }
                     Rectangle { horizontal-stretch: 1; }
                     // Quiet: swipe is the main way, the button keeps it reachable by mouse and keyboard.
                     // A text-high box lets the button hang over the row, so it adds no gap under the name.
