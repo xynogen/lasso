@@ -17,7 +17,7 @@ export struct Conversation { thread: int, name: string, initials: string, avatar
 // `image`: a picture message; the phone sends no picture, so the bubble shows an icon.
 export struct ChatLine { sender: string, text: string, mine: bool, image: bool }
 // `lines`: chat apps' messages, shown as bubbles; empty for other notifications.
-export struct PhoneNotice { id: string, app: string, title: string, body: string, lines: [ChatLine], time: string, reply-id: string, clearable: bool, action: string, artwork: image }
+export struct PhoneNotice { id: string, app: string, title: string, body: string, lines: [ChatLine], time: string, reply-id: string, clearable: bool, action: string, artwork: image, can-open-whatsapp: bool }
 // One app's notifications, newest first (Android-style group). `time` is the newest one's.
 // `clearable`: at least one notice in the group can be dismissed.
 // `keeps`: some rows cannot be cleared (music, downloads), so Clear all leaves the card.

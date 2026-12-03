@@ -282,10 +282,11 @@ fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::P
             .unwrap_or(&app),
         (title, _) => title.unwrap_or(&app),
     };
+    let web = state::is_whatsapp_web_notice(n.id.as_deref());
     ui::PhoneNotice {
         id: n.id.clone().unwrap_or_default().into(),
         title: title.into(),
-        app: app.into(),
+        app: app.as_str().into(),
         body: notice_body(n).into(),
         lines: ModelRc::new(VecModel::from(notice_lines(n))),
         time: state::relative_time(
@@ -295,8 +296,9 @@ fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::P
         .into(),
         reply_id: n.request_reply_id.clone().unwrap_or_default().into(),
         clearable: n.is_clearable.unwrap_or(false),
+        can_open_whatsapp: app == "WhatsApp" && !web,
         // The pane shows one action button: the first one the app offers.
-        action: if state::is_whatsapp_web_notice(n.id.as_deref()) {
+        action: if web {
             "Open".into()
         } else {
             n.actions
@@ -414,11 +416,14 @@ mod tests {
         let row = super::notice_row(&web);
         assert_eq!((row.title.as_str(), row.body.as_str()), ("Alex", "hi"));
         assert_eq!(row.action, "Open");
+        assert!(!row.can_open_whatsapp);
         let android = Notification {
             id: Some("0|com.whatsapp|1".into()),
             ..web
         };
-        assert_eq!(super::notice_row(&android).action, "Mark as read");
+        let row = super::notice_row(&android);
+        assert_eq!(row.action, "Mark as read");
+        assert!(row.can_open_whatsapp);
     }
 
     #[test]

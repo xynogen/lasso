@@ -8,7 +8,9 @@ import { NotificationRow } from "notification-row.slint";
 
 export component NotificationsPane inherits VerticalLayout {
     in property <[NoticeGroup]> groups;
+    in property <bool> whatsapp-enabled;
     callback notice-action(string, string);
+    callback open-whatsapp();
     callback dismiss-notice(string);
     // Every clearable notification of one app.
     callback dismiss-group(string);
@@ -185,6 +187,7 @@ export component NotificationsPane inherits VerticalLayout {
                                 NotificationRow {
                                     notice: n;
                                     app: g.app;
+                                    can-open-whatsapp: root.whatsapp-enabled && n.can-open-whatsapp;
                                     grouped: g.notices.length > 1;
                                     clearing: card.clearing;
                                     index: i;
@@ -193,6 +196,7 @@ export component NotificationsPane inherits VerticalLayout {
                                     open-notice <=> root.open-notice;
                                     dismiss-notice(id) => { root.dismiss-notice(id); }
                                     notice-action(id, label) => { root.notice-action(id, label); }
+                                    open-whatsapp => { root.open-whatsapp(); }
                                     reply-to-notice(id, message) => { root.reply-to-notice(id, message); }
                                 }
                             }

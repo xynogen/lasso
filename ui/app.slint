@@ -319,6 +319,8 @@ export component MainWindow inherits Window {
                 if root.home-pane: HomePane {
                     has-media: root.bar-has-media;
                     notices: root.notices;
+                    whatsapp-enabled: root.whatsapp-enabled;
+                    open-whatsapp => { root.open-whatsapp(); }
                     notice-action(id, label) => {
                         root.notice-action(id, label);
                         if !root.live { root.preview-feedback = "Notification actions are not connected in this preview."; }

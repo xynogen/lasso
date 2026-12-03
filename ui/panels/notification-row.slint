@@ -13,11 +13,13 @@ export component NotificationRow inherits SwipeGestureHandler {
     in property <bool> grouped;
     in property <bool> clearing;
     in property <int> index;
+    in property <bool> can-open-whatsapp;
     in-out property <string> replying;
     in-out property <string> reply;
     in-out property <string> open-notice;
     callback dismiss-notice(string);
     callback notice-action(string, string);
+    callback open-whatsapp();
     callback reply-to-notice(string, string);
 
     property <length> offset: self.swiping ? self.current-position.x - self.pressed-position.x : 0;
@@ -172,11 +174,12 @@ export component NotificationRow inherits SwipeGestureHandler {
                     }
                 }
                 // Actions sit under the text, like Android, so long bodies keep the full width.
-                if root.replying != root.notice.id && (root.notice.reply-id != "" || root.notice.action != ""): HorizontalLayout {
+                if root.replying != root.notice.id && (root.notice.reply-id != "" || root.notice.action != "" || root.can-open-whatsapp): HorizontalLayout {
                     alignment: start;
                     spacing: 6px;
                     if root.notice.reply-id != "": TextButton { icon: IconSet.Reply; text: "Reply"; tone: ButtonTone.primary; clicked => { root.reply = ""; root.replying = root.notice.id; } }
                     if root.notice.action != "": TextButton { icon: IconSet.Zap; text: root.notice.action; clicked => { root.notice-action(root.notice.id, root.notice.action); } }
+                    if root.can-open-whatsapp: TextButton { icon: IconSet.MessageCircle; text: "Open WhatsApp"; clicked => { root.open-whatsapp(); } }
                 }
                 if root.replying == root.notice.id: HorizontalLayout {
                     spacing: 6px;

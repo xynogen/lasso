@@ -6,7 +6,9 @@ import { NotificationsPane } from "notifications.slint";
 export component HomePane inherits ScrollView {
     in property <bool> has-media;
     in property <[NoticeGroup]> notices;
+    in property <bool> whatsapp-enabled;
     callback notice-action(string, string);
+    callback open-whatsapp();
     callback dismiss-group(string);
     callback dismiss-notice(string);
     callback reply-to-notice(string, string);
@@ -29,6 +31,8 @@ export component HomePane inherits ScrollView {
 
         if root.notices.length > 0: NotificationsPane {
             groups: root.notices;
+            whatsapp-enabled: root.whatsapp-enabled;
+            open-whatsapp => { root.open-whatsapp(); }
             notice-action(id, label) => { root.notice-action(id, label); }
             dismiss-group(app) => { root.dismiss-group(app); }
             dismiss-notice(id) => { root.dismiss-notice(id); }
