@@ -14,7 +14,7 @@
 - Plugins must only receive packets from paired devices. Do not weaken the certificate checks in `transport.rs`.
 - No internet APIs, with two exceptions the owner approved:
   - `fetch_art` in `src/live/local_media.rs` asks the iTunes Search API for the cover of the track playing on this computer. It sends the artist and title to Apple.
-  - On Linux, `src/live/whatsapp.rs` embeds WhatsApp Web from `https://web.whatsapp.com/`. It loads WhatsApp's login and chat traffic and stores its WebKit session in `$XDG_DATA_HOME/lasso/whatsapp/` (default: `~/.local/share/lasso/whatsapp/`). Keep navigation on that origin, deny pop-up windows and downloads, and allow only notification permission.
+  - On Linux, `src/live/whatsapp.rs` embeds WhatsApp Web from `https://web.whatsapp.com/`. It loads WhatsApp's login and chat traffic and stores its WebKit session in `$XDG_DATA_HOME/lasso/whatsapp/` (default: `~/.local/share/lasso/whatsapp/`). Keep embedded navigation on that origin, deny pop-up windows, and allow only notification permission. User-clicked external HTTP(S) links open in the default browser. Only attachments from the WhatsApp Web origin (including its blob URLs) may download inside Lasso; never download an external link.
 - No other lookup (contacts, phone art) goes online.
 - Ask before system changes (apt, sudo).
 

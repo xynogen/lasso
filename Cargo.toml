@@ -48,8 +48,9 @@ gtk = "0.19"
 wry = "0.58.2"
 webkit2gtk = "3.1"
 gdkx11 = "0.19"
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["shape"] }
 serde = { version = "1", features = ["derive"] }
+tempfile = "3.27.0"
 # Moves stray worker stdout to stderr so it cannot corrupt the WhatsApp event stream.
 rustix = { version = "1", features = ["stdio"] }
 

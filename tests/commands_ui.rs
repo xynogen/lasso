@@ -2,7 +2,7 @@ mod support;
 
 use std::{cell::RefCell, rc::Rc};
 
-use lasso::ui::{CommandPreview, Device};
+use lasso::ui::{CommandPreview, Device, DeviceAction};
 use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, SharedString, VecModel,
     platform::{PointerEventButton, WindowEvent},
@@ -41,12 +41,20 @@ fn sidebar_opens_commands_and_run_emits_id() -> TestResult {
     let received = Rc::new(RefCell::new(Vec::<SharedString>::new()));
     let events = received.clone();
     ui.on_run_command(move |id| events.borrow_mut().push(id));
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let device_events = actions.clone();
+    ui.on_action(move |action| device_events.borrow_mut().push(action));
     ui.show()?;
 
+    click(&ui, LogicalPosition::new(39.0, 44.0));
+    assert!(actions.borrow().is_empty());
     click(&ui, COMMANDS_TAB);
     click(&ui, RUN_BUTTON);
 
     assert_eq!(ui.get_selected_section(), 3);
+    assert_eq!(received.borrow().as_slice(), &["test-command-42"]);
+    click(&ui, LogicalPosition::new(940.0, 200.0));
+    assert_eq!(actions.borrow().as_slice(), &[DeviceAction::Find]);
     assert_eq!(received.borrow().as_slice(), &["test-command-42"]);
     Ok(())
 }
@@ -80,15 +88,23 @@ fn whatsapp_is_available_without_an_android_connection() -> TestResult {
     assert!(ui.get_whatsapp_height() > 0.0);
     let width = ui.get_whatsapp_width();
     let height = ui.get_whatsapp_height();
-    // Empty space in the top bar collapses, like the button at its right edge.
+    ui.set_web_download_status("Saved to Downloads: photo.jpg".into());
+    assert!(ui.get_whatsapp_toast_height() > 0.0);
+    assert_eq!(ui.get_whatsapp_height(), height);
+    assert_eq!(ui.get_whatsapp_width(), width);
+    ui.set_web_download_status("".into());
+    assert_eq!(ui.get_whatsapp_toast_height(), 0.0);
+    // Only the dedicated toggle collapses the sidebar.
     click(&ui, LogicalPosition::new(150.0, 12.0));
+    assert_eq!(ui.get_whatsapp_x(), 260.0);
+    click(&ui, LogicalPosition::new(226.0, 44.0));
     assert_eq!(ui.get_whatsapp_x(), 72.0);
     assert_eq!(ui.get_whatsapp_width(), width + 188.0);
     assert_eq!(ui.get_selected_section(), 4);
     // Mid-rail is the page list; only the top bar expands the rail.
     click(&ui, LogicalPosition::new(36.0, 350.0));
     assert_eq!(ui.get_whatsapp_x(), 72.0);
-    click(&ui, LogicalPosition::new(36.0, 70.0));
+    click(&ui, LogicalPosition::new(36.0, 44.0));
     assert_eq!(ui.get_whatsapp_x(), 260.0);
     assert_eq!(ui.get_whatsapp_width(), width);
     ui.window().set_size(LogicalSize::new(1600.0, 880.0));

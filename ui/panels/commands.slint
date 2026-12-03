@@ -1,5 +1,5 @@
 import { IconSet } from "@lucide";
-import { Caption, Card, Divider, EmptyState, Heading, Icon, Page, PageHeader } from "../components/primitives.slint";
+import { Caption, Card, Divider, Heading, Icon, Page, PageHeader } from "../components/primitives.slint";
 import { TextButton } from "../components/buttons.slint";
 import { CommandPreview } from "../models.slint";
 
@@ -7,12 +7,11 @@ export component CommandsPane inherits Page {
     in property <string> device-name;
     in property <[CommandPreview]> commands;
     callback run-command(string);
+    callback ring-phone();
     PageHeader { title: "Commands"; }
-    Caption { text: "Commands you make available to " + root.device-name + ". Only share commands you trust."; wrap: word-wrap; }
-    if root.commands.length == 0: EmptyState {
-        icon: IconSet.SquareTerminal;
-        title: "No commands yet";
-        hint: "Commands shared with this device will appear here.";
+    if root.commands.length > 0: Caption {
+        text: "Commands shared by " + root.device-name + ". Only run commands you trust.";
+        wrap: word-wrap;
     }
     if root.commands.length > 0: Card {
         VerticalLayout {
@@ -32,6 +31,18 @@ export component CommandsPane inherits Page {
                     TextButton { min-width: 72px; horizontal-stretch: 0; icon: IconSet.Play; text: "Run"; accessible-label: "Run " + c.name; clicked => { root.run-command(c.id); } }
                 }
             }
+        }
+    }
+    Card {
+        HorizontalLayout {
+            padding: 12px; spacing: 8px;
+            Icon { icon: IconSet.Bell; y: (parent.height - self.height) / 2; }
+            VerticalLayout {
+                alignment: center; spacing: 4px; horizontal-stretch: 1;
+                Heading { text: "Ring phone"; }
+                Caption { text: "Play a sound on " + root.device-name + "."; }
+            }
+            TextButton { min-width: 72px; horizontal-stretch: 0; icon: IconSet.Play; text: "Run"; accessible-label: "Run Ring phone"; clicked => { root.ring-phone(); } }
         }
     }
 }

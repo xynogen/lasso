@@ -3,7 +3,7 @@ use tokio::io::AsyncRead;
 
 use crate::{
     device::{Device, DeviceId, DeviceState, PairState},
-    plugins::mpris::{Mpris, MprisAction, MprisRequest},
+    plugins::mpris::{Mpris, MprisRequest},
     plugins::sms::SmsMessages,
     protocol::ProtocolPacket,
 };
@@ -62,7 +62,6 @@ pub enum AppEvent {
     ShareClipboard(String),
     /// Stop a running upload or download, by `TransferInfo::transfer_id`.
     CancelTransfer(String),
-    MprisAction((DeviceId, String, MprisAction)),
     SendMprisRequest((DeviceId, MprisRequest)),
     SendPacket(DeviceId, ProtocolPacket),
     /// Queue a packet and report whether a live transport writer accepted it.

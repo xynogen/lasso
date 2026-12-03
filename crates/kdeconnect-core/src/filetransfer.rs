@@ -5,7 +5,6 @@ use std::{
 };
 
 use pin_project::pin_project;
-use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{mpsc, watch},
@@ -88,21 +87,34 @@ pub(crate) fn send_progress(percent: u8, notify_tx: mpsc::UnboundedSender<Connec
     let _ = notify_tx.send(ConnectionEvent::UpdateTransferProgress(percent));
 }
 
-/// One file transfer. `state` is transferring, completed or failed;
-/// `direction` is upload or download from the desktop's perspective.
-#[derive(Debug, Clone, Serialize, Deserialize, zbus::zvariant::Type)]
+/// Direction from the desktop's perspective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferDirection {
+    Upload,
+    Download,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferState {
+    Transferring,
+    Completed,
+    Cancelled,
+    Failed(String),
+}
+
+/// Progress reported to the app for one file.
+#[derive(Debug, Clone)]
 pub struct TransferInfo {
     pub transfer_id: String,
     pub device_id: String,
     pub filename: String,
-    pub direction: String,
+    pub direction: TransferDirection,
     pub bytes_transferred: u64,
     pub total_bytes: u64,
     /// Local path: the source file for uploads, the saved file for downloads
     /// (set once it is published).
     pub path: String,
-    pub state: String,
-    pub error: String,
+    pub state: TransferState,
 }
 
 /// Cancel switches of the transfers still running, by `transfer_id`. A clone shares the table.
@@ -136,7 +148,7 @@ impl FileTransfer {
     pub fn new(
         device_id: &str,
         filename: &str,
-        direction: &str,
+        direction: TransferDirection,
         total_bytes: u64,
         events: mpsc::UnboundedSender<ConnectionEvent>,
         transfers: &Transfers,
@@ -149,12 +161,11 @@ impl FileTransfer {
                 transfer_id,
                 device_id: device_id.to_owned(),
                 filename: filename.to_owned(),
-                direction: direction.to_owned(),
+                direction,
                 bytes_transferred: 0,
                 total_bytes,
                 path: String::new(),
-                state: "transferring".into(),
-                error: String::new(),
+                state: TransferState::Transferring,
             },
             events,
             last_update: Instant::now(),
@@ -169,7 +180,7 @@ impl FileTransfer {
         let _ = self
             .events
             .send(ConnectionEvent::FileTransferProgress(self.progress.clone()));
-        let percent = if self.progress.state == "transferring" {
+        let percent = if self.progress.state == TransferState::Transferring {
             ((u128::from(self.progress.bytes_transferred) * 100)
                 / u128::from(self.progress.total_bytes.max(1)))
             .min(99) as u8
@@ -193,14 +204,11 @@ impl FileTransfer {
     }
 
     pub fn finish<T>(&mut self, result: &anyhow::Result<T>) {
-        match result {
-            Ok(_) => self.progress.state = "completed".into(),
-            Err(_) if *self.cancel.borrow() => self.progress.state = "cancelled".into(),
-            Err(error) => {
-                self.progress.state = "failed".into();
-                self.progress.error = error.to_string();
-            }
-        }
+        self.progress.state = match result {
+            Ok(_) => TransferState::Completed,
+            Err(_) if *self.cancel.borrow() => TransferState::Cancelled,
+            Err(error) => TransferState::Failed(error.to_string()),
+        };
         self.report();
     }
 
@@ -274,12 +282,19 @@ mod tests {
         let mut first = FileTransfer::new(
             "device-a",
             "same.txt",
-            "download",
+            TransferDirection::Download,
             4,
             events.clone(),
             &transfers,
         );
-        let mut second = FileTransfer::new("device-a", "same.txt", "upload", 3, events, &transfers);
+        let mut second = FileTransfer::new(
+            "device-a",
+            "same.txt",
+            TransferDirection::Upload,
+            3,
+            events,
+            &transfers,
+        );
         assert_ne!(first.progress.transfer_id, second.progress.transfer_id);
         let partial = copy_payload(&b"abc"[..], &mut Vec::new(), Some(4), Some(&mut first)).await;
         first.finish(&partial);
@@ -288,7 +303,7 @@ mod tests {
         let mut finished = Vec::new();
         while let Ok(event) = received.try_recv() {
             if let ConnectionEvent::FileTransferProgress(progress) = event
-                && progress.state != "transferring"
+                && progress.state != TransferState::Transferring
             {
                 finished.push(progress);
             }
@@ -297,18 +312,25 @@ mod tests {
         assert_eq!(finished[0].device_id, "device-a");
         assert_eq!(finished[0].filename, "same.txt");
         assert_eq!(finished[0].bytes_transferred, 3);
-        assert_eq!(finished[0].state, "failed");
-        assert!(!finished[0].error.is_empty());
-        assert_eq!(finished[1].direction, "upload");
+        assert!(matches!(&finished[0].state, TransferState::Failed(error) if !error.is_empty()));
+        assert_eq!(finished[0].direction, TransferDirection::Download);
+        assert_eq!(finished[1].direction, TransferDirection::Upload);
         assert_eq!(finished[1].bytes_transferred, 3);
-        assert_eq!(finished[1].state, "completed");
+        assert_eq!(finished[1].state, TransferState::Completed);
     }
 
     #[tokio::test]
     async fn a_cancelled_transfer_stops_and_says_so() {
         let (events, mut received) = mpsc::unbounded_channel();
         let transfers = Transfers::default();
-        let mut transfer = FileTransfer::new("d", "big.bin", "upload", 10, events, &transfers);
+        let mut transfer = FileTransfer::new(
+            "d",
+            "big.bin",
+            TransferDirection::Upload,
+            10,
+            events,
+            &transfers,
+        );
         let id = transfer.progress.transfer_id.clone();
         // A sender that never delivers: only the cancel can end the copy.
         let (stalled, _keep_open) = tokio::io::duplex(1);
@@ -326,7 +348,6 @@ mod tests {
             }
         }
         let last = last.unwrap();
-        assert_eq!(last.state, "cancelled");
-        assert!(last.error.is_empty());
+        assert_eq!(last.state, TransferState::Cancelled);
     }
 }

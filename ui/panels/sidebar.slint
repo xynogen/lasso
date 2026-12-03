@@ -18,9 +18,11 @@ export component Sidebar inherits Rectangle {
     in property <[Device]> devices;
     in property <Device> device;
     in property <[[int]]> badges;
+    in property <bool> has-transfers;
     in property <[Section]> pages;
     in property <bool> whatsapp-enabled;
     in property <int> whatsapp-badge;
+    in property <int> files-badge;
     in property <LucideIcon> phone;
     in property <LucideIcon> tablet;
     in-out property <int> selected-device;
@@ -41,18 +43,6 @@ export component Sidebar inherits Rectangle {
 
     width: root.compact ? 72px : 260px;
     background: Theme.sidebar;
-    // The whole top bar toggles the rail; the buttons inside it stay on top and keep their own clicks.
-    Pressable {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: header.y + header.height;
-        background: self.hovered ? Theme.hover.with-alpha(0.5) : transparent;
-        accessible-label: root.compact ? "Expand sidebar" : "Collapse sidebar";
-        accessible-expandable: true;
-        accessible-expanded: !root.compact;
-        clicked => { root.toggle(); }
-    }
     function toggle() {
         root.compact = !root.compact;
         root.picking-device = false;
@@ -64,7 +54,7 @@ export component Sidebar inherits Rectangle {
         padding-right: root.compact ? 10px : 16px;
         padding-top: 24px;
         spacing: 4px;
-        // Device header grid: device icon (rings the phone) and name on row 0, the status line on row 1.
+        // Device identity and connection status.
         // With more than one device the name opens the device list.
         header := GridLayout {
             // The status row collapses when offline or in the icon rail.
@@ -73,19 +63,20 @@ export component Sidebar inherits Rectangle {
             padding-left: root.compact ? 7px : 4px;
             padding-right: root.compact ? 0px : 40px;
             padding-bottom: 12px;
-            IconButton {
+            Rectangle {
                 row: 0;
                 col: 0;
-                label: root.device.connected ? "Ring phone" : "This PC";
-                icon: !root.device.connected ? IconSet.Monitor : root.device.tablet ? root.tablet : root.phone;
-                size: 20px;
+                width: 36px; height: 36px;
                 border-radius: 12px;
-                // A soft tile and a status dot show the connection; offline there is nothing to ring.
-                background: !root.device.connected ? Theme.raised
-                    : self.pressed ? Theme.accent.with-alpha(0.32) : self.hovered ? Theme.accent.with-alpha(0.24) : Theme.accent.with-alpha(0.16);
-                tint: root.device.connected ? Theme.accent-fg : Theme.fg2;
-                enabled: root.device.connected;
-                clicked => { root.action(DeviceAction.find); }
+                visible: !root.compact;
+                background: root.device.connected ? Theme.accent.with-alpha(0.16) : Theme.raised;
+                Icon {
+                    icon: !root.device.connected ? IconSet.Monitor : root.device.tablet ? root.tablet : root.phone;
+                    size: 20px;
+                    tint: root.device.connected ? Theme.accent-fg : Theme.fg2;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
                 if root.device.connected: Rectangle {
                     x: parent.width - self.width + 2px;
                     y: parent.height - self.height + 2px;
@@ -170,17 +161,24 @@ export component Sidebar inherits Rectangle {
                 selected: root.selected-section == 0;
                 clicked => { root.selected-section = 0; }
             }
-            // Offline, these pages have nothing to show, so their links are hidden.
             if root.device.connected: VerticalLayout {
                 spacing: 4px;
                 for s[j] in root.pages: NavRow {
                     compact: root.compact;
                     title: s.title;
                     icon: s.icon;
-                    badge: root.badges[root.selected-device][j];
+                    badge: j == 1 ? root.files-badge : root.badges[root.selected-device][j];
                     selected: root.selected-section == j + 1;
                     clicked => { root.selected-section = j + 1; }
                 }
+            }
+            if !root.device.connected && root.has-transfers: NavRow {
+                compact: root.compact;
+                title: "Files";
+                badge: root.files-badge;
+                icon: IconSet.Folder;
+                selected: root.selected-section == 2;
+                clicked => { root.selected-section = 2; }
             }
             if root.whatsapp-enabled: NavRow {
                 compact: root.compact;
@@ -232,14 +230,14 @@ export component Sidebar inherits Rectangle {
             clicked => { root.connect-device(); }
         }
     }
-    if !root.compact: IconButton {
-        x: root.width - self.width - 16px;
+    IconButton {
+        x: root.compact ? (root.width - self.width) / 2 : root.width - self.width - 16px;
         y: 26px;
-        label: "Collapse sidebar";
-        icon: IconSet.PanelLeftClose;
+        label: root.compact ? "Expand sidebar" : "Collapse sidebar";
+        icon: root.compact ? IconSet.PanelLeftOpen : IconSet.PanelLeftClose;
         size: 20px;
         accessible-expandable: true;
-        accessible-expanded: true;
+        accessible-expanded: !root.compact;
         clicked => { root.toggle(); }
     }
 }

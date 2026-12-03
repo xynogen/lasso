@@ -1,0 +1,31 @@
+import { IconSet } from "@lucide";
+import { ButtonTone, TextButton } from "buttons.slint";
+import { Caption, Card } from "primitives.slint";
+import { Theme } from "../theme.slint";
+
+// A dismissible toast; the caller decides where it is placed.
+export component Toast inherits Card {
+    in property <string> message;
+    callback dismiss();
+
+    border-width: 1px;
+    border-color: Theme.line;
+    opacity: 0;
+    changed message => { self.opacity = message == "" ? 0 : 1; }
+    init => { self.opacity = message == "" ? 0 : 1; }
+    animate opacity { duration: Theme.smooth; easing: ease-out; }
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Caption { text: root.message; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+        @children
+        TextButton {
+            icon: IconSet.X;
+            text: "Close";
+            tone: ButtonTone.quiet;
+            accessible-label: "Dismiss message";
+            clicked => { root.dismiss(); }
+        }
+    }
+}

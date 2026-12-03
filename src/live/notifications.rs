@@ -21,20 +21,21 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         let device = selected_id(&ui);
         let matches =
             |n: &Notification| n.is_clearable == Some(true) && n.id.as_deref() == Some(id.as_str());
-        let mut phone_removed = false;
-        with_shared(|s| {
+        let phone_removed = with_shared(|s| {
             let pc = &mut s.state.pc_notifications;
             let count = pc.len();
             pc.retain(|n| !matches(n));
-            if pc.len() == count
+            let removed = if pc.len() == count
                 && let Some(list) = device
                     .as_ref()
                     .and_then(|d| s.state.notifications.get_mut(&d.0))
             {
                 let count = list.len();
                 list.retain(|n| !matches(n));
-                phone_removed = list.len() != count;
-            }
+                list.len() != count
+            } else {
+                false
+            };
             refresh(
                 &ui,
                 &s.state,
@@ -43,8 +44,11 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
                     ..Default::default()
                 },
             );
+            removed
         });
-        if phone_removed && let Some(device) = device {
+        if phone_removed == Some(true)
+            && let Some(device) = device
+        {
             send(
                 &e,
                 packet(
@@ -68,27 +72,32 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         };
         // From state, not the model: a collapsed group still clears every row.
         // Removed now, like a single dismiss, so the animated card does not flash back.
-        let mut ids = Vec::new();
-        with_shared(|s| {
+        let ids = with_shared(|s| {
             s.state.pc_notifications.retain(|n| !clears(n));
-            if let Some(list) = device
+            let ids = if let Some(list) = device
                 .as_ref()
                 .and_then(|d| s.state.notifications.get_mut(&d.0))
             {
-                ids = list
+                let ids: Vec<_> = list
                     .iter()
                     .filter(|n| clears(n))
                     .filter_map(|n| n.id.clone())
                     .collect();
                 list.retain(|n| !clears(n));
-            }
+                ids
+            } else {
+                Vec::new()
+            };
             let changed = state::Changed {
                 notifications: true,
                 ..state::Changed::default()
             };
             refresh(&ui, &s.state, &changed);
+            ids
         });
-        let Some(device) = device else { return };
+        let (Some(device), Some(ids)) = (device, ids) else {
+            return;
+        };
         for id in ids {
             send(
                 &e,
@@ -118,6 +127,45 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
     let weak = ui.as_weak();
     let e = engine.clone();
     ui.on_notice_action(move |id, action| {
+        if let Some(transfer_id) = id.strip_prefix(state::DOWNLOAD_NOTICE) {
+            let Some(ui) = weak.upgrade() else { return };
+            let device = with_shared(|s| {
+                if !s
+                    .state
+                    .pc_notifications
+                    .iter()
+                    .any(|n| n.id.as_deref() == Some(id.as_str()))
+                {
+                    return None;
+                }
+                s.state
+                    .transfers
+                    .iter()
+                    .find(|t| t.transfer_id == transfer_id)
+                    .map(|t| t.device_id.clone())
+            })
+            .flatten();
+            let row = device
+                .and_then(|device| {
+                    if action.as_str() != "Open Files" {
+                        return None;
+                    }
+                    if device.is_empty() {
+                        return Some(usize::try_from(ui.get_selected_device()).unwrap_or(0));
+                    }
+                    ui.get_devices()
+                        .iter()
+                        .position(|d| d.id.as_str() == device)
+                })
+                .and_then(|row| i32::try_from(row).ok());
+            if let Some(row) = row {
+                ui.invoke_open_transfer_history(row);
+                ui.invoke_dismiss_notice(id);
+            } else {
+                ui.set_preview_feedback("This transfer is no longer in the recent history.".into());
+            }
+            return;
+        }
         if id.starts_with(state::WHATSAPP_WEB_NOTICE) {
             // Opening the chat handles the notice, so it leaves Home like on a phone.
             if let Some(ui) = weak.upgrade() {

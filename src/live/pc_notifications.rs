@@ -3,13 +3,10 @@
 //!
 //! Lasso's own toasts, including the phone's notifications it shows, are skipped.
 
+use crate::platform::{Notices, Notify};
 use kdeconnect_core::plugins::notification::Notification;
-use slint::ComponentHandle;
 
-use crate::{
-    platform::{Notices, Notify},
-    ui::MainWindow,
-};
+use super::NotificationSink;
 
 /// Name shown for these in the panel, so they group apart from the phone's apps.
 const SOURCE: &str = "This computer";
@@ -50,15 +47,13 @@ pub(super) fn to_notification(n: &Notify, now_ms: i64) -> Option<Notification> {
     })
 }
 
-/// Start reading. Each notification goes to the panel, except Lasso's own.
-pub(super) fn start(ui: &MainWindow, notices: &dyn Notices) {
-    let ui = ui.as_weak();
+/// Forward desktop notifications to the consumer, except Lasso's own.
+pub(super) fn start(notices: &dyn Notices, publish: NotificationSink) {
     notices.watch(Box::new(move |notify| {
         let Some(notification) = to_notification(&notify, crate::state::now_ms()) else {
             return true;
         };
-        ui.upgrade_in_event_loop(move |ui| super::show_pc_notification(&ui, notification))
-            .is_ok()
+        publish(notification)
     }));
 }
 
@@ -74,6 +69,29 @@ mod tests {
             summary: summary.into(),
             body: body.into(),
         }
+    }
+
+    #[test]
+    fn the_desktop_producer_uses_the_supplied_consumer() {
+        struct Desktop;
+        impl Notices for Desktop {
+            fn watch(&self, receive: Box<dyn Fn(Notify) -> bool + Send>) {
+                assert!(receive(call("Lasso", 0, "Skip this toast", "")));
+                assert!(!receive(call("Firefox", 0, "Download done", "a.zip")));
+            }
+        }
+
+        let (send, received) = std::sync::mpsc::channel();
+        start(
+            &Desktop,
+            std::sync::Arc::new(move |notice| {
+                send.send(notice).unwrap();
+                false
+            }),
+        );
+        let notice = received.try_recv().unwrap();
+        assert_eq!(notice.app_name.as_deref(), Some("Firefox"));
+        assert!(received.try_recv().is_err());
     }
 
     #[test]

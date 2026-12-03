@@ -17,7 +17,7 @@ use super::{
     bar::{Context, MediaSource, Now},
 };
 use crate::{
-    platform::{PlayerCommand, Players, Repeat, Track},
+    platform::{PlayerCommand, Players, Track},
     ui::MainWindow,
 };
 
@@ -142,7 +142,9 @@ impl ComputerSource {
             image: CoverImage::default(),
         }
     }
+}
 
+impl MediaSource for ComputerSource {
     /// Runs off the UI thread: a player that is slow to answer must not freeze the window.
     fn control(&self, command: PlayerCommand) {
         let Some(id) = self
@@ -156,9 +158,7 @@ impl ComputerSource {
         let players = self.players.clone();
         std::thread::spawn(move || players.control(&id, command));
     }
-}
 
-impl MediaSource for ComputerSource {
     fn now(&self, _: &Context) -> Option<Now> {
         let track = self.track.lock().ok()?.clone()?;
         let (art, tint) = self.image.of(
@@ -181,34 +181,6 @@ impl MediaSource for ComputerSource {
             shuffle: track.shuffle,
             repeat: track.repeat,
         })
-    }
-
-    fn seek(&self, ms: i64) {
-        self.control(PlayerCommand::Seek(ms));
-    }
-
-    fn set_volume(&self, percent: i64) {
-        self.control(PlayerCommand::Volume(percent.clamp(0, 100) as u8));
-    }
-
-    fn set_shuffle(&self, on: bool) {
-        self.control(PlayerCommand::Shuffle(on));
-    }
-
-    fn set_repeat(&self, repeat: Repeat) {
-        self.control(PlayerCommand::Repeat(repeat));
-    }
-
-    fn previous(&self) {
-        self.control(PlayerCommand::Previous);
-    }
-
-    fn play_pause(&self) {
-        self.control(PlayerCommand::PlayPause);
-    }
-
-    fn next(&self) {
-        self.control(PlayerCommand::Next);
     }
 }
 

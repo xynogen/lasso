@@ -1,3 +1,4 @@
+use kdeconnect_core::filetransfer::{TransferDirection, TransferInfo, TransferState};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -55,12 +56,22 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
             })
             .count();
         ui.set_whatsapp_badge(i32::try_from(web).unwrap_or(i32::MAX));
+        let downloads = list
+            .iter()
+            .filter(|n| {
+                n.id.as_deref()
+                    .is_some_and(|id| id.starts_with(state::DOWNLOAD_NOTICE))
+            })
+            .count();
+        ui.set_files_badge(i32::try_from(downloads).unwrap_or(i32::MAX));
     }
     if changed.devices || changed.transfers {
         let transfers: Vec<Transfer> = state
             .transfers
             .iter()
-            .filter(|t| selected.as_ref().is_some_and(|id| id.0 == t.device_id))
+            .filter(|t| {
+                t.device_id.is_empty() || selected.as_ref().is_some_and(|id| id.0 == t.device_id)
+            })
             .map(transfer_row)
             .collect();
         ui.set_device_transfers(ModelRc::new(VecModel::from(transfers)));
@@ -100,11 +111,11 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
                 .iter()
                 .find(|t| !e.is_dir && t.device_id == device.id && t.filename == e.name);
             let (progress, saved, detail) = match transfer {
-                Some(t) if t.state == "transferring" => {
+                Some(t) if t.state == TransferState::Transferring => {
                     let row = transfer_row(t);
                     (row.progress, String::new(), row.detail.to_string())
                 }
-                Some(t) if t.state == "completed" => {
+                Some(t) if t.state == TransferState::Completed => {
                     (1.0, t.path.clone(), "Saved to Downloads".to_owned())
                 }
                 _ => (
@@ -206,23 +217,21 @@ fn refresh_devices(ui: &MainWindow, state: &AppState) {
     ui.set_pair_requests(ModelRc::new(VecModel::from(requests)));
 }
 
-fn transfer_row(t: &kdeconnect_core::filetransfer::TransferInfo) -> Transfer {
+fn transfer_row(t: &TransferInfo) -> Transfer {
     let progress = if t.total_bytes > 0 {
         t.bytes_transferred as f32 / t.total_bytes as f32
     } else {
         0.0
     };
-    let done = t.state == "completed";
-    let direction = if t.direction == "upload" {
-        "Sent"
-    } else {
-        "Received"
+    let direction = match t.direction {
+        TransferDirection::Upload => "Sent",
+        TransferDirection::Download => "Received",
     };
-    let detail = match t.state.as_str() {
-        "failed" => format!("{direction} \u{b7} Failed: {}", t.error),
-        "cancelled" => format!("{direction} \u{b7} Cancelled"),
-        "completed" => format!("{direction} \u{b7} {}", state::human_size(t.total_bytes)),
-        _ => format!(
+    let detail = match &t.state {
+        TransferState::Failed(error) => format!("{direction} · Failed: {error}"),
+        TransferState::Cancelled => format!("{direction} · Cancelled"),
+        TransferState::Completed => format!("{direction} · {}", state::human_size(t.total_bytes)),
+        TransferState::Transferring => format!(
             "{} of {}",
             state::human_size(t.bytes_transferred),
             state::human_size(t.total_bytes)
@@ -233,8 +242,8 @@ fn transfer_row(t: &kdeconnect_core::filetransfer::TransferInfo) -> Transfer {
         name: t.filename.as_str().into(),
         detail: detail.into(),
         progress: progress.clamp(0.0, 1.0),
-        done,
-        running: t.state == "transferring",
+        done: t.state == TransferState::Completed,
+        running: t.state == TransferState::Transferring,
         path: t.path.as_str().into(),
     }
 }

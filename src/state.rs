@@ -20,6 +20,7 @@ use kdeconnect_core::{
 };
 
 pub(crate) const WHATSAPP_WEB_NOTICE: &str = "lasso-whatsapp-web:";
+pub(crate) const DOWNLOAD_NOTICE: &str = "lasso-download:";
 
 #[derive(Debug, Default)]
 pub struct AppState {

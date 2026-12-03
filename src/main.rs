@@ -14,11 +14,9 @@ fn main() -> AppResult {
         )
         .init();
     #[cfg(target_os = "linux")]
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--whatsapp-worker")
+    if let Some(arg) = std::env::args_os().nth(1)
+        && lasso::live::run_web_chat_worker(&arg)?
     {
-        lasso::live::whatsapp::worker()?;
         return Ok(());
     }
     #[cfg(target_os = "linux")]
@@ -54,7 +52,7 @@ fn main() -> AppResult {
             .map_err(|e| format!("KDE Connect engine: {e:#}"))?;
     }
     #[cfg(target_os = "linux")]
-    let _whatsapp = whatsapp.then(|| lasso::live::whatsapp::bind(&window));
+    let _web_chats = whatsapp.then(|| lasso::live::bind_web_chats(&window));
     window.show()?;
     slint::run_event_loop_until_quit()?;
     Ok(())

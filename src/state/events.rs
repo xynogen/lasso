@@ -1,6 +1,7 @@
 use kdeconnect_core::{
     device::{DeviceState, PairState},
     event::ConnectionEvent,
+    filetransfer::{TransferDirection, TransferState},
     plugins::{mpris::Mpris, notification::Notification},
 };
 
@@ -160,12 +161,40 @@ impl AppState {
                 changed.media = self.finish_art(id, player, album_art_url);
             }
             ConnectionEvent::FileTransferProgress(info) => {
-                match self
+                let existing = self
                     .transfers
-                    .iter_mut()
-                    .find(|t| t.transfer_id == info.transfer_id)
+                    .iter()
+                    .position(|t| t.transfer_id == info.transfer_id);
+                if info.direction == TransferDirection::Download
+                    && existing
+                        .is_none_or(|i| self.transfers[i].state == TransferState::Transferring)
                 {
-                    Some(existing) => *existing = info,
+                    let result = match &info.state {
+                        TransferState::Completed => {
+                            Some(("Download complete", info.filename.clone()))
+                        }
+                        TransferState::Failed(error) => {
+                            Some(("Download failed", format!("{}: {error}", info.filename)))
+                        }
+                        TransferState::Cancelled | TransferState::Transferring => None,
+                    };
+                    if let Some((title, text)) = result {
+                        changed.notifications = self
+                            .add_pc_notification(Notification {
+                                id: Some(format!("{}{}", super::DOWNLOAD_NOTICE, info.transfer_id)),
+                                app_name: Some("Files".into()),
+                                title: Some(title.into()),
+                                text: Some(text),
+                                time: Some(super::now_ms().to_string()),
+                                actions: Some(vec!["Open Files".into()]),
+                                is_clearable: Some(true),
+                                ..Default::default()
+                            })
+                            .notifications;
+                    }
+                }
+                match existing {
+                    Some(i) => self.transfers[i] = info,
                     None => self.transfers.insert(0, info),
                 }
                 self.transfers.truncate(20);

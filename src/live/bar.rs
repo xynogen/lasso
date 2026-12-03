@@ -11,11 +11,11 @@ use std::{
     sync::Arc,
 };
 
-use kdeconnect_core::{device::DeviceId, plugins::mpris::MprisAction};
+use kdeconnect_core::device::DeviceId;
 use slint::{Color, ComponentHandle, Image};
 
 use crate::{
-    platform::Repeat,
+    platform::{PlayerCommand, Repeat},
     state::{self, AppState},
     ui::{MainWindow, Tray},
 };
@@ -23,7 +23,7 @@ use crate::{
 use super::{
     Engine,
     art::{CoverImage, Covers},
-    callbacks::{player_action, player_repeat, player_seek, player_shuffle, player_volume},
+    callbacks::player_control,
     selected_id, with_shared,
 };
 
@@ -57,15 +57,7 @@ pub(super) struct Context<'a> {
 pub(super) trait MediaSource {
     /// The current track, or `None` when this source has nothing to show.
     fn now(&self, cx: &Context) -> Option<Now>;
-    fn previous(&self);
-    fn play_pause(&self);
-    fn next(&self);
-    /// Jump to `ms` from the start of the track.
-    fn seek(&self, ms: i64);
-    /// Set the volume, 0..=100.
-    fn set_volume(&self, percent: i64);
-    fn set_shuffle(&self, on: bool);
-    fn set_repeat(&self, repeat: Repeat);
+    fn control(&self, command: PlayerCommand);
 }
 
 pub(super) struct MediaBar {
@@ -137,9 +129,9 @@ impl MediaBar {
     }
 
     /// Run a button on the source that is shown. Nothing is shown: nothing happens.
-    fn on_shown(&self, f: impl FnOnce(&dyn MediaSource)) {
+    fn control(&self, command: PlayerCommand) {
         if let Some(source) = self.shown.get().and_then(|i| self.sources.get(i)) {
-            f(&**source);
+            source.control(command);
         }
     }
 }
@@ -186,13 +178,13 @@ fn with_bar(f: impl FnOnce(&MediaBar)) {
 pub(super) fn install(ui: &MainWindow, bar: MediaBar) {
     BAR.with(|b| *b.borrow_mut() = Some(bar));
     ui.set_bar_has_media(false);
-    ui.on_bar_previous(|| with_bar(|b| b.on_shown(|s| s.previous())));
-    ui.on_bar_play_pause(|| with_bar(|b| b.on_shown(|s| s.play_pause())));
-    ui.on_bar_next(|| with_bar(|b| b.on_shown(|s| s.next())));
-    ui.on_bar_seek(|ms| with_bar(|b| b.on_shown(|s| s.seek(i64::from(ms)))));
-    ui.on_bar_set_volume(|v| with_bar(|b| b.on_shown(|s| s.set_volume(i64::from(v)))));
-    ui.on_bar_set_shuffle(|on| with_bar(|b| b.on_shown(|s| s.set_shuffle(on))));
-    ui.on_bar_set_loop(|mode| with_bar(|b| b.on_shown(|s| s.set_repeat(repeat_from(&mode)))));
+    ui.on_bar_previous(|| with_bar(|b| b.control(PlayerCommand::Previous)));
+    ui.on_bar_play_pause(|| with_bar(|b| b.control(PlayerCommand::PlayPause)));
+    ui.on_bar_next(|| with_bar(|b| b.control(PlayerCommand::Next)));
+    ui.on_bar_seek(|ms| with_bar(|b| b.control(PlayerCommand::Seek(i64::from(ms)))));
+    ui.on_bar_set_volume(|v| with_bar(|b| b.control(PlayerCommand::Volume(v.clamp(0, 100) as u8))));
+    ui.on_bar_set_shuffle(|on| with_bar(|b| b.control(PlayerCommand::Shuffle(on))));
+    ui.on_bar_set_loop(|mode| with_bar(|b| b.control(PlayerCommand::Repeat(repeat_from(&mode)))));
     redraw(ui);
 }
 
@@ -238,13 +230,6 @@ impl PhoneSource {
             image: CoverImage::default(),
         }
     }
-
-    /// Send `f` the selected device, if there is one.
-    fn on_device(&self, f: impl FnOnce(&Engine, DeviceId)) {
-        if let Some(device) = self.ui.upgrade().and_then(|ui| selected_id(&ui)) {
-            f(&self.engine, device);
-        }
-    }
 }
 
 impl MediaSource for PhoneSource {
@@ -279,32 +264,10 @@ impl MediaSource for PhoneSource {
         })
     }
 
-    fn seek(&self, ms: i64) {
-        self.on_device(|e, d| player_seek(e, d, ms));
-    }
-
-    fn set_volume(&self, percent: i64) {
-        self.on_device(|e, d| player_volume(e, d, percent));
-    }
-
-    fn set_shuffle(&self, on: bool) {
-        self.on_device(|e, d| player_shuffle(e, d, on));
-    }
-
-    fn set_repeat(&self, repeat: Repeat) {
-        self.on_device(|e, d| player_repeat(e, d, repeat));
-    }
-
-    fn previous(&self) {
-        self.on_device(|e, d| player_action(e, d, MprisAction::Previous));
-    }
-
-    fn play_pause(&self) {
-        self.on_device(|e, d| player_action(e, d, MprisAction::PlayPause));
-    }
-
-    fn next(&self) {
-        self.on_device(|e, d| player_action(e, d, MprisAction::Next));
+    fn control(&self, command: PlayerCommand) {
+        if let Some(device) = self.ui.upgrade().and_then(|ui| selected_id(&ui)) {
+            player_control(&self.engine, device, command);
+        }
     }
 }
 
@@ -317,24 +280,20 @@ mod tests {
     struct Fake {
         name: &'static str,
         track: Option<&'static str>,
-        log: Rc<RefCell<Vec<String>>>,
+        log: Rc<RefCell<Vec<(&'static str, PlayerCommand)>>>,
     }
 
     impl Fake {
         fn boxed(
             name: &'static str,
             track: Option<&'static str>,
-            log: &Rc<RefCell<Vec<String>>>,
+            log: &Rc<RefCell<Vec<(&'static str, PlayerCommand)>>>,
         ) -> Box<dyn MediaSource> {
             Box::new(Self {
                 name,
                 track,
                 log: log.clone(),
             })
-        }
-
-        fn record(&self, what: &str) {
-            self.log.borrow_mut().push(format!("{} {what}", self.name));
         }
     }
 
@@ -345,26 +304,8 @@ mod tests {
                 ..Default::default()
             })
         }
-        fn previous(&self) {
-            self.record("previous");
-        }
-        fn play_pause(&self) {
-            self.record("play_pause");
-        }
-        fn next(&self) {
-            self.record("next");
-        }
-        fn seek(&self, ms: i64) {
-            self.record(&format!("seek {ms}"));
-        }
-        fn set_volume(&self, percent: i64) {
-            self.record(&format!("volume {percent}"));
-        }
-        fn set_shuffle(&self, on: bool) {
-            self.record(&format!("shuffle {on}"));
-        }
-        fn set_repeat(&self, repeat: Repeat) {
-            self.record(&format!("repeat {repeat:?}"));
+        fn control(&self, command: PlayerCommand) {
+            self.log.borrow_mut().push((self.name, command));
         }
     }
 
@@ -426,29 +367,22 @@ mod tests {
             Fake::boxed("pc", Some("B"), &log),
         ]);
         // Nothing is shown before the first redraw, so nothing is sent.
-        bar.on_shown(|s| s.play_pause());
+        bar.control(PlayerCommand::PlayPause);
         assert!(log.borrow().is_empty());
         title(&bar);
-        bar.on_shown(|s| s.previous());
-        bar.on_shown(|s| s.play_pause());
-        bar.on_shown(|s| s.next());
-        bar.on_shown(|s| s.seek(5000));
-        bar.on_shown(|s| s.set_volume(40));
-        bar.on_shown(|s| s.set_shuffle(true));
-        bar.on_shown(|s| s.set_repeat(Repeat::Track));
-        assert_eq!(
-            *log.borrow(),
-            [
-                "pc previous",
-                "pc play_pause",
-                "pc next",
-                "pc seek 5000",
-                "pc volume 40",
-                "pc shuffle true",
-                "pc repeat Track"
-            ]
-            .map(String::from)
-        );
+        let commands = [
+            PlayerCommand::Previous,
+            PlayerCommand::PlayPause,
+            PlayerCommand::Next,
+            PlayerCommand::Seek(5000),
+            PlayerCommand::Volume(40),
+            PlayerCommand::Shuffle(true),
+            PlayerCommand::Repeat(Repeat::Track),
+        ];
+        for command in commands {
+            bar.control(command);
+        }
+        assert_eq!(*log.borrow(), commands.map(|command| ("pc", command)));
     }
 
     #[test]
@@ -456,7 +390,7 @@ mod tests {
         let log = Rc::default();
         let bar = MediaBar::new(vec![Fake::boxed("pc", None, &log)]);
         title(&bar);
-        bar.on_shown(|s| s.play_pause());
+        bar.control(PlayerCommand::PlayPause);
         assert!(log.borrow().is_empty());
     }
 }

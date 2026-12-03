@@ -8,7 +8,7 @@ use tracing::{debug, info};
 use crate::{
     device::{Device, DeviceId, DeviceManager},
     event::{AppEvent, ConnectionEvent, CoreEvent},
-    filetransfer::{FileTransfer, TransferAdapter},
+    filetransfer::{FileTransfer, TransferAdapter, TransferDirection},
     plugin_config::PluginId,
     plugin_interface::PluginRegistry,
     plugins::{notification::NotificationRequest, ping::Ping, share::ShareRequest},
@@ -480,7 +480,7 @@ impl KdeConnectCore {
                 let mut progress = FileTransfer::new(
                     &device.0,
                     name,
-                    "download",
+                    TransferDirection::Download,
                     0,
                     self.conn_tx.clone(),
                     &self.plugin_registry.transfers,
@@ -552,7 +552,7 @@ impl KdeConnectCore {
                                 FileTransfer::new(
                                     &device_id.0,
                                     &request.filename,
-                                    "upload",
+                                    TransferDirection::Upload,
                                     0,
                                     self.conn_tx.clone(),
                                     &self.plugin_registry.transfers,
@@ -564,7 +564,7 @@ impl KdeConnectCore {
                         let mut progress = FileTransfer::new(
                             &device_id.0,
                             &request.filename,
-                            "upload",
+                            TransferDirection::Upload,
                             file.size,
                             self.conn_tx.clone(),
                             &self.plugin_registry.transfers,
@@ -589,7 +589,7 @@ impl KdeConnectCore {
                         FileTransfer::new(
                             &device_id.0,
                             filename,
-                            "upload",
+                            TransferDirection::Upload,
                             0,
                             self.conn_tx.clone(),
                             &self.plugin_registry.transfers,
@@ -616,19 +616,6 @@ impl KdeConnectCore {
                 if !self.plugin_registry.transfers.cancel(&transfer_id) {
                     debug!("[core] transfer {transfer_id} already ended");
                 }
-            }
-            AppEvent::MprisAction((device_id, player_name, action)) => {
-                info!(
-                    "frontend sent mpris action to device: {} player: {}",
-                    device_id, player_name
-                );
-                let request = crate::plugins::mpris::MprisRequest {
-                    player: Some(player_name),
-                    action: Some(action),
-                    ..Default::default()
-                };
-                let packet = ProtocolPacket::from_body(PacketType::MprisRequest, &request);
-                self.queue(device_id, packet);
             }
             AppEvent::SendMprisRequest((device_id, request)) => {
                 info!("frontend sent mpris request to device: {}", device_id);

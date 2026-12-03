@@ -2,6 +2,7 @@ use kdeconnect_core::{
     PacketType, ProtocolPacket,
     device::DeviceId,
     event::AppEvent,
+    filetransfer::TransferState,
     plugins::{
         mpris::{MprisAction, MprisLoopStatus, MprisRequest},
         run_command::RunCommandRequest,
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use slint::{ComponentHandle, SharedString};
 
 use crate::{
-    platform::{Desktop, Repeat},
+    platform::{Desktop, PlayerCommand, Repeat},
     state,
     ui::{DeviceAction, MainWindow, Tray},
 };
@@ -84,21 +85,22 @@ fn bind_phone_storage(ui: &MainWindow, engine: &Engine) {
         let Some(device) = selected_id(&ui) else {
             return;
         };
-        let mut trail = Vec::new();
-        with_shared(|s| {
-            if let Some(open) = &s.state.storage {
-                let name = open
-                    .entries
-                    .iter()
-                    .find(|e| e.path == path.as_str())
-                    .map_or_else(|| path.to_string(), |e| e.name.clone());
-                trail = open.trail.clone();
-                trail.push(state::Place {
-                    name,
-                    path: path.to_string(),
-                });
-            }
-        });
+        let trail = with_shared(|s| {
+            let open = s.state.storage.as_ref()?;
+            let name = open
+                .entries
+                .iter()
+                .find(|e| e.path == path.as_str())
+                .map_or_else(|| path.to_string(), |e| e.name.clone());
+            let mut trail = open.trail.clone();
+            trail.push(state::Place {
+                name,
+                path: path.to_string(),
+            });
+            Some(trail)
+        })
+        .flatten()
+        .unwrap_or_default();
         open_phone_folder(&engine_open, &ui, &device, trail);
     });
     let weak = ui.as_weak();
@@ -109,12 +111,9 @@ fn bind_phone_storage(ui: &MainWindow, engine: &Engine) {
         let Some(device) = selected_id(&ui) else {
             return;
         };
-        let mut trail = Vec::new();
-        with_shared(|s| {
-            if let Some(open) = &s.state.storage {
-                trail = open.trail.clone();
-            }
-        });
+        let mut trail = with_shared(|s| s.state.storage.as_ref().map(|open| open.trail.clone()))
+            .flatten()
+            .unwrap_or_default();
         trail.truncate(usize::try_from(depth).unwrap_or(0));
         open_phone_folder(&engine_back, &ui, &device, trail);
     });
@@ -133,42 +132,6 @@ fn bind_phone_storage(ui: &MainWindow, engine: &Engine) {
             },
         );
     });
-}
-
-/// Move the phone's current player to `ms`. Does nothing without one.
-pub(super) fn player_seek(engine: &Engine, device: DeviceId, ms: i64) {
-    if let Some(player) = with_player(&device) {
-        let request = MprisRequest {
-            player: Some(player),
-            set_position: Some(ms),
-            ..Default::default()
-        };
-        send(engine, AppEvent::SendMprisRequest((device, request)));
-    }
-}
-
-/// Set the volume of the phone's current player, 0..=100. Does nothing without one.
-pub(super) fn player_volume(engine: &Engine, device: DeviceId, percent: i64) {
-    if let Some(player) = with_player(&device) {
-        let request = MprisRequest {
-            player: Some(player),
-            set_volume: Some(percent.clamp(0, 100)),
-            ..Default::default()
-        };
-        send(engine, AppEvent::SendMprisRequest((device, request)));
-    }
-}
-
-/// Turn the phone player's shuffle on or off. Does nothing without a player.
-pub(super) fn player_shuffle(engine: &Engine, device: DeviceId, on: bool) {
-    if let Some(player) = with_player(&device) {
-        let request = MprisRequest {
-            player: Some(player),
-            set_shuffle: Some(on),
-            ..Default::default()
-        };
-        send(engine, AppEvent::SendMprisRequest((device, request)));
-    }
 }
 
 impl From<Repeat> for MprisLoopStatus {
@@ -191,36 +154,32 @@ impl From<MprisLoopStatus> for Repeat {
     }
 }
 
-/// Set the phone player's repeat. Does nothing without a player.
-pub(super) fn player_repeat(engine: &Engine, device: DeviceId, repeat: Repeat) {
-    if let Some(player) = with_player(&device) {
-        let request = MprisRequest {
-            player: Some(player),
-            set_loop_status: Some(repeat.into()),
-            ..Default::default()
-        };
-        send(engine, AppEvent::SendMprisRequest((device, request)));
-    }
-}
-
-/// Send a transport button to the phone's current player. Does nothing without one.
-pub(super) fn player_action(engine: &Engine, device: DeviceId, action: MprisAction) {
-    if let Some(player) = with_player(&device) {
-        send(engine, AppEvent::MprisAction((device, player, action)));
-    }
-}
-
-fn with_player(device: &DeviceId) -> Option<String> {
-    let mut player = None;
-    with_shared(|s| {
-        player = s
-            .state
+/// Send a command to the phone's current player, if it has one.
+pub(super) fn player_control(engine: &Engine, device: DeviceId, command: PlayerCommand) {
+    let player = with_shared(|s| {
+        s.state
             .media
             .get(&device.0)
-            .map(|m| m.player.clone())
+            .map(|m| &m.player)
             .filter(|p| !p.is_empty())
-    });
-    player
+            .cloned()
+    })
+    .flatten();
+    let Some(player) = player else { return };
+    let mut request = MprisRequest {
+        player: Some(player),
+        ..Default::default()
+    };
+    match command {
+        PlayerCommand::Previous => request.action = Some(MprisAction::Previous),
+        PlayerCommand::PlayPause => request.action = Some(MprisAction::PlayPause),
+        PlayerCommand::Next => request.action = Some(MprisAction::Next),
+        PlayerCommand::Seek(ms) => request.set_position = Some(ms),
+        PlayerCommand::Volume(percent) => request.set_volume = Some(i64::from(percent.min(100))),
+        PlayerCommand::Shuffle(on) => request.set_shuffle = Some(on),
+        PlayerCommand::Repeat(repeat) => request.set_loop_status = Some(repeat.into()),
+    }
+    send(engine, AppEvent::SendMprisRequest((device, request)));
 }
 
 pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desktop>) {
@@ -300,7 +259,7 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
             // Only a finished row; a running one is cancelled first.
             s.state
                 .transfers
-                .retain(|t| t.transfer_id != id.as_str() || t.state == "transferring");
+                .retain(|t| t.transfer_id != id.as_str() || t.state == TransferState::Transferring);
             let changed = state::Changed {
                 transfers: true,
                 ..Default::default()
@@ -382,14 +341,63 @@ pub(super) fn bind_tray(
     tray.on_action(move |action| {
         let Some(ui) = weak.upgrade() else { return };
         // The tray acts on the first connected paired device.
-        let mut device = None;
-        with_shared(|s| {
-            device = s
-                .state
+        let device = with_shared(|s| {
+            s.state
                 .paired()
                 .find(|d| d.connected)
                 .map(|d| DeviceId(d.id.clone()))
-        });
+        })
+        .flatten();
         device_action(&e, &desktop, &ui, device, action);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::{STATE, Shared};
+    use serde_json::json;
+
+    #[test]
+    fn phone_commands_keep_their_wire_fields() {
+        let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let engine = Arc::new(sender);
+        let device = DeviceId("phone".into());
+        player_control(&engine, device.clone(), PlayerCommand::PlayPause);
+        assert!(received.try_recv().is_err());
+
+        let mut state = state::AppState::default();
+        state.media.insert(
+            device.0.clone(),
+            state::Media {
+                player: "Music".into(),
+                ..Default::default()
+            },
+        );
+        STATE.with(|s| *s.borrow_mut() = Some(Shared { state }));
+
+        for (command, field, value) in [
+            (PlayerCommand::Previous, "action", json!("Previous")),
+            (PlayerCommand::PlayPause, "action", json!("PlayPause")),
+            (PlayerCommand::Next, "action", json!("Next")),
+            (PlayerCommand::Seek(42), "SetPosition", json!(42)),
+            (PlayerCommand::Volume(120), "setVolume", json!(100)),
+            (PlayerCommand::Shuffle(false), "setShuffle", json!(false)),
+            (
+                PlayerCommand::Repeat(Repeat::All),
+                "setLoopStatus",
+                json!("Playlist"),
+            ),
+        ] {
+            player_control(&engine, device.clone(), command);
+            let AppEvent::SendMprisRequest((target, request)) = received.try_recv().unwrap() else {
+                panic!("expected an MPRIS request");
+            };
+            assert_eq!(target, device);
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                json!({"player": "Music", (field): value})
+            );
+        }
+    }
 }

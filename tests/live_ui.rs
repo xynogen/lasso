@@ -5,6 +5,7 @@ mod support;
 use kdeconnect_core::{
     device::{DeviceId, DeviceState, PairState},
     event::{ConnectionEvent, RemoteCommand},
+    filetransfer::{TransferDirection, TransferInfo, TransferState},
     plugins::{
         mpris::{Mpris, MprisPlayer, album_art_key},
         notification::Notification,
@@ -38,6 +39,94 @@ fn phone_state() -> AppState {
 fn apply_and_refresh(ui: &MainWindow, state: &mut AppState, event: ConnectionEvent) {
     let changed = state.apply(event);
     live::refresh(ui, state, &changed);
+}
+
+#[test]
+fn finished_downloads_show_an_open_files_action() -> TestResult {
+    let ui = headless_window()?;
+    let mut state = phone_state();
+    let transfer = |id: &str, direction, state| {
+        ConnectionEvent::FileTransferProgress(TransferInfo {
+            transfer_id: id.into(),
+            device_id: "p".into(),
+            filename: "photo.jpg".into(),
+            direction,
+            state,
+            bytes_transferred: 10,
+            total_bytes: 10,
+            path: String::new(),
+        })
+    };
+    for (id, direction, outcome) in [
+        (
+            "pending",
+            TransferDirection::Download,
+            TransferState::Transferring,
+        ),
+        (
+            "cancelled",
+            TransferDirection::Download,
+            TransferState::Cancelled,
+        ),
+        (
+            "upload",
+            TransferDirection::Upload,
+            TransferState::Completed,
+        ),
+    ] {
+        assert!(!state.apply(transfer(id, direction, outcome)).notifications);
+    }
+    let completed = transfer("ok", TransferDirection::Download, TransferState::Completed);
+    assert!(state.apply(completed.clone()).notifications);
+    assert!(!state.apply(completed).notifications);
+    let failed = transfer(
+        "failed",
+        TransferDirection::Download,
+        TransferState::Failed("Disk full".into()),
+    );
+    assert!(state.apply(failed).notifications);
+    live::refresh(&ui, &state, &Changed::all());
+    let files = ui
+        .get_notices()
+        .iter()
+        .find(|group| group.app == "Files")
+        .unwrap();
+    let rows: Vec<_> = files.notices.iter().collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Download failed");
+    assert!(rows[0].body.contains("Disk full"));
+    assert_eq!(rows[1].title, "Download complete");
+    assert!(rows.iter().all(|row| row.action == "Open Files"));
+    ui.invoke_open_transfer_history(0);
+    assert_eq!(ui.get_selected_section(), 2);
+    assert_eq!(ui.get_device_transfers().row_count(), 5);
+    assert_eq!(ui.get_files_badge(), 2);
+    state.pc_notifications.clear();
+    live::refresh(
+        &ui,
+        &state,
+        &Changed {
+            notifications: true,
+            ..Changed::default()
+        },
+    );
+    assert_eq!(ui.get_files_badge(), 0);
+    assert_eq!(ui.get_device_transfers().row_count(), 5);
+
+    let mut local = AppState::default();
+    let ConnectionEvent::FileTransferProgress(mut attachment) =
+        transfer("web", TransferDirection::Download, TransferState::Completed)
+    else {
+        unreachable!();
+    };
+    attachment.device_id.clear();
+    local.apply(ConnectionEvent::FileTransferProgress(attachment));
+    live::refresh(&ui, &local, &Changed::all());
+    assert_eq!(ui.get_devices().row_count(), 0);
+    assert_eq!(ui.get_device_transfers().row_count(), 1);
+    assert!(ui.get_notices().iter().any(|group| group.app == "Files"));
+    assert_eq!(ui.get_files_badge(), 1);
+    Ok(())
 }
 
 /// The WhatsApp sidebar entry counts the WhatsApp Web notices Home shows.

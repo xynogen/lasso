@@ -14,7 +14,11 @@ mod models;
 mod notifications;
 mod pc_notifications;
 #[cfg(target_os = "linux")]
-pub mod whatsapp;
+mod web_chat;
+#[cfg(target_os = "linux")]
+mod whatsapp;
+#[cfg(target_os = "linux")]
+pub use web_chat::run_web_chat_worker;
 
 pub use art::ArtSource;
 pub use messages::conversations;
@@ -128,7 +132,7 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
             refresh_tray(tray, &shared.state);
         }
     });
-    pc_notifications::start(window, &*os);
+    pc_notifications::start(&*os, panel_notification_sink(window));
     clipboard.watch(engine.clone());
     install_media(window, tray, &engine, os.clone(), Arc::new(art::Itunes));
     bind_window(window, engine.clone(), os.clone());
@@ -187,23 +191,48 @@ thread_local! {
     static STATE: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
-/// Add a notification from this computer's apps to the panel. Called on the UI thread.
-fn show_pc_notification(
-    ui: &MainWindow,
-    notification: kdeconnect_core::plugins::notification::Notification,
-) {
+/// A producer delivers one notice; false means the consumer has stopped.
+type NotificationSink =
+    Arc<dyn Fn(kdeconnect_core::plugins::notification::Notification) -> bool + Send + Sync>;
+
+#[cfg(target_os = "linux")]
+pub fn bind_web_chats(ui: &MainWindow) -> Vec<slint::Timer> {
+    web_chat::bind_web_chats(ui, panel_notification_sink(ui))
+}
+
+#[cfg(target_os = "linux")]
+fn show_local_transfer(ui: &MainWindow, transfer: kdeconnect_core::filetransfer::TransferInfo) {
+    use kdeconnect_core::filetransfer::TransferState;
+    let status = match &transfer.state {
+        TransferState::Completed => format!("Saved to Downloads: {}", transfer.filename),
+        TransferState::Failed(error) => format!("Download failed: {error}"),
+        _ => return,
+    };
+    ui.set_web_download_status(status.into());
+    ui.set_web_download_ready(true);
     with_shared(|shared| {
-        let changed = shared.state.add_pc_notification(notification);
+        let changed = shared
+            .state
+            .apply(kdeconnect_core::event::ConnectionEvent::FileTransferProgress(transfer));
         refresh(ui, &shared.state, &changed);
     });
 }
 
-fn with_shared(f: impl FnOnce(&mut Shared)) {
-    STATE.with(|s| {
-        if let Some(shared) = s.borrow_mut().as_mut() {
-            f(shared);
-        }
-    });
+fn panel_notification_sink(ui: &MainWindow) -> NotificationSink {
+    let weak = ui.as_weak();
+    Arc::new(move |notice| {
+        weak.upgrade_in_event_loop(move |ui| {
+            with_shared(|shared| {
+                let changed = shared.state.add_pc_notification(notice);
+                refresh(&ui, &shared.state, &changed);
+            });
+        })
+        .is_ok()
+    })
+}
+
+fn with_shared<T>(f: impl FnOnce(&mut Shared) -> T) -> Option<T> {
+    STATE.with(|s| s.borrow_mut().as_mut().map(f))
 }
 
 /// Index into the window's device list -> device ID.

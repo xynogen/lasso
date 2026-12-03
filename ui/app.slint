@@ -2,7 +2,8 @@
 import { Palette } from "std-widgets.slint";
 import { IconSet, Icon as LucideIcon } from "@lucide";
 import { ButtonTone, TextButton } from "components/buttons.slint";
-import { Caption, Divider, EmptyState } from "components/primitives.slint";
+import { Divider, EmptyState } from "components/primitives.slint";
+import { Toast } from "components/toast.slint";
 import { CommandPreview, Conversation, Device, DeviceAction, Nearby, NoticeGroup, PhoneFolder, Section, Transfer } from "models.slint";
 import { CommandsPane } from "panels/commands.slint";
 import { ConnectDialog } from "panels/connect-dialog.slint";
@@ -101,6 +102,10 @@ export component MainWindow inherits Window {
     out property <length> whatsapp-y: whatsapp-slot.absolute-position.y;
     out property <length> whatsapp-width: whatsapp-slot.width;
     out property <length> whatsapp-height: whatsapp-slot.height;
+    out property <length> whatsapp-toast-x: download-toast.x;
+    out property <length> whatsapp-toast-y: download-toast.y;
+    out property <length> whatsapp-toast-width: download-toast.visible ? download-toast.width : 0px;
+    out property <length> whatsapp-toast-height: download-toast.visible ? download-toast.height : 0px;
     // Files dragged from the desktop and held over the window; Rust counts them from window events.
     in property <int> hovered-files;
     in property <[CommandPreview]> commands: Preview.commands;
@@ -115,6 +120,9 @@ export component MainWindow inherits Window {
     in-out property <[Nearby]> nearby: Preview.nearby;
     in-out property <[Transfer]> transfers: Preview.transfers;
     in-out property <string> preview-feedback;
+    in-out property <string> web-download-status;
+    in property <bool> web-download-ready;
+    in property <int> files-badge;
     in property <[Conversation]> conversations: selected-device == 0 ? Preview.conversations : [];
     in-out property <int> conversation-selection;
     in property <string> conversations-device;
@@ -129,13 +137,20 @@ export component MainWindow inherits Window {
     // 0 is the storage roots, n the n-th folder on the path.
     callback phone-folder-back-to(int);
     in-out property <[NoticeGroup]> notices: selected-device == 0 ? Preview.phone-notices : Preview.tablet-notices;
-    in property <[Transfer]> device-transfers: selected-device == 0 ? transfers : [];
+    in property <[Transfer]> device-transfers: devices.length > 0 && selected-device == 0 ? transfers : [];
     in-out property <int> selected-device: 0;
     // 0 is the overview, n is pages[n - 1].
     in-out property <int> selected-section: 0;
+    property <bool> transfer-history-only;
+    public function open-transfer-history(device-row: int) {
+        root.selected-device = device-row;
+        root.transfer-history-only = true;
+        root.selected-section = 2;
+    }
     changed selected-device => { root.preview-feedback = ""; root.selection-changed(); }
     changed selected-section => {
         root.preview-feedback = "";
+        if root.selected-section != 2 { root.transfer-history-only = false; }
         if root.selected-section != 1 { root.conversation-selection = 0; }
         // Opening WhatsApp again retries a worker that stopped.
         if root.selected-section == 4 { root.whatsapp-error = ""; }
@@ -162,8 +177,7 @@ export component MainWindow inherits Window {
     // The Home page is showing; its top card holds the player, so the bottom bar stays out.
     // A paired phone is connected now.
     property <bool> phone-up: root.devices.length > 0 && root.device.connected;
-    // Nothing for Home to show without the phone: no player and no notification on this computer.
-    property <bool> home-empty: root.notices.length == 0 && !root.bar-has-media && (!root.phone-up || root.device-transfers.length == 0);
+    property <bool> home-empty: root.notices.length == 0 && !root.bar-has-media;
     // Home works without the phone: this computer's media and notifications need none. Its top
     // card holds the player, so the bottom bar stays out while Home is up.
     property <bool> home-pane: root.selected-section == 0 && (root.phone-up || !root.home-empty);
@@ -176,10 +190,12 @@ export component MainWindow inherits Window {
         sidebar := Sidebar {
             devices: root.devices;
             device: root.device;
+            has-transfers: root.device-transfers.length > 0;
             badges: root.badges;
             pages: root.pages;
             whatsapp-enabled: root.whatsapp-enabled;
             whatsapp-badge: root.whatsapp-badge;
+            files-badge: root.files-badge;
             phone: root.phone;
             tablet: root.tablet;
             selected-device <=> root.selected-device;
@@ -212,7 +228,7 @@ export component MainWindow inherits Window {
                     TextButton { icon: IconSet.Check; text: "Accept"; tone: ButtonTone.primary; accessible-label: "Accept pairing with " + r.name; clicked => { root.accept-pairing(r.id); } }
                 }
 
-                if root.devices.length > 0 && !root.device.connected && root.selected-section != 4 && (root.selected-section != 0 || root.home-empty): EmptyState {
+                if root.devices.length > 0 && !root.device.connected && root.selected-section != 4 && (root.selected-section != 0 || root.home-empty) && !(root.selected-section == 2 && root.device-transfers.length > 0): EmptyState {
                     icon: root.device.tablet ? root.tablet : root.phone;
                     opacity: 0;
                     init => { self.opacity = 1; }
@@ -239,12 +255,16 @@ export component MainWindow inherits Window {
                     open-thread(thread) => { root.open-thread(thread); }
                     load-older(thread) => { root.load-older(thread); }
                 }
-                if root.selected-section == 2 && root.device.connected: FilesPane {
+                if root.selected-section == 2 && (root.device.connected || root.device-transfers.length > 0): FilesPane {
                     device-name: root.device.name;
                     opacity: 0;
                     init => { self.opacity = 1; }
                     animate opacity { duration: Theme.smooth; easing: ease-out; }
                     can-browse: root.can-browse-storage;
+                    transfers: root.device-transfers;
+                    history-only <=> root.transfer-history-only;
+                    cancel-transfer(id) => { root.cancel-transfer(id); }
+                    clear-transfer(id) => { root.clear-transfer(id); }
                     phone-folder: root.phone-folder;
                     open-phone-folder(path) => { root.open-phone-folder(path); }
                     download-phone-file(path) => {
@@ -272,18 +292,18 @@ export component MainWindow inherits Window {
                     init => { self.opacity = 1; }
                     animate opacity { duration: Theme.smooth; easing: ease-out; }
                     commands: root.commands;
+                    ring-phone => {
+                        root.action(DeviceAction.find);
+                        if !root.live { root.preview-feedback = "Ringing is not connected in this preview."; }
+                    }
                     run-command(id) => {
                         root.run-command(id);
                         if !root.live { root.preview-feedback = "Commands do not run in this preview."; }
                     }
                 }
-                if root.preview-feedback != "": HorizontalLayout {
-                    padding: 10px; spacing: 8px;
-                    opacity: 0;
-                    init => { self.opacity = 1; }
-                    animate opacity { duration: Theme.smooth; easing: ease-out; }
-                    Caption { text: root.preview-feedback; vertical-alignment: center; wrap: word-wrap; }
-                    TextButton { icon: IconSet.X; text: "Close"; tone: ButtonTone.quiet; accessible-label: "Close message"; clicked => { root.preview-feedback = ""; } }
+                if root.preview-feedback != "": Toast {
+                    message: root.preview-feedback;
+                    dismiss => { root.preview-feedback = ""; }
                 }
 
                 if root.selected-section == 0 && root.devices.length == 0 && root.home-empty: EmptyState {
@@ -297,7 +317,6 @@ export component MainWindow inherits Window {
                 if root.home-pane: HomePane {
                     has-media: root.bar-has-media;
                     notices: root.notices;
-                    transfers: root.phone-up ? root.device-transfers : [];
                     notice-action(id, label) => {
                         root.notice-action(id, label);
                         if !root.live { root.preview-feedback = "Notification actions are not connected in this preview."; }
@@ -314,12 +333,6 @@ export component MainWindow inherits Window {
                         root.reply-to-notice(id, body);
                         if !root.live { root.preview-feedback = "Notification replies are not connected in this preview."; }
                     }
-                    open-folder(path) => {
-                        root.open-folder(path);
-                        if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
-                    }
-                    cancel-transfer(id) => { root.cancel-transfer(id); }
-                    clear-transfer(id) => { root.clear-transfer(id); }
 
                     // The player the bar shows: the phone's, else one on this computer.
                     if root.bar-has-media: NowPlaying {
@@ -349,10 +362,23 @@ export component MainWindow inherits Window {
                     }
                 }
 
+
                 whatsapp-slot := Rectangle {
                     visible: root.selected-section == 4;
                     vertical-stretch: root.selected-section == 4 ? 1 : 0;
                     max-height: root.selected-section == 4 ? 10000px : 0px;
+                    download-toast := Toast {
+                        visible: root.selected-section == 4 && root.web-download-status != "";
+                        width: min(600px, max(0px, parent.width - 24px));
+                        x: (parent.width - self.width) / 2;
+                        y: 12px;
+                        message: root.web-download-status;
+                        dismiss => { root.web-download-status = ""; }
+                        if root.web-download-ready && root.device-transfers.length > 0: TextButton {
+                            icon: IconSet.Folder; text: "Open Files";
+                            clicked => { root.open-transfer-history(root.selected-device); root.web-download-status = ""; }
+                        }
+                    }
                     if root.selected-section == 4 && root.whatsapp-error != "": VerticalLayout {
                         alignment: center;
                         EmptyState {
