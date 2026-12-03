@@ -1,8 +1,8 @@
 // Lasso main window and Rust-facing UI API.
 import { Palette } from "std-widgets.slint";
 import { IconSet, Icon as LucideIcon } from "@lucide";
-import { ButtonTone, TextButton } from "components/buttons.slint";
-import { Divider, EmptyState } from "components/primitives.slint";
+import { ButtonTone, IconButton, TextButton } from "components/buttons.slint";
+import { Caption, Divider, EmptyState } from "components/primitives.slint";
 import { Toast } from "components/toast.slint";
 import { CommandPreview, Conversation, Device, DeviceAction, Nearby, NoticeGroup, PhoneFolder, Section, Transfer } from "models.slint";
 import { CommandsPane } from "panels/commands.slint";
@@ -92,9 +92,13 @@ export component MainWindow inherits Window {
     callback run-command(string);
     in property <bool> whatsapp-enabled;
     in-out property <string> whatsapp-error;
+    in property <bool> whatsapp-disconnect-available;
+    in-out property <bool> whatsapp-disconnecting;
+    callback disconnect-whatsapp();
+    property <bool> confirm-whatsapp-disconnect;
     // WhatsApp Web notices in Home, shown on the sidebar entry.
     in property <int> whatsapp-badge;
-    out property <bool> whatsapp-visible: root.selected-section == 4 && !root.connecting && root.whatsapp-error == "";
+    out property <bool> whatsapp-visible: root.selected-section == 4 && !root.connecting && !root.whatsapp-disconnecting && root.whatsapp-error == "";
     out property <bool> unpair-visible: sidebar.unpair-visible;
     out property <bool> confirming-unpair: sidebar.confirming-unpair;
     out property <bool> whatsapp-dark: Theme.dark;
@@ -150,6 +154,7 @@ export component MainWindow inherits Window {
     public function open-whatsapp() { root.selected-section = 4; }
     changed selected-device => { root.preview-feedback = ""; root.selection-changed(); }
     changed selected-section => {
+        root.confirm-whatsapp-disconnect = false;
         root.preview-feedback = "";
         if root.selected-section != 2 { root.transfer-history-only = false; }
         if root.selected-section != 1 { root.conversation-selection = 0; }
@@ -367,12 +372,49 @@ export component MainWindow inherits Window {
                 }
 
 
+                if root.selected-section == 4 && root.whatsapp-disconnect-available: HorizontalLayout {
+                    height: 52px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    Caption {
+                        text: root.whatsapp-disconnecting ? "Clearing WhatsApp session…"
+                            : root.confirm-whatsapp-disconnect ? "Disconnect WhatsApp? You’ll need to link it again." : "";
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.confirm-whatsapp-disconnect: IconButton {
+                        icon: IconSet.X;
+                        label: "Cancel WhatsApp disconnect";
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.confirm-whatsapp-disconnect = false; }
+                    }
+                    TextButton {
+                        icon: IconSet.Unlink;
+                        text: "Disconnect";
+                        tone: root.confirm-whatsapp-disconnect ? ButtonTone.primary : ButtonTone.secondary;
+                        accessible-label: root.confirm-whatsapp-disconnect ? "Confirm WhatsApp disconnect" : "Disconnect WhatsApp";
+                        enabled: !root.whatsapp-disconnecting;
+                        height: self.preferred-height;
+                        y: (parent.height - self.height) / 2;
+                        clicked => {
+                            if root.confirm-whatsapp-disconnect {
+                                root.confirm-whatsapp-disconnect = false;
+                                root.disconnect-whatsapp();
+                            } else {
+                                root.confirm-whatsapp-disconnect = true;
+                            }
+                        }
+                    }
+                }
+
                 whatsapp-slot := Rectangle {
                     visible: root.selected-section == 4;
                     vertical-stretch: root.selected-section == 4 ? 1 : 0;
                     max-height: root.selected-section == 4 ? 10000px : 0px;
                     download-toast := Toast {
-                        visible: root.selected-section == 4 && root.web-download-status != "";
+                        visible: root.selected-section == 4 && !root.whatsapp-disconnecting && root.web-download-status != "";
                         width: min(480px, max(0px, parent.width - 24px));
                         height: self.preferred-height;
                         x: (parent.width - self.width) / 2;

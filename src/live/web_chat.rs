@@ -6,6 +6,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Write},
     os::{fd::AsFd, unix::fs::DirBuilderExt},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     rc::Rc,
     sync::{
@@ -282,6 +283,7 @@ pub(super) fn bind_web_chats(ui: &MainWindow, publish: super::NotificationSink) 
             return Vec::new();
         }
     };
+    ui.set_whatsapp_disconnect_available(true);
     let mut browsers = Vec::new();
     let timers = chats
         .iter()
@@ -318,8 +320,36 @@ fn bind_chat(
     let timer = Timer::default();
     let started = Instant::now();
     let preloaded = Cell::new(false);
+    let reset_browser = browser.clone();
+    let reset_ui = ui.as_weak();
+    ui.on_disconnect_whatsapp(move || {
+        let Some(ui) = reset_ui.upgrade() else { return };
+        if ui.get_whatsapp_disconnecting() { return; }
+        ui.set_whatsapp_disconnecting(true);
+        let browser = reset_browser.borrow_mut().take();
+        let reset_ui = reset_ui.clone();
+        std::thread::spawn(move || {
+            drop(browser);
+            let result = profile_path(chat.site).and_then(|path| clear_profile(&path));
+            let _ = reset_ui.upgrade_in_event_loop(move |ui| {
+                ui.set_whatsapp_disconnecting(false);
+                ui.set_web_download_status("".into());
+                ui.set_web_download_ready(false);
+                match result {
+                    Ok(()) => ui.set_whatsapp_error("".into()),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not clear web chat profile");
+                        ui.set_whatsapp_error("Could not clear the local session. Close any other Lasso window and try Disconnect again.".into());
+                    }
+                }
+            });
+        });
+    });
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         let Some(ui) = weak.upgrade() else { return };
+        if ui.get_whatsapp_disconnecting() {
+            return;
+        }
         let mut panel = (chat.panel)(&ui);
         if browser
             .borrow()
@@ -547,6 +577,7 @@ fn active_download_status(downloads: &HashMap<u64, String>) -> Option<String> {
 
 fn worker(site: Site) -> anyhow::Result<()> {
     site.validate_origin()?;
+    let _profile_lock = lock_profile(&profile_path(site)?)?;
     // Keep the protocol on a private copy of stdout; stray library output goes to stderr.
     let events = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     rustix::stdio::dup2_stdout(io::stderr())?;
@@ -699,6 +730,38 @@ fn sync_theme(dark: bool) {
     }
 }
 
+fn profile_path(site: Site) -> anyhow::Result<PathBuf> {
+    Ok(dirs::data_local_dir()
+        .context("no local application data directory")?
+        .join("lasso")
+        .join(site.profile))
+}
+
+// The lock lives beside the profile so clearing the profile never removes a held lock.
+fn lock_profile(profile: &Path) -> anyhow::Result<File> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(profile.parent().context("missing profile parent")?)?;
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.with_extension("lock"))?;
+    lock.try_lock()
+        .context("Web chat profile is already in use")?;
+    Ok(lock)
+}
+
+fn clear_profile(profile: &Path) -> anyhow::Result<()> {
+    let _lock = lock_profile(profile)?;
+    match std::fs::remove_dir_all(profile) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("remove web chat profile"),
+    }
+}
+
 fn create(
     site: Site,
     fixed: &gtk::Fixed,
@@ -707,10 +770,7 @@ fn create(
     id: u32,
     events: Rc<RefCell<File>>,
 ) -> anyhow::Result<WebView> {
-    let profile = dirs::data_local_dir()
-        .context("no local application data directory")?
-        .join("lasso")
-        .join(site.profile);
+    let profile = profile_path(site)?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -861,6 +921,27 @@ fn external_link(site: Site, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_web_chat_removes_only_the_unlocked_profile() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let profile = data.path().join("whatsapp");
+        let storage = profile.join("LocalStorage");
+        std::fs::create_dir_all(&storage)?;
+        std::fs::write(profile.join("cookies"), "test cookie")?;
+        std::fs::write(storage.join("session"), "test session")?;
+        let sibling = data.path().join("keep");
+        std::fs::write(&sibling, "untouched")?;
+        let lock = lock_profile(&profile)?;
+        assert!(clear_profile(&profile).is_err());
+        assert!(profile.join("cookies").exists());
+        drop(lock);
+        clear_profile(&profile)?;
+        clear_profile(&profile)?;
+        assert!(!profile.exists());
+        assert_eq!(std::fs::read_to_string(sibling)?, "untouched");
+        Ok(())
+    }
 
     #[test]
     fn overlapping_downloads_keep_the_active_status() {

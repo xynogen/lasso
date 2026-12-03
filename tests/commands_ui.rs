@@ -129,6 +129,29 @@ fn whatsapp_is_available_without_an_android_connection() -> TestResult {
 }
 
 #[test]
+fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
+    let ui = headless_window()?;
+    ui.set_whatsapp_enabled(true);
+    ui.set_whatsapp_disconnect_available(true);
+    ui.window().set_size(LogicalSize::new(1000.0, 680.0));
+    ui.show()?;
+    ui.invoke_open_whatsapp();
+    click(&ui, LogicalPosition::new(700.0, 400.0));
+    let height = ui.get_whatsapp_height();
+    assert!(height > 0.0);
+    let fired = Rc::new(RefCell::new(0));
+    let count = fired.clone();
+    ui.on_disconnect_whatsapp(move || *count.borrow_mut() += 1);
+    // The confirmation bar sits above the chat; the first click only asks.
+    click(&ui, LogicalPosition::new(940.0, 26.0));
+    assert_eq!(*fired.borrow(), 0);
+    assert_eq!(ui.get_whatsapp_height(), height);
+    click(&ui, LogicalPosition::new(940.0, 26.0));
+    assert_eq!(*fired.borrow(), 1);
+    Ok(())
+}
+
+#[test]
 fn unpair_disappears_when_android_disconnects() -> TestResult {
     let ui = headless_window()?;
     let device = Device {
