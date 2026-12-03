@@ -88,8 +88,10 @@ fn whatsapp_is_available_without_an_android_connection() -> TestResult {
     assert!(ui.get_whatsapp_height() > 0.0);
     let width = ui.get_whatsapp_width();
     let height = ui.get_whatsapp_height();
+    ui.set_web_download_ready(true);
     ui.set_web_download_status("Saved to Downloads: photo.jpg".into());
-    assert!(ui.get_whatsapp_toast_height() > 0.0);
+    assert!((1.0..=80.0).contains(&ui.get_whatsapp_toast_height()));
+    assert!(ui.get_whatsapp_toast_width() <= 480.0);
     assert_eq!(ui.get_whatsapp_height(), height);
     assert_eq!(ui.get_whatsapp_width(), width);
     ui.set_web_download_status("".into());

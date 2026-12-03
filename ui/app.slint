@@ -369,7 +369,8 @@ export component MainWindow inherits Window {
                     max-height: root.selected-section == 4 ? 10000px : 0px;
                     download-toast := Toast {
                         visible: root.selected-section == 4 && root.web-download-status != "";
-                        width: min(600px, max(0px, parent.width - 24px));
+                        width: min(480px, max(0px, parent.width - 24px));
+                        height: self.preferred-height;
                         x: (parent.width - self.width) / 2;
                         y: 12px;
                         message: root.web-download-status;
