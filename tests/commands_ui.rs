@@ -2,9 +2,9 @@ mod support;
 
 use std::{cell::RefCell, rc::Rc};
 
-use lasso::ui::CommandPreview;
+use lasso::ui::{CommandPreview, Device};
 use slint::{
-    ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString,
+    ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, SharedString, VecModel,
     platform::{PointerEventButton, WindowEvent},
 };
 use support::{TestResult, headless_window};
@@ -48,5 +48,74 @@ fn sidebar_opens_commands_and_run_emits_id() -> TestResult {
 
     assert_eq!(ui.get_selected_section(), 3);
     assert_eq!(received.borrow().as_slice(), &["test-command-42"]);
+    Ok(())
+}
+
+#[test]
+fn whatsapp_is_available_without_an_android_connection() -> TestResult {
+    let ui = headless_window()?;
+    ui.set_devices(ModelRc::default());
+    ui.set_whatsapp_enabled(true);
+    ui.window().set_size(LogicalSize::new(1000.0, 680.0));
+    ui.show()?;
+    click(&ui, LogicalPosition::new(90.0, 154.0));
+    assert_eq!(ui.get_selected_section(), 4);
+    assert!(ui.get_whatsapp_visible());
+    assert!(ui.get_whatsapp_width() > 0.0);
+    assert!(ui.get_whatsapp_height() > 0.0);
+    let width = ui.get_whatsapp_width();
+    let height = ui.get_whatsapp_height();
+    click(&ui, LogicalPosition::new(226.0, 44.0));
+    assert_eq!(ui.get_whatsapp_x(), 72.0);
+    assert_eq!(ui.get_whatsapp_width(), width + 188.0);
+    assert_eq!(ui.get_selected_section(), 4);
+    click(&ui, LogicalPosition::new(36.0, 350.0));
+    assert_eq!(ui.get_whatsapp_x(), 260.0);
+    assert_eq!(ui.get_whatsapp_width(), width);
+    ui.window().set_size(LogicalSize::new(1600.0, 880.0));
+    assert_eq!(ui.get_whatsapp_width(), width + 600.0);
+    assert_eq!(ui.get_whatsapp_height(), height + 200.0);
+    ui.set_connecting(true);
+    assert!(!ui.get_whatsapp_visible());
+    ui.set_connecting(false);
+    ui.set_whatsapp_error("Could not run the embedded browser.".into());
+    assert!(!ui.get_whatsapp_visible());
+    // "Try again", centred under the error in the 1340 x 803 panel.
+    click(&ui, LogicalPosition::new(930.0, 470.0));
+    assert_eq!(ui.get_whatsapp_error(), "");
+    assert!(ui.get_whatsapp_visible());
+    ui.set_whatsapp_error("Could not run the embedded browser.".into());
+    click(&ui, LogicalPosition::new(90.0, 106.0));
+    click(&ui, LogicalPosition::new(90.0, 154.0));
+    assert_eq!(ui.get_whatsapp_error(), "");
+    Ok(())
+}
+
+#[test]
+fn unpair_disappears_when_android_disconnects() -> TestResult {
+    let ui = headless_window()?;
+    let device = Device {
+        id: "android".into(),
+        name: "Android".into(),
+        connected: true,
+        ..Default::default()
+    };
+    let devices = Rc::new(VecModel::from(vec![device.clone()]));
+    ui.set_devices(devices.clone().into());
+    ui.set_badges(ModelRc::from([ModelRc::from([0, 0, 0])]));
+    ui.window().set_size(LogicalSize::new(1000.0, 680.0));
+    ui.show()?;
+    assert!(ui.get_unpair_visible());
+    click(&ui, LogicalPosition::new(90.0, 565.0));
+    assert!(ui.get_confirming_unpair());
+    devices.set_row_data(
+        0,
+        Device {
+            connected: false,
+            ..device
+        },
+    );
+    assert!(!ui.get_unpair_visible());
+    assert!(!ui.get_confirming_unpair());
     Ok(())
 }

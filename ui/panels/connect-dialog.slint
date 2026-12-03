@@ -18,15 +18,12 @@ export component ConnectDialog inherits Rectangle {
     callback connect-address(string);
     property <string> address;
     background: #00000080;
-    // Fades in; the card grows from 96%, so the dialog appears instead of popping.
     opacity: 0;
-    init => { self.opacity = 1; card.transform-scale = 1; }
+    init => { self.opacity = 1; }
     animate opacity { duration: Theme.smooth; easing: ease-out; }
     // A click on the backdrop closes; clicks on the card stay on the card.
     TouchArea { clicked => { root.close(); } }
-    card := Rectangle {
-        transform-scale: 0.96;
-        animate transform-scale { duration: Theme.smooth; easing: ease-out; }
+    Rectangle {
         width: min(440px, root.width - 40px);
         height: 380px;
         x: (root.width - self.width) / 2;

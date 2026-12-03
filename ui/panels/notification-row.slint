@@ -150,6 +150,7 @@ export component NotificationRow inherits SwipeGestureHandler {
                     accessible-expanded: self.open;
                     clicked => { root.open-notice = self.open ? "" : root.notice.id; }
                     body := Text {
+                        x: 0;
                         y: 0;
                         width: max(0px, parent.width - 20px);
                         text: root.notice.body;

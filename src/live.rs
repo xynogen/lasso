@@ -13,6 +13,8 @@ mod messages;
 mod models;
 mod notifications;
 mod pc_notifications;
+#[cfg(target_os = "linux")]
+pub mod whatsapp;
 
 pub use art::ArtSource;
 pub use messages::conversations;

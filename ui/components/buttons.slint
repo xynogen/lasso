@@ -13,6 +13,7 @@ export component Pressable inherits Rectangle {
     out property <bool> hovered: ta.has-hover;
     out property <bool> pressed: ta.pressed;
     forward-focus: fs;
+    accessible-role: button;
     accessible-enabled: enabled;
     accessible-action-default => { if enabled { clicked(); } }
 
@@ -67,9 +68,6 @@ export component TextButton inherits Pressable {
         : self.pressed ? Theme.line : self.hovered ? Theme.hover
         : tone == ButtonTone.secondary ? Theme.button-secondary : transparent;
     animate background { duration: Theme.quick; }
-    // A small press-in, so a click is felt before the result shows.
-    transform-scale: self.pressed ? 0.97 : 1;
-    animate transform-scale { duration: Theme.quick; easing: ease-out; }
     accessible-role: button;
     accessible-label: text;
     HorizontalLayout {
@@ -92,8 +90,10 @@ export component TextButton inherits Pressable {
 export component NavRow inherits Pressable {
     in property <string> title;
     in property <LucideIcon> icon;
+    in property <image> icon-image;
     in property <int> badge;
     in property <bool> selected;
+    in property <bool> compact;
     height: 44px;
     border-radius: 10px;
     background: selected ? Theme.selected : self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
@@ -102,11 +102,20 @@ export component NavRow inherits Pressable {
     accessible-label: title + (badge > 0 ? ", " + badge + " unread" : "");
     accessible-item-selected: selected;
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 12px;
-        spacing: 14px;
-        Icon { icon: root.icon; size: 20px; tint: root.selected ? Theme.accent-fg : Theme.fg; y: (parent.height - self.height) / 2; animate tint { duration: Theme.quick; } }
-        Text {
+        alignment: root.compact ? center : stretch;
+        padding-left: root.compact ? 0px : 14px;
+        padding-right: root.compact ? 0px : 12px;
+        spacing: root.compact ? 0px : 14px;
+        if root.icon-image == @image-url(""): Icon { icon: root.icon; size: 20px; tint: root.selected ? Theme.accent-fg : Theme.fg; y: (parent.height - self.height) / 2; animate tint { duration: Theme.quick; } }
+        if root.icon-image != @image-url(""): Image {
+            source: root.icon-image;
+            width: 20px; height: 20px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.selected ? Theme.accent-fg : Theme.fg;
+            animate colorize { duration: Theme.quick; }
+            accessible-role: none;
+        }
+        if !root.compact: Text {
             text: root.title;
             color: Theme.fg;
             font-size: 14px;
@@ -115,7 +124,7 @@ export component NavRow inherits Pressable {
             overflow: elide;
             horizontal-stretch: 1;
         }
-        if root.badge > 0: Rectangle {
+        if !root.compact && root.badge > 0: Rectangle {
             y: (parent.height - self.height) / 2;
             height: 20px;
             width: max(20px, count.preferred-width + 12px);
@@ -132,6 +141,12 @@ export component NavRow inherits Pressable {
             }
         }
     }
+    if root.compact && root.badge > 0: Rectangle {
+        x: parent.width - 14px;
+        y: 8px;
+        width: 8px; height: 8px; border-radius: 4px;
+        background: Theme.accent;
+    }
 }
 
 export component IconButton inherits Pressable {
@@ -139,13 +154,11 @@ export component IconButton inherits Pressable {
     in property <LucideIcon> icon;
     in property <length> size: 16px;
     in property <color> tint: Theme.fg;
-    width: size + 16px;
-    height: size + 16px;
+    width: 36px;
+    height: 36px;
     border-radius: Theme.button-radius;
     background: self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
     animate background { duration: Theme.quick; }
-    transform-scale: self.pressed ? 0.92 : 1;
-    animate transform-scale { duration: Theme.quick; easing: ease-out; }
     accessible-role: button;
     accessible-label: label;
     Icon { icon: root.icon; size: root.size; tint: root.tint; }

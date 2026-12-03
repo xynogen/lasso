@@ -7,11 +7,36 @@ type AppResult = Result<(), Box<dyn Error>>;
 
 fn main() -> AppResult {
     tracing_subscriber::fmt()
+        .with_writer(io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "warn,kdeconnect_core=info".into()),
         )
         .init();
+    #[cfg(target_os = "linux")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--whatsapp-worker")
+    {
+        lasso::live::whatsapp::worker()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    let whatsapp = std::env::var_os("LASSO_SNAPSHOT").is_none()
+        && std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
+    #[cfg(target_os = "linux")]
+    if whatsapp {
+        use slint::winit_030::winit::{
+            event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11,
+        };
+        let mut builder = EventLoop::with_user_event();
+        builder.with_x11();
+        slint::BackendSelector::new()
+            .with_winit_event_loop_builder(builder)
+            // XWayland must composite the native WebKit child over an opaque Slint window.
+            .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(false))
+            .select()?;
+    }
     let window = MainWindow::new()?;
 
     // Snapshots render built-in preview data and never touch the network.
@@ -28,6 +53,8 @@ fn main() -> AppResult {
         lasso::live::start(&window, Some(&tray), lasso::platform::native())
             .map_err(|e| format!("KDE Connect engine: {e:#}"))?;
     }
+    #[cfg(target_os = "linux")]
+    let _whatsapp = whatsapp.then(|| lasso::live::whatsapp::bind(&window));
     window.show()?;
     slint::run_event_loop_until_quit()?;
     Ok(())

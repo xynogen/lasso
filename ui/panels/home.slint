@@ -21,6 +21,8 @@ export component HomePane inherits ScrollView {
     init => { self.opacity = 1; }
     animate opacity { duration: Theme.smooth; easing: ease-out; }
     VerticalLayout {
+        width: min(parent.width, 1000px);
+        x: (parent.width - self.width) / 2;
         padding-left: 24px;
         padding-right: 24px;
         // The media card hangs from the top edge like a notch.

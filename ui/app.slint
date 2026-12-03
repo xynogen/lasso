@@ -21,7 +21,7 @@ import "fonts/InterVariable.ttf";
 
 export component MainWindow inherits Window {
     title: "Lasso";
-    preferred-width: 1000px;
+    preferred-width: 1200px;
     preferred-height: 680px;
     min-width: 760px;
     min-height: 520px;
@@ -89,6 +89,16 @@ export component MainWindow inherits Window {
     callback dismiss-group(string);
     callback reply-to-notice(string, string);
     callback run-command(string);
+    in property <bool> whatsapp-enabled;
+    in-out property <string> whatsapp-error;
+    out property <bool> whatsapp-visible: root.selected-section == 4 && !root.connecting && root.whatsapp-error == "";
+    out property <bool> unpair-visible: sidebar.unpair-visible;
+    out property <bool> confirming-unpair: sidebar.confirming-unpair;
+    out property <bool> whatsapp-dark: Theme.dark;
+    out property <length> whatsapp-x: whatsapp-slot.absolute-position.x;
+    out property <length> whatsapp-y: whatsapp-slot.absolute-position.y;
+    out property <length> whatsapp-width: whatsapp-slot.width;
+    out property <length> whatsapp-height: whatsapp-slot.height;
     // Files dragged from the desktop and held over the window; Rust counts them from window events.
     in property <int> hovered-files;
     in property <[CommandPreview]> commands: Preview.commands;
@@ -125,6 +135,8 @@ export component MainWindow inherits Window {
     changed selected-section => {
         root.preview-feedback = "";
         if root.selected-section != 1 { root.conversation-selection = 0; }
+        // Opening WhatsApp again retries a worker that stopped.
+        if root.selected-section == 4 { root.whatsapp-error = ""; }
     }
     // True while the user drags the seek bar; pauses the local tick.
     in-out property <bool> seeking;
@@ -164,6 +176,7 @@ export component MainWindow inherits Window {
             device: root.device;
             badges: root.badges;
             pages: root.pages;
+            whatsapp-enabled: root.whatsapp-enabled;
             phone: root.phone;
             tablet: root.tablet;
             selected-device <=> root.selected-device;
@@ -196,7 +209,7 @@ export component MainWindow inherits Window {
                     TextButton { icon: IconSet.Check; text: "Accept"; tone: ButtonTone.primary; accessible-label: "Accept pairing with " + r.name; clicked => { root.accept-pairing(r.id); } }
                 }
 
-                if root.devices.length > 0 && !root.device.connected && (root.selected-section != 0 || root.home-empty): EmptyState {
+                if root.devices.length > 0 && !root.device.connected && root.selected-section != 4 && (root.selected-section != 0 || root.home-empty): EmptyState {
                     icon: root.device.tablet ? root.tablet : root.phone;
                     opacity: 0;
                     init => { self.opacity = 1; }
@@ -330,6 +343,28 @@ export component MainWindow inherits Window {
                         previous => { root.bar-previous(); }
                         next => { root.bar-next(); }
                         play-pause => { root.bar-play-pause(); }
+                    }
+                }
+
+                whatsapp-slot := Rectangle {
+                    visible: root.selected-section == 4;
+                    vertical-stretch: root.selected-section == 4 ? 1 : 0;
+                    max-height: root.selected-section == 4 ? 10000px : 0px;
+                    if root.selected-section == 4 && root.whatsapp-error != "": VerticalLayout {
+                        alignment: center;
+                        EmptyState {
+                            icon: IconSet.MessageCircle;
+                            title: "WhatsApp Web unavailable";
+                            hint: root.whatsapp-error;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            TextButton {
+                                icon: IconSet.RotateCw;
+                                text: "Try again";
+                                clicked => { root.whatsapp-error = ""; }
+                            }
+                        }
                     }
                 }
 

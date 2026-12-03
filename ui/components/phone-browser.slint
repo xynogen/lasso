@@ -48,22 +48,22 @@ export component PhoneBrowser inherits VerticalLayout {
     }
     Card {
         VerticalLayout {
-            // One message instead of rows: loading, the phone's error, or an empty folder.
+            // Show a spinner, an error, or an empty-folder message instead of rows.
             if root.folder.loading || root.folder.error != "" || root.folder.files.length == 0: VerticalLayout {
                 padding: 32px;
                 spacing: 8px;
                 alignment: center;
                 if root.folder.loading: HorizontalLayout {
                     alignment: center;
-                    Spinner { indeterminate: true; width: 28px; height: 28px; accessible-role: none; }
+                    Spinner { indeterminate: true; width: 28px; height: 28px; accessible-label: "Opening folder"; }
                 }
                 if !root.folder.loading: Icon {
                     icon: root.folder.error != "" ? IconSet.TriangleAlert : IconSet.FolderOpen;
                     size: 28px;
                     x: (parent.width - self.width) / 2;
                 }
-                Text {
-                    text: root.folder.loading ? "Opening…" : root.folder.error != "" ? root.folder.error : "This folder is empty.";
+                if !root.folder.loading: Text {
+                    text: root.folder.error != "" ? root.folder.error : "This folder is empty.";
                     color: Theme.fg2;
                     wrap: word-wrap;
                     font-size: 13px;

@@ -43,6 +43,15 @@ mpris = "2.1.0"
 # Reads this computer's notifications (D-Bus monitor); same version the engine uses.
 zbus = "5.17.0"
 ashpd = { version = "0.13.12", features = ["file_chooser", "open_uri"] }
+dirs = "6"
+gtk = "0.19"
+wry = "0.58.2"
+webkit2gtk = "3.1"
+gdkx11 = "0.19"
+x11rb = "0.13"
+serde = { version = "1", features = ["derive"] }
+# Moves stray worker stdout to stderr so it cannot corrupt the WhatsApp event stream.
+rustix = { version = "1", features = ["stdio"] }
 
 [target.'cfg(windows)'.dependencies]
 rfd = "0.15"

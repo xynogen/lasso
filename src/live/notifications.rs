@@ -118,6 +118,12 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
     let weak = ui.as_weak();
     let e = engine.clone();
     ui.on_notice_action(move |id, action| {
+        if id.starts_with(state::WHATSAPP_WEB_NOTICE) {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_selected_section(4);
+            }
+            return;
+        }
         let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
             return;
         };
@@ -240,13 +246,20 @@ fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::P
         reply_id: n.request_reply_id.clone().unwrap_or_default().into(),
         clearable: n.is_clearable.unwrap_or(false),
         // The pane shows one action button: the first one the app offers.
-        action: n
-            .actions
-            .as_ref()
-            .and_then(|a| a.first())
-            .cloned()
-            .unwrap_or_default()
-            .into(),
+        action: if n
+            .id
+            .as_deref()
+            .is_some_and(|id| id.starts_with(state::WHATSAPP_WEB_NOTICE))
+        {
+            "Open".into()
+        } else {
+            n.actions
+                .as_ref()
+                .and_then(|a| a.first())
+                .cloned()
+                .unwrap_or_default()
+                .into()
+        },
         // A missing or broken file leaves it empty; the card then shows no picture.
         artwork: n
             .icon_path
@@ -339,6 +352,27 @@ mod tests {
         assert_eq!(model.row_count(), 0);
         let plain: ModelRc<(i32, &str)> = ModelRc::default();
         assert!(super::sync_rows(&plain, vec![(1, "a")], |r| r.0).is_err());
+    }
+
+    #[test]
+    fn whatsapp_web_notices_open_the_whatsapp_tab() {
+        use kdeconnect_core::plugins::notification::Notification;
+        let web = Notification {
+            id: Some(format!("{}42-1", crate::state::WHATSAPP_WEB_NOTICE)),
+            app_name: Some("WhatsApp".into()),
+            title: Some("Alex".into()),
+            text: Some("hi".into()),
+            actions: Some(vec!["Mark as read".into()]),
+            ..Default::default()
+        };
+        let row = super::notice_row(&web);
+        assert_eq!((row.title.as_str(), row.body.as_str()), ("Alex", "hi"));
+        assert_eq!(row.action, "Open");
+        let android = Notification {
+            id: Some("0|com.whatsapp|1".into()),
+            ..web
+        };
+        assert_eq!(super::notice_row(&android).action, "Mark as read");
     }
 
     #[test]

@@ -181,8 +181,6 @@ export component NowPlaying inherits Card {
                     border-radius: 28px;
                     background: self.pressed ? Theme.line : self.hovered ? Theme.selected : Theme.raised;
                     animate background { duration: Theme.quick; }
-                    transform-scale: self.pressed ? 0.94 : 1;
-                    animate transform-scale { duration: Theme.quick; easing: ease-out; }
                     clicked => { root.playing = !root.playing; root.play-pause(); }
                 }
                 IconButton { label: "Next"; icon: IconSet.SkipForward; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.next(); } }

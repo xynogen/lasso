@@ -12,7 +12,10 @@
 - Keep engine access in the `src/live` module. UI panels take typed models and emit typed callbacks.
 - `crates/kdeconnect-core` is Lasso's own engine, forked from upstream. Read `crates/kdeconnect-core/VENDOR.md` for its origin and past changes before editing. Do not merge upstream blindly. Keep the security checks, and add a test for each security-relevant change.
 - Plugins must only receive packets from paired devices. Do not weaken the certificate checks in `transport.rs`.
-- No internet APIs, with one exception the owner approved: `fetch_art` in `src/live/local_media.rs` asks the iTunes Search API for the cover of the track playing on this computer. It sends the artist and title to Apple. No other lookup (contacts, phone art) goes online.
+- No internet APIs, with two exceptions the owner approved:
+  - `fetch_art` in `src/live/local_media.rs` asks the iTunes Search API for the cover of the track playing on this computer. It sends the artist and title to Apple.
+  - On Linux, `src/live/whatsapp.rs` embeds WhatsApp Web from `https://web.whatsapp.com/`. It loads WhatsApp's login and chat traffic and stores its WebKit session in `$XDG_DATA_HOME/lasso/whatsapp/` (default: `~/.local/share/lasso/whatsapp/`). Keep navigation on that origin, deny pop-up windows and downloads, and allow only notification permission.
+- No other lookup (contacts, phone art) goes online.
 - Ask before system changes (apt, sudo).
 
 ## Scope limits

@@ -19,6 +19,8 @@ use kdeconnect_core::{
     plugins::{notification::Notification, sms::SmsMessage},
 };
 
+pub(crate) const WHATSAPP_WEB_NOTICE: &str = "lasso-whatsapp-web:";
+
 #[derive(Debug, Default)]
 pub struct AppState {
     /// Paired devices first, then nearby ones; ordered by name within a group.

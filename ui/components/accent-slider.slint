@@ -44,8 +44,6 @@ export component AccentSlider inherits Rectangle {
     Rectangle {
         x: (root.width - self.width) * ratio;
         animate x { duration: ta.pressed ? 0ms : Theme.smooth; easing: ease-out; }
-        transform-scale: ta.pressed ? 1.15 : ta.has-hover ? 1.08 : 1;
-        animate transform-scale { duration: Theme.quick; }
         width: 16px;
         height: 16px;
         border-radius: 8px;

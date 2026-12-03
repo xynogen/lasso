@@ -6,6 +6,19 @@ use kdeconnect_core::{
 
 use super::{AppState, Changed};
 
+fn whatsapp_duplicate(phone: &Notification, web: &Notification) -> bool {
+    let nonempty_match = |left: Option<&str>, right: Option<&str>| {
+        left.is_some_and(|value| !value.trim().is_empty() && Some(value) == right)
+    };
+    let timestamp = |n: &Notification| n.time.as_deref().and_then(|time| time.parse::<i64>().ok());
+    phone.app_name.as_deref() == Some("WhatsApp")
+        && nonempty_match(phone.title.as_deref(), web.title.as_deref())
+        && nonempty_match(phone.text.as_deref(), web.text.as_deref())
+        && timestamp(phone)
+            .zip(timestamp(web))
+            .is_some_and(|(a, b)| a.abs_diff(b) <= 30_000)
+}
+
 impl AppState {
     /// Add a notification from this computer; one with the same id replaces its older row.
     pub fn add_pc_notification(&mut self, notification: Notification) -> Changed {
@@ -25,7 +38,12 @@ impl AppState {
             .map_or(&[][..], Vec::as_slice);
         phone
             .iter()
-            .chain(&self.pc_notifications)
+            .chain(self.pc_notifications.iter().filter(|web| {
+                !web.id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with(super::WHATSAPP_WEB_NOTICE))
+                    || !phone.iter().any(|n| whatsapp_duplicate(n, web))
+            }))
             .cloned()
             .collect()
     }
@@ -362,6 +380,39 @@ mod tests {
         // No phone selected or connected: the computer's notifications still show.
         assert_eq!(ids(None), [Some("pc-1".into())]);
         assert_eq!(ids(Some("other")), [Some("pc-1".into())]);
+    }
+
+    #[test]
+    fn whatsapp_prefers_android_only_for_a_recent_matching_notice() {
+        let mut state = AppState::default();
+        let phone = Notification {
+            id: Some("phone".into()),
+            app_name: Some("WhatsApp".into()),
+            title: Some("Alex".into()),
+            text: Some("On my way".into()),
+            time: Some("100000".into()),
+            request_reply_id: Some("android-reply".into()),
+            ..Default::default()
+        };
+        let mut web = Notification {
+            id: Some(format!("{}1", super::super::WHATSAPP_WEB_NOTICE)),
+            time: Some("110000".into()),
+            request_reply_id: None,
+            ..phone.clone()
+        };
+        state
+            .notifications
+            .insert(PHONE.into(), vec![phone.clone()]);
+        state.add_pc_notification(web.clone());
+        assert_eq!(state.panel_notifications(Some(PHONE)), [phone]);
+        assert_eq!(state.panel_notifications(None), [web.clone()]);
+        web.text = Some("Different message".into());
+        state.add_pc_notification(web.clone());
+        assert_eq!(state.panel_notifications(Some(PHONE)).get(1), Some(&web));
+        web.text = Some("On my way".into());
+        web.time = Some("131000".into());
+        state.add_pc_notification(web.clone());
+        assert_eq!(state.panel_notifications(Some(PHONE)).get(1), Some(&web));
     }
 
     #[test]
