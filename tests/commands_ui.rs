@@ -52,6 +52,21 @@ fn sidebar_opens_commands_and_run_emits_id() -> TestResult {
 }
 
 #[test]
+fn notification_group_header_toggles_without_dismissing() -> TestResult {
+    let ui = headless_window()?;
+    ui.window().set_size(LogicalSize::new(1200.0, 680.0));
+    ui.show()?;
+    let expanded = || ui.get_notices().row_data(0).map(|group| group.expanded);
+    assert_eq!(expanded(), Some(true));
+    click(&ui, LogicalPosition::new(620.0, 273.0));
+    assert_eq!(expanded(), Some(false));
+    click(&ui, LogicalPosition::new(620.0, 273.0));
+    assert_eq!(expanded(), Some(true));
+    assert_eq!(ui.get_notices().row_count(), 3);
+    Ok(())
+}
+
+#[test]
 fn whatsapp_is_available_without_an_android_connection() -> TestResult {
     let ui = headless_window()?;
     ui.set_devices(ModelRc::default());

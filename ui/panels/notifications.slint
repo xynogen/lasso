@@ -75,22 +75,36 @@ export component NotificationsPane inherits VerticalLayout {
                         padding: 12px; spacing: 8px;
                         if g.notices.length > 1: HorizontalLayout {
                             spacing: 8px;
-                            // The picture is drawn at the rows' 28 px; the 36 px box keeps the title in line.
-                            if g.artwork.width > 0: Rectangle {
-                                width: 36px; height: 36px;
-                                Rectangle {
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
-                                    width: 28px; height: 28px; border-radius: 6px; clip: true;
-                                    Image { source: g.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+                            // The header fills all space before the count and clear buttons.
+                            Pressable {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                border-radius: Theme.button-radius;
+                                background: self.hovered ? Theme.hover : transparent;
+                                accessible-label: (g.expanded ? "Collapse " : "Expand ") + g.app + " notifications";
+                                accessible-expandable: true;
+                                accessible-expanded: g.expanded;
+                                clicked => { g.expanded = !g.expanded; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    // The picture is drawn at the rows' 28 px; the 36 px box aligns the title.
+                                    if g.artwork.width > 0: Rectangle {
+                                        width: 36px; height: 36px;
+                                        Rectangle {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 28px; height: 28px; border-radius: 6px; clip: true;
+                                            Image { source: g.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
+                                        }
+                                    }
+                                    if g.artwork.width == 0: AppMark { app: g.app; glyph: 20px; width: 36px; height: 36px; border-radius: 8px; }
+                                    Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
+                                    if g.time != "": Caption { text: "· " + g.time; vertical-alignment: center; horizontal-stretch: 0; }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
                             }
-                            if g.artwork.width == 0: AppMark { app: g.app; glyph: 20px; width: 36px; height: 36px; border-radius: 8px; }
-                            Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
-                            if g.time != "": Caption { text: "· " + g.time; vertical-alignment: center; horizontal-stretch: 0; }
-                            Rectangle { horizontal-stretch: 1; }
                             if g.notices.length > 1: Pressable {
-                                width: 52px;
+                                width: 56px;
                                 height: 32px;
                                 border-radius: Theme.button-radius;
                                 border-width: 1px;
@@ -125,8 +139,11 @@ export component NotificationsPane inherits VerticalLayout {
                                 clicked => { card.exit-x = 0; card.clearing = true; clear-done.running = true; }
                             }
                         }
-                        // Collapsed: one line per notification, like Android. A click expands.
+                        // Collapsed: a short digest aligned with the app name. A click expands.
                         if g.notices.length > 1 && !g.expanded: Pressable {
+                            // Fixed to the visible digest, not the hidden rows in the model.
+                            height: min(g.notices.length, 3) * 22px;
+                            vertical-stretch: 0;
                             border-radius: 6px;
                             background: self.hovered ? Theme.hover : transparent;
                             animate background { duration: Theme.quick; }
@@ -134,34 +151,25 @@ export component NotificationsPane inherits VerticalLayout {
                             init => { self.opacity = 1; }
                             animate opacity { duration: Theme.quick; easing: ease-out; }
                             accessible-role: button;
-                            accessible-label: "Show all " + g.app + " notifications";
+                            accessible-label: "Expand " + g.app + " notifications";
                             clicked => { g.expanded = true; }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Icon { icon: IconSet.ChevronDown; size: 14px; y: 2px; }
-                                // No spacing here: hidden rows (i >= 5) would still add gaps.
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    for n[i] in g.notices: VerticalLayout {
-                                        if i < 5: HorizontalLayout {
-                                            // The card already animates out. Only fade individual rows in mixed groups.
-                                            opacity: card.clearing && g.keeps && n.clearable ? 0 : 1;
-                                            animate opacity { duration: Theme.quick; }
-                                            padding-top: i > 0 ? 4px : 0px;
-                                            spacing: 8px;
-                                            alignment: start;
-                                            Heading { text: n.title; max-lines: 1; overflow: elide; horizontal-stretch: 0; max-width: 220px; }
-                                            if n.time != "": Caption { text: "· " + n.time; vertical-alignment: center; horizontal-stretch: 0; }
-                                            Text { text: n.body; color: Theme.fg2; max-lines: 1; overflow: elide; horizontal-stretch: 1; }
+                            VerticalLayout {
+                                padding-left: 52px;
+                                spacing: 0px;
+                                // A short digest, not 25 near-identical lines.
+                                for n[i] in g.notices: VerticalLayout {
+                                    height: i < 3 ? 22px : 0px;
+                                    if i < 3: HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        Rectangle {
+                                            width: 4px; height: 4px; border-radius: 2px;
+                                            background: Theme.accent-fg;
+                                            y: 7px;
                                         }
-                                    }
-                                    if g.notices.length > 5: VerticalLayout {
-                                        padding-top: 4px;
-                                        Caption {
-                                            text: "+" + (g.notices.length - 5) + " more";
-                                            opacity: card.clearing ? 0 : 1;
-                                            animate opacity { duration: 160ms; }
-                                        }
+                                        Heading { text: n.title; max-lines: 1; overflow: elide; horizontal-stretch: 0; max-width: 200px; }
+                                        Text { text: n.body; color: Theme.fg2; max-lines: 1; overflow: elide; horizontal-stretch: 1; }
+                                        if n.time != "": Caption { text: n.time; vertical-alignment: center; }
                                     }
                                 }
                             }
