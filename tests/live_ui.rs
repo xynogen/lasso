@@ -130,26 +130,48 @@ fn finished_downloads_show_an_open_files_action() -> TestResult {
     Ok(())
 }
 
-/// The WhatsApp sidebar entry counts the WhatsApp Web notices Home shows.
 #[test]
-fn whatsapp_web_notices_badge_the_whatsapp_entry() -> TestResult {
+fn whatsapp_sidebar_badge_counts_visible_notices_once() -> TestResult {
     let ui = headless_window()?;
-    let mut state = AppState::default();
-    let notice = |id: &str| Notification {
-        id: Some(id.into()),
+    let mut state = phone_state();
+    live::refresh(&ui, &state, &Changed::all());
+    let phone = Notification {
+        id: Some("0|com.whatsapp|1".into()),
         app_name: Some("WhatsApp".into()),
         title: Some("Alex".into()),
-        text: Some(id.into()),
+        text: Some("On my way".into()),
+        time: Some("100000".into()),
         is_clearable: Some(true),
         ..Default::default()
     };
-    state.add_pc_notification(notice("lasso-whatsapp-web:7-1"));
-    state.add_pc_notification(notice("lasso-whatsapp-web:7-2"));
-    state.add_pc_notification(notice("desktop-mail"));
+    apply_and_refresh(
+        &ui,
+        &mut state,
+        ConnectionEvent::Notification((DeviceId("p".into()), phone.clone())),
+    );
+    assert_eq!(ui.get_whatsapp_badge(), 1);
+    state.add_pc_notification(Notification {
+        id: Some("lasso-whatsapp-web:7-1".into()),
+        ..phone.clone()
+    });
+    state.add_pc_notification(Notification {
+        id: Some("lasso-whatsapp-web:7-2".into()),
+        text: Some("Another message".into()),
+        ..phone.clone()
+    });
+    state.add_pc_notification(Notification {
+        id: Some("desktop-mail".into()),
+        app_name: Some("Mail".into()),
+        ..phone
+    });
     live::refresh(&ui, &state, &Changed::all());
     assert_eq!(ui.get_whatsapp_badge(), 2);
     state.pc_notifications.clear();
-    live::refresh(&ui, &state, &Changed::all());
+    apply_and_refresh(
+        &ui,
+        &mut state,
+        notification("0|com.whatsapp|1", "WhatsApp", true),
+    );
     assert_eq!(ui.get_whatsapp_badge(), 0);
     Ok(())
 }
