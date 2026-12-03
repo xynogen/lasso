@@ -53,7 +53,7 @@ fn finished_downloads_show_an_open_files_action() -> TestResult {
             direction,
             state,
             bytes_transferred: 10,
-            total_bytes: 10,
+            total_bytes: if id == "pending" { 0 } else { 10 },
             path: String::new(),
             phone_source_path: None,
         })
@@ -87,6 +87,13 @@ fn finished_downloads_show_an_open_files_action() -> TestResult {
     );
     assert!(state.apply(failed).notifications);
     live::refresh(&ui, &state, &Changed::all());
+    let transfers = ui.get_device_transfers();
+    let row = |id| transfers.iter().find(|row| row.id == id).unwrap();
+    assert!(row("pending").running && !row("pending").progress_known);
+    assert_eq!(row("pending").detail, "10 B received");
+    assert_eq!(row("cancelled").detail, "Cancelled");
+    assert_eq!(row("failed").detail, "Failed: Disk full");
+    assert!(!row("cancelled").running && !row("failed").running);
     let files = ui
         .get_notices()
         .iter()

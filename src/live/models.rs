@@ -224,9 +224,16 @@ fn transfer_row(t: &TransferInfo) -> Transfer {
         TransferDirection::Download => "Received",
     };
     let detail = match &t.state {
-        TransferState::Failed(error) => format!("{direction} · Failed: {error}"),
-        TransferState::Cancelled => format!("{direction} · Cancelled"),
+        TransferState::Failed(error) => format!("Failed: {error}"),
+        TransferState::Cancelled => "Cancelled".into(),
         TransferState::Completed => format!("{direction} · {}", state::human_size(t.total_bytes)),
+        TransferState::Transferring if t.total_bytes == 0 => {
+            let verb = match t.direction {
+                TransferDirection::Upload => "sent",
+                TransferDirection::Download => "received",
+            };
+            format!("{} {verb}", state::human_size(t.bytes_transferred))
+        }
         TransferState::Transferring => format!(
             "{} of {}",
             state::human_size(t.bytes_transferred),
@@ -238,6 +245,7 @@ fn transfer_row(t: &TransferInfo) -> Transfer {
         name: t.filename.as_str().into(),
         detail: detail.into(),
         progress: progress.clamp(0.0, 1.0),
+        progress_known: t.total_bytes > 0,
         done: t.state == TransferState::Completed,
         running: t.state == TransferState::Transferring,
         path: t.path.as_str().into(),

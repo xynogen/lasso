@@ -17,6 +17,11 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo build --locked --bin lasso
 
+if [ "$(uname -s)" = Linux ]; then
+    timeout 30s env -u WAYLAND_DISPLAY LASSO_TEST_XVFB=1 xvfb-run -a \
+        cargo test --locked --lib native_child_passes_toast_clicks_to_slint -- --ignored
+fi
+
 raw=$(mktemp)
 trap 'rm -f "$raw"' EXIT
 # The click is deliberately on the preview only; the handler logs an ID and never executes a command.

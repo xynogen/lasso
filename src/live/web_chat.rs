@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     fs::File,
     io::{self, BufRead, BufReader, Write},
     os::{fd::AsFd, unix::fs::DirBuilderExt},
@@ -138,7 +139,10 @@ enum WorkerEvent {
     /// The worker's top-level X11 window; Lasso places it in its own window.
     Window(u32),
     LoadFailed,
-    AttachmentStarted(String),
+    AttachmentStarted {
+        id: u64,
+        filename: String,
+    },
     Attachment {
         id: u64,
         filename: String,
@@ -444,6 +448,7 @@ fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyho
         .name("web-chat-events".into())
         .spawn(move || {
             let mut output = BufReader::new(output);
+            let mut downloads = HashMap::new();
             loop {
                 match read_frame(&mut output) {
                     Ok(Some(WorkerEvent::Window(id))) => reported.store(id, Ordering::Release),
@@ -461,12 +466,12 @@ fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyho
                             break;
                         }
                     }
-                    Ok(Some(WorkerEvent::AttachmentStarted(filename))) => {
+                    Ok(Some(WorkerEvent::AttachmentStarted { id, filename })) => {
+                        downloads.insert(id, filename);
+                        let status = active_download_status(&downloads).unwrap_or_default();
                         if ui
                             .upgrade_in_event_loop(move |ui| {
-                                ui.set_web_download_status(
-                                    format!("Downloading {filename}…").into(),
-                                );
+                                ui.set_web_download_status(status.into());
                                 ui.set_web_download_ready(false);
                             })
                             .is_err()
@@ -490,6 +495,8 @@ fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyho
                             ),
                             Err(error) => (TransferState::Failed(error), String::new()),
                         };
+                        downloads.remove(&id);
+                        let active = active_download_status(&downloads);
                         let info = TransferInfo {
                             transfer_id: format!("{}attachment-{session}-{id}", site.notice_prefix),
                             device_id: String::new(),
@@ -502,7 +509,9 @@ fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyho
                             state,
                         };
                         if ui
-                            .upgrade_in_event_loop(move |ui| super::show_local_transfer(&ui, info))
+                            .upgrade_in_event_loop(move |ui| {
+                                super::show_local_transfer(&ui, info, active)
+                            })
                             .is_err()
                         {
                             break;
@@ -515,8 +524,25 @@ fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyho
                     }
                 }
             }
+            if !downloads.is_empty() {
+                let _ = ui.upgrade_in_event_loop(|ui| {
+                    ui.set_web_download_status("Downloads interrupted".into());
+                    ui.set_web_download_ready(false);
+                });
+            }
         })?;
     Ok(browser)
+}
+
+fn active_download_status(downloads: &HashMap<u64, String>) -> Option<String> {
+    match downloads.len() {
+        0 => None,
+        1 => downloads
+            .values()
+            .next()
+            .map(|name| format!("Downloading {name}…")),
+        count => Some(format!("Downloading {count} files…")),
+    }
 }
 
 fn worker(site: Site) -> anyhow::Result<()> {
@@ -608,27 +634,42 @@ fn worker(site: Site) -> anyhow::Result<()> {
             )?;
             // The native X11 child would otherwise paint and take clicks over the Slint toast.
             if toast[2] != 0 && toast[3] != 0 {
-                x11.shape_rectangles(
-                    SO::SET,
-                    SK::BOUNDING,
-                    ClipOrdering::UNSORTED,
-                    id,
-                    0,
-                    0,
-                    &around_toast(width, height, toast),
-                )?
-                .check()?;
+                set_toast_cutout(&x11, id, width, height, toast)?;
             } else if placed
                 .is_some_and(|(_, _, _, _, previous)| previous[2] != 0 && previous[3] != 0)
             {
-                x11.shape_mask(SO::SET, SK::BOUNDING, id, 0, 0, x11rb::NONE)?
-                    .check()?;
+                set_toast_cutout(&x11, id, width, height, [0; 4])?;
             }
             x11.flush()?;
             placed = Some((x, y, width, height, toast));
         }
         Ok::<_, anyhow::Error>(())
     })
+}
+
+fn set_toast_cutout(
+    x11: &RustConnection,
+    id: u32,
+    width: u16,
+    height: u16,
+    toast: [u16; 4],
+) -> anyhow::Result<()> {
+    if toast[2] == 0 || toast[3] == 0 {
+        x11.shape_mask(SO::SET, SK::BOUNDING, id, 0, 0, x11rb::NONE)?
+            .check()?;
+    } else {
+        x11.shape_rectangles(
+            SO::SET,
+            SK::BOUNDING,
+            ClipOrdering::UNSORTED,
+            id,
+            0,
+            0,
+            &around_toast(width, height, toast),
+        )?
+        .check()?;
+    }
+    Ok(())
 }
 
 fn around_toast(width: u16, height: u16, [x, y, w, h]: [u16; 4]) -> [XRect; 4] {
@@ -822,6 +863,130 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlapping_downloads_keep_the_active_status() {
+        let mut downloads = HashMap::from([(1, "photo.jpg".into()), (2, "photo.jpg".into())]);
+        assert_eq!(
+            active_download_status(&downloads).as_deref(),
+            Some("Downloading 2 files…")
+        );
+        downloads.remove(&3); // A failed download may never have started.
+        assert_eq!(
+            active_download_status(&downloads).as_deref(),
+            Some("Downloading 2 files…")
+        );
+        downloads.remove(&2);
+        assert_eq!(
+            active_download_status(&downloads).as_deref(),
+            Some("Downloading photo.jpg…")
+        );
+        downloads.remove(&1);
+        assert_eq!(active_download_status(&downloads), None);
+    }
+
+    #[test]
+    #[ignore = "requires Xvfb and xdotool; run by scripts/check.sh"]
+    fn native_child_passes_toast_clicks_to_slint() -> anyhow::Result<()> {
+        use slint::winit_030::winit::{
+            event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11,
+        };
+        use x11rb::protocol::xproto::{CreateWindowAux, EventMask, WindowClass};
+
+        ensure!(
+            std::env::var_os("LASSO_TEST_XVFB").is_some(),
+            "run under scripts/check.sh"
+        );
+        let mut builder = EventLoop::with_user_event();
+        builder.with_any_thread(true).with_x11();
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name("software".into())
+            .with_winit_event_loop_builder(builder)
+            .select()?;
+        let ui = MainWindow::new()?;
+        ui.set_whatsapp_enabled(true);
+        ui.set_device_transfers(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::ui::Transfer::default(),
+        ])));
+        ui.invoke_open_whatsapp();
+        ui.set_web_download_ready(true);
+        ui.set_web_download_status("Saved to Downloads: photo.jpg".into());
+        ui.show()?;
+        let pump = || -> anyhow::Result<()> {
+            Timer::single_shot(Duration::from_millis(50), || {
+                slint::quit_event_loop().unwrap()
+            });
+            slint::run_event_loop_until_quit()?;
+            Ok(())
+        };
+        pump()?;
+
+        let panel = (super::super::whatsapp::CHAT.panel)(&ui);
+        let parent = parent_window(&ui)?;
+        let (x11, screen) = x11rb::connect(None)?;
+        let root = x11.setup().roots[screen].root;
+        let child = x11.generate_id()?;
+        x11.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            child,
+            parent,
+            panel.x,
+            panel.y,
+            panel.width,
+            panel.height,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new().event_mask(EventMask::BUTTON_PRESS),
+        )?
+        .check()?;
+        x11.map_window(child)?.check()?;
+        set_toast_cutout(&x11, child, panel.width, panel.height, panel.toast)?;
+        let [x, y, w, h] = panel.toast;
+        assert!(w > 140 && h > 0);
+        let click = |x: u16, y: u16| -> anyhow::Result<()> {
+            let point = x11
+                .translate_coordinates(child, root, i16::try_from(x)?, i16::try_from(y)?)?
+                .reply()?;
+            let output = Command::new("xdotool")
+                .args([
+                    "mousemove",
+                    &point.dst_x.to_string(),
+                    &point.dst_y.to_string(),
+                    "click",
+                    "1",
+                ])
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "xdotool: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(())
+        };
+        click(x + w / 2, y + h + 10)?;
+        assert!(
+            matches!(x11.poll_for_event()?, Some(x11rb::protocol::Event::ButtonPress(event)) if event.event == child)
+        );
+        click(x + w - 26, y + h / 2)?;
+        pump()?;
+        assert!(ui.get_web_download_status().is_empty());
+
+        set_toast_cutout(&x11, child, panel.width, panel.height, [0; 4])?;
+        click(x + w / 2, y + h / 2)?;
+        assert!(
+            matches!(x11.poll_for_event()?, Some(x11rb::protocol::Event::ButtonPress(event)) if event.event == child)
+        );
+
+        ui.set_web_download_status("Saved to Downloads: photo.jpg".into());
+        set_toast_cutout(&x11, child, panel.width, panel.height, panel.toast)?;
+        click(x + w - 100, y + h / 2)?;
+        pump()?;
+        assert_eq!(ui.get_selected_section(), 2);
+        assert!(ui.get_web_download_status().is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn only_the_configured_chat_origin_can_navigate_inside_lasso() {
         let site = super::super::whatsapp::SITE;
         site.validate_origin().unwrap();
@@ -912,7 +1077,10 @@ mod tests {
         write_frame(&mut wire, &notice).unwrap();
         write_frame(&mut wire, &WorkerEvent::Window(42)).unwrap();
         write_frame(&mut wire, &WorkerEvent::LoadFailed).unwrap();
-        let started = WorkerEvent::AttachmentStarted("photo.jpg".into());
+        let started = WorkerEvent::AttachmentStarted {
+            id: 1,
+            filename: "photo.jpg".into(),
+        };
         write_frame(&mut wire, &started).unwrap();
         let attachment = WorkerEvent::Attachment {
             id: 1,

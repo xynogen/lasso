@@ -83,7 +83,10 @@ pub(super) fn bind(context: &webkit2gtk::WebContext, site: Site, events: Rc<RefC
                     let uri = gio::File::for_path(file.partial()).uri();
                     if let Err(error) = write_frame(
                         &mut *started_events.borrow_mut(),
-                        &WorkerEvent::AttachmentStarted(file.name.clone()),
+                        &WorkerEvent::AttachmentStarted {
+                            id,
+                            filename: file.name.clone(),
+                        },
                     ) {
                         tracing::warn!(%error, "could not report attachment start");
                     }

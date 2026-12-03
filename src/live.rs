@@ -201,15 +201,19 @@ pub fn bind_web_chats(ui: &MainWindow) -> Vec<slint::Timer> {
 }
 
 #[cfg(target_os = "linux")]
-fn show_local_transfer(ui: &MainWindow, transfer: kdeconnect_core::filetransfer::TransferInfo) {
+fn show_local_transfer(
+    ui: &MainWindow,
+    transfer: kdeconnect_core::filetransfer::TransferInfo,
+    active: Option<String>,
+) {
     use kdeconnect_core::filetransfer::TransferState;
     let status = match &transfer.state {
         TransferState::Completed => format!("Saved to Downloads: {}", transfer.filename),
         TransferState::Failed(error) => format!("Download failed: {error}"),
         _ => return,
     };
-    ui.set_web_download_status(status.into());
-    ui.set_web_download_ready(true);
+    ui.set_web_download_ready(active.is_none());
+    ui.set_web_download_status(active.unwrap_or(status).into());
     with_shared(|shared| {
         let changed = shared
             .state

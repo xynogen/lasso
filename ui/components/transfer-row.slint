@@ -26,7 +26,7 @@ export component TransferRow inherits HorizontalLayout {
         spacing: 4px;
         alignment: center;
         Heading { text: item.name; overflow: elide; }
-        if !item.done: Rectangle {
+        if item.running && item.progress-known: Rectangle {
             height: 4px;
             border-radius: 2px;
             background: Theme.line;
@@ -56,9 +56,9 @@ export component TransferRow inherits HorizontalLayout {
         accessible-role: image;
         accessible-label: "Done";
     }
-    if !item.done: Caption {
+    if item.running && item.progress-known: Caption {
         width: 36px;
-        text: item.running ? round(item.progress * 100) + "%" : "";
+        text: round(item.progress * 100) + "%";
         font-size: 12px;
         horizontal-alignment: right;
         vertical-alignment: center;
