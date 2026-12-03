@@ -22,6 +22,10 @@ use kdeconnect_core::{
 pub(crate) const WHATSAPP_WEB_NOTICE: &str = "lasso-whatsapp-web:";
 pub(crate) const DOWNLOAD_NOTICE: &str = "lasso-download:";
 
+pub(crate) fn is_whatsapp_web_notice(id: Option<&str>) -> bool {
+    id.is_some_and(|id| id.starts_with(WHATSAPP_WEB_NOTICE))
+}
+
 #[derive(Debug, Default)]
 pub struct AppState {
     /// Paired devices first, then nearby ones; ordered by name within a group.

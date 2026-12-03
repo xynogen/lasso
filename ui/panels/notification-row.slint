@@ -102,18 +102,13 @@ export component NotificationRow inherits SwipeGestureHandler {
                     if root.notice.time != "": Caption { text: root.notice.time; vertical-alignment: center; horizontal-stretch: 0; }
                     Rectangle { horizontal-stretch: 1; }
                     // Quiet: swipe is the main way, the button keeps it reachable by mouse and keyboard.
-                    // A text-high box lets the button hang over the row, so it adds no gap under the name.
-                    if root.notice.clearable: Rectangle {
-                        width: dismiss.width;
-                        height: 20px;
-                        dismiss := IconButton {
-                            y: (parent.height - self.height) / 2;
-                            label: "Dismiss " + root.notice.title;
-                            icon: IconSet.X;
-                            size: 14px;
-                            tint: Theme.fg2;
-                            clicked => { root.leave(root.width); }
-                        }
+                    if root.notice.clearable: IconButton {
+                        label: "Dismiss " + root.notice.title;
+                        icon: IconSet.X;
+                        size: 14px;
+                        tint: Theme.fg2;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.leave(root.width); }
                     }
                 }
                 // Chat apps: bubbles, the phone owner's replies on the right, like the chat itself.
@@ -189,7 +184,7 @@ export component NotificationRow inherits SwipeGestureHandler {
                     init => { self.opacity = 1; }
                     animate opacity { duration: Theme.smooth; easing: ease-out; }
                     Field { hint: "Reply…"; label: "Reply to " + root.notice.title; text <=> root.reply; }
-                    TextButton { icon: IconSet.X; text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.replying = ""; } }
+                    IconButton { icon: IconSet.X; label: "Cancel reply"; y: (parent.height - self.height) / 2; clicked => { root.replying = ""; } }
                     TextButton { icon: IconSet.Send; text: "Send"; tone: ButtonTone.primary; enabled: root.reply != ""; clicked => { root.reply-to-notice(root.notice.reply-id, root.reply); root.replying = ""; } }
                 }
             }

@@ -1,5 +1,5 @@
 import { IconSet } from "@lucide";
-import { ButtonTone, TextButton } from "buttons.slint";
+import { IconButton } from "buttons.slint";
 import { Caption, Card } from "primitives.slint";
 import { Theme } from "../theme.slint";
 
@@ -20,11 +20,10 @@ export component Toast inherits Card {
         spacing: 8px;
         Caption { text: root.message; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
         @children
-        TextButton {
+        IconButton {
             icon: IconSet.X;
-            text: "Close";
-            tone: ButtonTone.quiet;
-            accessible-label: "Dismiss message";
+            label: "Dismiss message";
+            y: (parent.height - self.height) / 2;
             clicked => { root.dismiss(); }
         }
     }

@@ -50,10 +50,7 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
         // The WhatsApp entry counts the web notices Home shows, not the hidden duplicates.
         let web = list
             .iter()
-            .filter(|n| {
-                n.id.as_deref()
-                    .is_some_and(|id| id.starts_with(state::WHATSAPP_WEB_NOTICE))
-            })
+            .filter(|n| state::is_whatsapp_web_notice(n.id.as_deref()))
             .count();
         ui.set_whatsapp_badge(i32::try_from(web).unwrap_or(i32::MAX));
         let downloads = list
@@ -105,11 +102,11 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
                     .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok()),
                 now,
             );
-            // ponytail: matched by name, so a file the phone shared with the same name counts too.
-            let transfer = state
-                .transfers
-                .iter()
-                .find(|t| !e.is_dir && t.device_id == device.id && t.filename == e.name);
+            let transfer = state.transfers.iter().find(|t| {
+                !e.is_dir
+                    && t.device_id == device.id
+                    && t.phone_source_path.as_deref() == Some(e.path.as_str())
+            });
             let (progress, saved, detail) = match transfer {
                 Some(t) if t.state == TransferState::Transferring => {
                     let row = transfer_row(t);

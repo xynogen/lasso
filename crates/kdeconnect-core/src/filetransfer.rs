@@ -114,6 +114,8 @@ pub struct TransferInfo {
     /// Local path: the source file for uploads, the saved file for downloads
     /// (set once it is published).
     pub path: String,
+    /// Full remote path for downloads initiated from the phone browser.
+    pub phone_source_path: Option<String>,
     pub state: TransferState,
 }
 
@@ -150,6 +152,7 @@ impl FileTransfer {
         filename: &str,
         direction: TransferDirection,
         total_bytes: u64,
+        phone_source_path: Option<&str>,
         events: mpsc::UnboundedSender<ConnectionEvent>,
         transfers: &Transfers,
     ) -> Self {
@@ -165,6 +168,7 @@ impl FileTransfer {
                 bytes_transferred: 0,
                 total_bytes,
                 path: String::new(),
+                phone_source_path: phone_source_path.map(str::to_owned),
                 state: TransferState::Transferring,
             },
             events,
@@ -284,6 +288,7 @@ mod tests {
             "same.txt",
             TransferDirection::Download,
             4,
+            Some("/DCIM/same.txt"),
             events.clone(),
             &transfers,
         );
@@ -292,10 +297,15 @@ mod tests {
             "same.txt",
             TransferDirection::Upload,
             3,
+            None,
             events,
             &transfers,
         );
         assert_ne!(first.progress.transfer_id, second.progress.transfer_id);
+        let ConnectionEvent::FileTransferProgress(started) = received.try_recv().unwrap() else {
+            panic!("expected initial transfer progress")
+        };
+        assert_eq!(started.phone_source_path.as_deref(), Some("/DCIM/same.txt"));
         let partial = copy_payload(&b"abc"[..], &mut Vec::new(), Some(4), Some(&mut first)).await;
         first.finish(&partial);
         let complete = copy_payload(&b"abc"[..], &mut Vec::new(), Some(3), Some(&mut second)).await;
@@ -311,6 +321,7 @@ mod tests {
         assert_eq!(finished.len(), 2);
         assert_eq!(finished[0].device_id, "device-a");
         assert_eq!(finished[0].filename, "same.txt");
+        assert_eq!(finished[0].phone_source_path, started.phone_source_path);
         assert_eq!(finished[0].bytes_transferred, 3);
         assert!(matches!(&finished[0].state, TransferState::Failed(error) if !error.is_empty()));
         assert_eq!(finished[0].direction, TransferDirection::Download);
@@ -328,6 +339,7 @@ mod tests {
             "big.bin",
             TransferDirection::Upload,
             10,
+            None,
             events,
             &transfers,
         );

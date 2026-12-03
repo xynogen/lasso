@@ -55,6 +55,7 @@ fn finished_downloads_show_an_open_files_action() -> TestResult {
             bytes_transferred: 10,
             total_bytes: 10,
             path: String::new(),
+            phone_source_path: None,
         })
     };
     for (id, direction, outcome) in [
@@ -196,6 +197,65 @@ fn the_phone_folder_reaches_the_window() -> TestResult {
         1,
         "the roots show the phone's name only"
     );
+    Ok(())
+}
+
+#[test]
+fn phone_browser_matches_downloads_by_device_and_path() -> TestResult {
+    use kdeconnect_core::plugins::sftp::Entry;
+    let ui = headless_window()?;
+    let mut state = phone_state();
+    state.open_folder("p", Vec::new());
+    state.storage.as_mut().unwrap().entries = vec![Entry {
+        name: "photo.jpg".into(),
+        path: "/DCIM/photo.jpg".into(),
+        is_dir: false,
+        size: 10,
+        modified: None,
+    }];
+    live::refresh(&ui, &state, &Changed::all());
+    let row = || ui.get_phone_folder().files.row_data(0).unwrap();
+    for (id, device, source, local, expected) in [
+        (
+            "other-folder",
+            "p",
+            Some("/Pictures/photo.jpg"),
+            "/downloads/other.jpg",
+            "",
+        ),
+        (
+            "other-phone",
+            "q",
+            Some("/DCIM/photo.jpg"),
+            "/downloads/other-phone.jpg",
+            "",
+        ),
+        ("shared", "p", None, "/downloads/shared.jpg", ""),
+        (
+            "browsed",
+            "p",
+            Some("/DCIM/photo.jpg"),
+            "/downloads/photo.jpg",
+            "/downloads/photo.jpg",
+        ),
+    ] {
+        apply_and_refresh(
+            &ui,
+            &mut state,
+            ConnectionEvent::FileTransferProgress(TransferInfo {
+                transfer_id: id.into(),
+                device_id: device.into(),
+                filename: "photo.jpg".into(),
+                direction: TransferDirection::Download,
+                bytes_transferred: 10,
+                total_bytes: 10,
+                path: local.into(),
+                phone_source_path: source.map(str::to_owned),
+                state: TransferState::Completed,
+            }),
+        );
+        assert_eq!(row().saved, expected, "{id}");
+    }
     Ok(())
 }
 

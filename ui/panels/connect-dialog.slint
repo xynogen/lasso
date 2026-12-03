@@ -2,7 +2,7 @@ import { ScrollView, Spinner } from "std-widgets.slint";
 import { IconSet, Icon as LucideIcon } from "@lucide";
 import { Theme } from "../theme.slint";
 import { Caption, Heading, Icon } from "../components/primitives.slint";
-import { ButtonTone, TextButton } from "../components/buttons.slint";
+import { ButtonTone, IconButton, TextButton } from "../components/buttons.slint";
 import { Field } from "../components/field.slint";
 import { Nearby } from "../models.slint";
 
@@ -41,7 +41,7 @@ export component ConnectDialog inherits Rectangle {
             HorizontalLayout {
                 vertical-stretch: 0;
                 Heading { text: "Connect a Device"; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; }
-                TextButton { icon: IconSet.X; text: "Close"; tone: ButtonTone.quiet; clicked => { root.close(); } }
+                IconButton { icon: IconSet.X; label: "Close connect dialog"; y: (parent.height - self.height) / 2; clicked => { root.close(); } }
             }
             HorizontalLayout {
                 vertical-stretch: 0;

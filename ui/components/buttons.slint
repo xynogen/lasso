@@ -35,15 +35,15 @@ export component Pressable inherits Rectangle {
             reject
         }
     }
-    // Drawn outside the shape so it stays visible on accent fills.
+    // Keep keyboard focus visible inside clipped rows and cards.
     if fs.has-focus: Rectangle {
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        border-radius: root.border-radius + 3px;
+        x: 1px;
+        y: 1px;
+        width: max(0px, root.width - 2px);
+        height: max(0px, root.height - 2px);
+        border-radius: max(0px, root.border-radius - 1px);
         border-width: 2px;
-        border-color: Theme.accent-fg;
+        border-color: Theme.fg;
         opacity: 0;
         init => { self.opacity = 1; }
         animate opacity { duration: Theme.quick; }
@@ -172,7 +172,7 @@ export component IconButton inherits Pressable {
     width: root.size + 16px;
     height: root.size + 16px;
     border-radius: Theme.button-radius;
-    background: self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
+    background: !self.enabled ? transparent : self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
     animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: label;

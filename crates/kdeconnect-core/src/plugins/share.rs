@@ -74,6 +74,7 @@ impl ShareRequest {
                     &f.filename,
                     TransferDirection::Download,
                     payload_size.unwrap_or(0),
+                    None,
                     events.clone(),
                     transfers,
                 );

@@ -147,6 +147,7 @@ export component MainWindow inherits Window {
         root.transfer-history-only = true;
         root.selected-section = 2;
     }
+    public function open-whatsapp() { root.selected-section = 4; }
     changed selected-device => { root.preview-feedback = ""; root.selection-changed(); }
     changed selected-section => {
         root.preview-feedback = "";
@@ -200,6 +201,7 @@ export component MainWindow inherits Window {
             tablet: root.tablet;
             selected-device <=> root.selected-device;
             selected-section <=> root.selected-section;
+            open-whatsapp => { root.open-whatsapp(); }
             action(kind) => {
                 root.action(kind);
                 if kind == DeviceAction.unpair && !root.live { root.preview-feedback = "Unpairing is not connected in this preview."; }

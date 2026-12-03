@@ -482,6 +482,7 @@ impl KdeConnectCore {
                     name,
                     TransferDirection::Download,
                     0,
+                    Some(&path),
                     self.conn_tx.clone(),
                     &self.plugin_registry.transfers,
                 );
@@ -554,6 +555,7 @@ impl KdeConnectCore {
                                     &request.filename,
                                     TransferDirection::Upload,
                                     0,
+                                    None,
                                     self.conn_tx.clone(),
                                     &self.plugin_registry.transfers,
                                 )
@@ -566,6 +568,7 @@ impl KdeConnectCore {
                             &request.filename,
                             TransferDirection::Upload,
                             file.size,
+                            None,
                             self.conn_tx.clone(),
                             &self.plugin_registry.transfers,
                         );
@@ -591,6 +594,7 @@ impl KdeConnectCore {
                             filename,
                             TransferDirection::Upload,
                             0,
+                            None,
                             self.conn_tx.clone(),
                             &self.plugin_registry.transfers,
                         )

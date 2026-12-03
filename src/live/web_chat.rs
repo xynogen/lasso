@@ -498,6 +498,7 @@ fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyho
                             bytes_transferred: bytes,
                             total_bytes: bytes,
                             path,
+                            phone_source_path: None,
                             state,
                         };
                         if ui

@@ -40,9 +40,7 @@ impl AppState {
         phone
             .iter()
             .chain(self.pc_notifications.iter().filter(|web| {
-                !web.id
-                    .as_deref()
-                    .is_some_and(|id| id.starts_with(super::WHATSAPP_WEB_NOTICE))
+                !super::is_whatsapp_web_notice(web.id.as_deref())
                     || !phone.iter().any(|n| whatsapp_duplicate(n, web))
             }))
             .cloned()

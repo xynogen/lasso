@@ -166,10 +166,10 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
             }
             return;
         }
-        if id.starts_with(state::WHATSAPP_WEB_NOTICE) {
+        if state::is_whatsapp_web_notice(Some(id.as_str())) {
             // Opening the chat handles the notice, so it leaves Home like on a phone.
             if let Some(ui) = weak.upgrade() {
-                ui.set_selected_section(4);
+                ui.invoke_open_whatsapp();
                 ui.invoke_dismiss_notice(id);
             }
             return;
@@ -296,11 +296,7 @@ fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::P
         reply_id: n.request_reply_id.clone().unwrap_or_default().into(),
         clearable: n.is_clearable.unwrap_or(false),
         // The pane shows one action button: the first one the app offers.
-        action: if n
-            .id
-            .as_deref()
-            .is_some_and(|id| id.starts_with(state::WHATSAPP_WEB_NOTICE))
-        {
+        action: if state::is_whatsapp_web_notice(n.id.as_deref()) {
             "Open".into()
         } else {
             n.actions

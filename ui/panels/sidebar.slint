@@ -29,6 +29,7 @@ export component Sidebar inherits Rectangle {
     in-out property <int> selected-section;
     callback action(DeviceAction);
     callback connect-device();
+    callback open-whatsapp();
     // True while the sidebar lists every device to switch between.
     property <bool> picking-device;
     // True while the sidebar asks to confirm unpairing the selected device.
@@ -186,7 +187,7 @@ export component Sidebar inherits Rectangle {
                 icon-image: @image-url("../icons/whatsapp.svg");
                 badge: root.whatsapp-badge;
                 selected: root.selected-section == 4;
-                clicked => { root.selected-section = 4; }
+                clicked => { root.open-whatsapp(); }
             }
         }
         Rectangle { vertical-stretch: 1; }
@@ -206,7 +207,7 @@ export component Sidebar inherits Rectangle {
             Caption { text: "Unpair " + root.device.name + "? It must pair again to connect."; wrap: word-wrap; horizontal-alignment: center; }
             HorizontalLayout {
                 spacing: 8px;
-                TextButton { horizontal-stretch: 1; icon: IconSet.X; text: "Cancel"; tone: ButtonTone.quiet; clicked => { root.confirm-unpair = false; } }
+                IconButton { icon: IconSet.X; label: "Cancel unpairing"; y: (parent.height - self.height) / 2; clicked => { root.confirm-unpair = false; } }
                 TextButton {
                     horizontal-stretch: 1;
                     icon: IconSet.Unlink;
