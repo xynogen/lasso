@@ -1,4 +1,7 @@
-use kdeconnect_core::{event::AppEvent, plugins::notification::Notification};
+use kdeconnect_core::{
+    event::{AppEvent, ConnectionEvent},
+    plugins::notification::Notification,
+};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -7,6 +10,153 @@ use crate::{
 };
 
 use super::{Engine, selected_id, send, update, with_shared};
+
+fn phone_popup(notice: &Notification) -> Option<&str> {
+    if notice.is_cancel == Some(true) || notice.silent == Some(true) {
+        return None;
+    }
+    notice.title.as_deref()
+}
+
+pub(super) fn desktop_popup(event: &ConnectionEvent, engine: &Engine) {
+    match event {
+        ConnectionEvent::Notification((_, notice)) => {
+            let Some(title) = phone_popup(notice) else {
+                return;
+            };
+            let title = title.to_owned();
+            let app = notice.app_name.clone().unwrap_or_default();
+            let body = notice.text.clone().unwrap_or_default();
+            let image = notice.icon_path.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(error) = show_phone_popup(&app, &title, &body, image.as_deref()) {
+                    tracing::warn!(%error, "could not show phone notification");
+                }
+            });
+        }
+        ConnectionEvent::PingReceived(device, ping) => {
+            let engine = engine.clone();
+            let device = device.clone();
+            let message = ping.message.clone().unwrap_or_else(|| "Ping!".into());
+            tokio::task::spawn_blocking(move || {
+                let mut notice = toast();
+                notice.summary("KDE Connect").body(&message);
+                #[cfg(target_os = "linux")]
+                notice
+                    .action("clicked", "Click to reply")
+                    .hint(notify_rust::Hint::Resident(true));
+                match notice.show() {
+                    #[cfg(target_os = "linux")]
+                    Ok(handle) => handle.wait_for_action(|action| {
+                        if action == "clicked" {
+                            send(&engine, AppEvent::Ping((device, "Pong!".into())));
+                        }
+                    }),
+                    #[cfg(not(target_os = "linux"))]
+                    Ok(_) => {
+                        let _ = (engine, device);
+                    }
+                    Err(error) => tracing::warn!(%error, "could not show phone ping"),
+                }
+            });
+        }
+        ConnectionEvent::TelephonyReceived(_, device, call) if call.is_cancel != Some(true) => {
+            let caller = call
+                .contact_name
+                .as_deref()
+                .or(call.phone_number.as_deref())
+                .unwrap_or(device);
+            let title = match call.event.as_deref() {
+                Some("ringing") => format!("Incoming call from {caller}"),
+                Some("talking") => format!("Call in progress with {caller}"),
+                Some("missedCall") => format!("Missed call from {caller}"),
+                _ => return,
+            };
+            let body = format!("Device: {device}");
+            let thumbnail = call.phone_thumbnail.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut notice = toast();
+                notice
+                    .appname("KDE Connect")
+                    .summary(&title)
+                    .body(&body)
+                    .timeout(notify_rust::Timeout::Milliseconds(10_000))
+                    .icon("call-start-symbolic");
+                let thumbnail = thumbnail
+                    .as_deref()
+                    .and_then(kdeconnect_core::contacts::decode_photo)
+                    .and_then(|bytes| {
+                        use std::io::Write;
+                        let mut file = tempfile::Builder::new().suffix(".jpg").tempfile().ok()?;
+                        file.write_all(&bytes).ok()?;
+                        Some(file)
+                    });
+                if let Some(file) = &thumbnail {
+                    notice.image_path(&file.path().to_string_lossy());
+                }
+                if let Err(error) = notice.show() {
+                    tracing::warn!(%error, "could not show phone call");
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+fn toast() -> notify_rust::Notification {
+    #[allow(unused_mut)]
+    let mut notice = notify_rust::Notification::new();
+    #[cfg(target_os = "linux")]
+    notice.hint(notify_rust::Hint::CustomInt(
+        crate::platform::LASSO_TOAST_HINT.into(),
+        1,
+    ));
+    #[cfg(windows)]
+    notice.app_id(windows_app_id());
+    notice
+}
+
+#[cfg(not(windows))]
+fn show_phone_popup(app: &str, title: &str, body: &str, image: Option<&str>) -> anyhow::Result<()> {
+    let mut notice = toast();
+    notice.appname(app).summary(title).body(body);
+    if let Some(path) = image {
+        notice.image_path(path);
+    }
+    notice.show()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn show_phone_popup(app: &str, title: &str, body: &str, image: Option<&str>) -> anyhow::Result<()> {
+    use tauri_winrt_notification::{IconCrop, Toast};
+    let mut notice = Toast::new(windows_app_id())
+        .title(title)
+        .text1(body)
+        .text2(app);
+    if let Some(path) = image {
+        notice = notice.icon(std::path::Path::new(path), IconCrop::Circular, app);
+    }
+    notice.show().map_err(|error| anyhow::anyhow!("{error:?}"))
+}
+
+#[cfg(windows)]
+fn windows_app_id() -> &'static str {
+    use std::os::windows::process::CommandExt as _;
+    const APP_ID: &str = "Lasso";
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{APP_ID}");
+        let status = std::process::Command::new("reg")
+            .args(["add", &key, "/v", "DisplayName", "/d", APP_ID, "/f"])
+            .creation_flags(0x0800_0000)
+            .output();
+        if !status.is_ok_and(|output| output.status.success()) {
+            tracing::warn!("cannot register the notification app ID");
+        }
+    });
+    APP_ID
+}
 
 pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
     let weak = ui.as_weak();
@@ -389,6 +539,19 @@ fn notice_lines(n: &kdeconnect_core::plugins::notification::Notification) -> Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_titled_non_silent_posts_get_desktop_popups() {
+        let mut notice = super::Notification::default();
+        assert_eq!(super::phone_popup(&notice), None);
+        notice.title = Some("Message".into());
+        assert_eq!(super::phone_popup(&notice), Some("Message"));
+        notice.silent = Some(true);
+        assert_eq!(super::phone_popup(&notice), None);
+        notice.silent = Some(false);
+        notice.is_cancel = Some(true);
+        assert_eq!(super::phone_popup(&notice), None);
+    }
+
     #[test]
     fn sync_rows_keeps_matching_rows() {
         use slint::{Model, ModelRc, VecModel};

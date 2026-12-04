@@ -46,13 +46,22 @@ impl Media {
     }
 }
 
+pub(crate) fn media_cache_dir() -> std::path::PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("kdeconnect")
+}
+
 impl AppState {
     pub(super) fn update_player(&mut self, id: DeviceId, player: MprisPlayer) {
-        self.update_player_with_cache(
-            id,
-            player,
-            kdeconnect_core::plugins::mpris::cached_album_art,
-        );
+        self.update_player_with_cache(id, player, |device, player, url| {
+            kdeconnect_core::plugins::mpris::cached_album_art(
+                &media_cache_dir(),
+                device,
+                player,
+                url,
+            )
+        });
     }
 
     /// `cached_art` finds a finished download; tests pass a fake cache.

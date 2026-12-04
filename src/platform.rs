@@ -8,6 +8,8 @@ use std::sync::Arc;
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::LASSO_TOAST_HINT;
 
 /// File dialog and file manager.
 pub trait Desktop: Send + Sync {

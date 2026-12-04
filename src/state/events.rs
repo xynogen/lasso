@@ -198,6 +198,29 @@ impl AppState {
                 self.transfers.truncate(20);
                 changed.transfers = true;
             }
+            ConnectionEvent::SharedTextReceived(_, ref content)
+            | ConnectionEvent::SharedUrlReceived(_, ref content) => {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static NEXT_SHARE: AtomicU64 = AtomicU64::new(0);
+                let serial = NEXT_SHARE.fetch_add(1, Ordering::Relaxed);
+                let title = if matches!(event, ConnectionEvent::SharedUrlReceived(..)) {
+                    "Link received from phone"
+                } else {
+                    "Text received from phone"
+                };
+                // A phone-supplied URL is data, not a request to launch a desktop app.
+                changed.notifications = self
+                    .add_pc_notification(Notification {
+                        id: Some(format!("share-{serial}")),
+                        app_name: Some("Files".into()),
+                        title: Some(title.into()),
+                        text: Some(content.clone()),
+                        time: Some(super::now_ms().to_string()),
+                        is_clearable: Some(true),
+                        ..Default::default()
+                    })
+                    .notifications;
+            }
             ConnectionEvent::Notification((id, notification)) => {
                 if !self
                     .devices
@@ -273,7 +296,7 @@ mod tests {
     use super::*;
     use kdeconnect_core::{
         device::{Device, DeviceId},
-        plugins::notification::{Notification, icon_cache_path},
+        plugins::notification::Notification,
         trust::TrustedDevice,
     };
 
@@ -299,6 +322,27 @@ mod tests {
                 charging: false,
             },
         ))
+    }
+
+    #[test]
+    fn phone_shares_are_separate_dismissible_notices() {
+        let mut state = AppState::with_trusted(vec![]);
+        let device = DeviceId(PHONE.into());
+        let content = "https://example.org/";
+        for event in [
+            ConnectionEvent::SharedTextReceived(device.clone(), content.into()),
+            ConnectionEvent::SharedUrlReceived(device, content.into()),
+        ] {
+            assert!(state.apply(event).notifications);
+        }
+        let [link, text] = state.pc_notifications.as_slice() else {
+            panic!("expected one notice per share");
+        };
+        assert_eq!(link.title.as_deref(), Some("Link received from phone"));
+        assert_eq!(text.title.as_deref(), Some("Text received from phone"));
+        assert_eq!(link.text.as_deref(), Some(content));
+        assert_ne!(link.id, text.id);
+        assert_eq!(link.is_clearable, Some(true));
     }
 
     #[test]
@@ -338,11 +382,6 @@ mod tests {
     #[test]
     fn notification_icons_attach_only_to_rows_still_on_the_phone() {
         let id = DeviceId(PHONE.into());
-        assert!(icon_cache_path(&id, "0A1b2C").is_some());
-        for bad in ["", "../x", "a/b", "zz", &"a".repeat(65)] {
-            assert!(icon_cache_path(&id, bad).is_none(), "{bad}");
-        }
-
         let notification = |cancel| Notification {
             id: Some("wa:1".into()),
             is_cancel: Some(cancel),

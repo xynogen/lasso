@@ -10,6 +10,7 @@ mod messages;
 pub use devices::DeviceView;
 pub use format::{file_uri_to_path, human_size, now_ms, parse_address, relative_time};
 pub use media::Media;
+pub(crate) use media::media_cache_dir;
 pub use messages::{History, HistoryAction, HistoryRequest, SMS_INBOX, SMS_PAGE, phone_key};
 
 use std::collections::{BTreeMap, HashMap};

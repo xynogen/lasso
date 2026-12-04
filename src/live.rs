@@ -8,11 +8,15 @@ mod art;
 mod bar;
 mod callbacks;
 mod clipboard;
+#[cfg(target_os = "linux")]
+mod desktop_mpris;
 mod local_media;
 mod messages;
 mod models;
 mod notifications;
 mod pc_notifications;
+#[cfg(target_os = "linux")]
+mod system_volume;
 #[cfg(target_os = "linux")]
 mod web_chat;
 #[cfg(target_os = "linux")]
@@ -104,7 +108,14 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
                 }
             };
             runtime.block_on(async move {
-                let (mut core, mut events) = match KdeConnectCore::new(trust).await {
+                let paths = kdeconnect_core::ReceivePaths {
+                    downloads: dirs::download_dir().unwrap_or_else(std::env::temp_dir),
+                    cache: crate::state::media_cache_dir(),
+                    data: dirs::data_local_dir()
+                        .unwrap_or_else(std::env::temp_dir)
+                        .join("kdeconnect"),
+                };
+                let (mut core, mut events) = match KdeConnectCore::new(trust, paths).await {
                     Ok(started) => started,
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -114,18 +125,59 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
                 let engine = core.take_events();
                 clipboard.watch(engine.clone());
                 let _ = engine.send(AppEvent::Broadcasting);
-                let _ = ready_tx.send(Ok(engine));
+                let _ = ready_tx.send(Ok(engine.clone()));
                 let incoming = clipboard::incoming(move |text| {
                     incoming_clipboard.write_from_phone(text);
                 });
                 let forward = async move {
+                    #[cfg(target_os = "linux")]
+                    let mut volume_workers = std::collections::HashMap::new();
+                    #[cfg(target_os = "linux")]
+                    let (media_events, covers, calls) = {
+                        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                        desktop_mpris::expose_phone_mpris(rx, engine.clone());
+                        let covers = desktop_mpris::ArtUrls::default();
+                        let calls = desktop_mpris::monitor_mpris(engine.clone(), covers.clone());
+                        (tx, covers, calls)
+                    };
                     while let Some(event) = events.recv().await {
+                        #[cfg(target_os = "linux")]
+                        system_volume::handle_event(&mut volume_workers, &event, &engine);
+                        #[cfg(target_os = "linux")]
+                        {
+                            desktop_mpris::handle_event(&event, &engine, &covers, &calls).await;
+                            if matches!(
+                                event,
+                                ConnectionEvent::Mpris(_) | ConnectionEvent::Disconnected(_)
+                            ) {
+                                let _ = media_events.send(event.clone());
+                            }
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        if let ConnectionEvent::MprisRequested(device, request) = &event
+                            && request.request_player_list == Some(true)
+                        {
+                            use kdeconnect_core::{PacketType, plugins::mpris::Mpris};
+                            let packet = ProtocolPacket::from_body(
+                                PacketType::Mpris,
+                                &Mpris::List {
+                                    player_list: vec![],
+                                    supports_album_art_payload: true,
+                                },
+                            );
+                            let _ = engine.send(AppEvent::SendPacket(device.clone(), packet));
+                        }
                         if let ConnectionEvent::ClipboardReceived(content) = event {
                             if !content.is_empty() && incoming.send(Some(content)).is_err() {
                                 tracing::warn!("clipboard worker stopped");
                             }
                             continue;
                         }
+                        if let ConnectionEvent::LocalCommandRequested(command) = event {
+                            callbacks::run_local_command(command);
+                            continue;
+                        }
+                        notifications::desktop_popup(&event, &engine);
                         let ui = ui_weak.clone();
                         let tray = tray_weak.clone();
                         // One UI update per event, on the UI thread. Posted closures run

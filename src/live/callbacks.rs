@@ -21,6 +21,28 @@ use crate::{
 use super::{Engine, packet, refresh, selected_id, send, update, with_shared};
 use super::{messages::bind_messages, notifications::bind_notifications};
 
+pub(super) fn run_local_command(cmd: kdeconnect_core::plugins::run_command::LocalCommand) {
+    tokio::task::spawn_blocking(move || {
+        tracing::info!("[runcommand] running {}", cmd.name);
+        let result = if std::env::var_os("FLATPAK_ID").is_some() {
+            std::process::Command::new("flatpak-spawn")
+                .args(["--host", "sh", "-c", &cmd.command])
+                .spawn()
+        } else if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", &cmd.command])
+                .spawn()
+        } else {
+            std::process::Command::new("sh")
+                .args(["-c", &cmd.command])
+                .spawn()
+        };
+        if let Err(e) = result {
+            tracing::warn!("[runcommand] failed to start {}: {e}", cmd.name);
+        }
+    });
+}
+
 fn device_action(
     engine: &Engine,
     desktop: &Arc<dyn Desktop>,

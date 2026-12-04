@@ -3,9 +3,6 @@ use tokio::sync::mpsc;
 
 use crate::event::ConnectionEvent;
 
-/// D-Bus hint marking Lasso-generated desktop notifications.
-pub const LASSO_TOAST_HINT: &str = "x-lasso-toast";
-
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Notification {
     pub id: Option<String>,
@@ -67,12 +64,16 @@ pub struct NotificationAction {
 }
 
 /// Cache file for an icon hash, or `None` if the hash is not plain hex (untrusted input).
-pub fn icon_cache_path(device: &crate::device::DeviceId, hash: &str) -> Option<std::path::PathBuf> {
+fn icon_cache_path(
+    cache: &std::path::Path,
+    device: &crate::device::DeviceId,
+    hash: &str,
+) -> Option<std::path::PathBuf> {
     if hash.is_empty() || hash.len() > 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     // ponytail: one file per icon hash, never pruned; add an age-based sweep if the cache grows.
-    let dir = dirs::cache_dir()?.join("kdeconnect/notification_icons");
+    let dir = cache.join("notification_icons");
     Some(dir.join(format!("{}_{hash}.png", device.0)))
 }
 
@@ -115,91 +116,45 @@ impl Notification {
         device: &crate::device::Device,
         payload: Option<(crate::protocol::PacketPayloadTransferInfo, u64)>,
         conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
+        cache: &std::path::Path,
         client_config: std::sync::Arc<rustls::ClientConfig>,
     ) {
         let icon = self
             .payload_hash
             .as_deref()
-            .and_then(|h| icon_cache_path(&device.device_id, h));
+            .and_then(|h| icon_cache_path(cache, &device.device_id, h));
         let mut shown = self.clone();
         shown.icon_path = icon
             .as_ref()
             .filter(|p| p.exists())
             .map(|p| p.to_string_lossy().into_owned());
-        let _ = conn_tx.send(ConnectionEvent::Notification((
-            device.device_id.clone(),
-            shown.clone(),
-        )));
-        // The phone sends each icon once: fetch it and attach it to the row if it still
-        // exists. The popup waits for it so it shows the same picture.
+        // The phone sends each icon once. Publish the notification immediately and
+        // a separate icon update when the paired payload has been saved.
         let download = match (icon, payload, shown.icon_path.is_none()) {
             (Some(dest), Some((info, size)), true) => Some((dest, info, size)),
             _ => None,
         };
-        let popup = !(self.is_cancel == Some(true) || self.silent == Some(true));
-        let device = device.clone();
-        tokio::spawn(async move {
-            let mut image = shown.icon_path.clone();
-            if let Some((dest, info, size)) = download {
+        let key = shown.id.clone().unwrap_or_default();
+        let _ = conn_tx.send(ConnectionEvent::Notification((
+            device.device_id.clone(),
+            shown,
+        )));
+        if let Some((dest, info, size)) = download {
+            let device = device.clone();
+            tokio::spawn(async move {
                 match download_icon(&device, &info, size, &dest, client_config).await {
                     Ok(()) => {
-                        let path = dest.to_string_lossy().into_owned();
-                        let key = shown.id.clone().unwrap_or_default();
                         let _ = conn_tx.send(ConnectionEvent::NotificationIcon((
-                            device.device_id.clone(),
+                            device.device_id,
                             key,
-                            path.clone(),
+                            dest.to_string_lossy().into_owned(),
                         )));
-                        image = Some(path);
                     }
                     Err(e) => tracing::warn!("[notification] icon download failed: {e}"),
                 }
-            }
-            if popup {
-                shown.popup(image).await;
-            }
-        });
+            });
+        }
     }
-
-    /// Desktop popup with the phone's picture; without one the OS shows Lasso's icon.
-    async fn popup(&self, image: Option<String>) {
-        let app_name = self.app_name.clone().unwrap_or_default();
-        let Some(title) = self.title.clone() else {
-            return;
-        };
-        let text = self.text.clone().unwrap_or_default();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Err(e) = show_popup(&app_name, &title, &text, image.as_deref()) {
-                tracing::warn!("[notification] could not show the desktop notification: {e}");
-            }
-        })
-        .await;
-    }
-}
-
-/// Windows: the picture replaces the app logo, cropped round like Android.
-#[cfg(windows)]
-fn show_popup(app: &str, title: &str, text: &str, image: Option<&str>) -> anyhow::Result<()> {
-    use tauri_winrt_notification::{IconCrop, Toast};
-    let mut toast = Toast::new(crate::windows_app_id())
-        .title(title)
-        .text1(text)
-        .text2(app);
-    if let Some(path) = image {
-        toast = toast.icon(std::path::Path::new(path), IconCrop::Circular, app);
-    }
-    toast.show().map_err(|e| anyhow::anyhow!("{e:?}"))
-}
-
-#[cfg(not(windows))]
-fn show_popup(app: &str, title: &str, text: &str, image: Option<&str>) -> anyhow::Result<()> {
-    let mut notify = crate::toast();
-    notify.appname(app).summary(title).body(text);
-    if let Some(path) = image {
-        notify.image_path(path);
-    }
-    notify.show()?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -239,9 +194,10 @@ mod tests {
     #[test]
     fn icon_cache_path_accepts_only_a_hex_hash() {
         let phone = crate::device::DeviceId("phone".into());
-        assert!(icon_cache_path(&phone, "0a1bff").is_some());
+        let cache = std::path::Path::new("cache");
+        assert!(icon_cache_path(cache, &phone, "0a1bff").is_some());
         for bad in ["", "../../etc/passwd", "0a1b.png", &"a".repeat(65)] {
-            assert!(icon_cache_path(&phone, bad).is_none(), "{bad:?}");
+            assert!(icon_cache_path(cache, &phone, bad).is_none(), "{bad:?}");
         }
     }
 }

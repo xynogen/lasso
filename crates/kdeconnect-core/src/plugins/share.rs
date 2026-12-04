@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::{
     device::Device,
@@ -62,10 +62,10 @@ impl ShareRequest {
     pub async fn receive_share(
         &self,
         device: &Device,
-        info: Option<&PacketPayloadTransferInfo>,
-        payload_size: Option<u64>,
+        payload: (Option<&PacketPayloadTransferInfo>, Option<u64>),
         events: mpsc::UnboundedSender<ConnectionEvent>,
         transfers: &Transfers,
+        download_dir: &Path,
         client_config: std::sync::Arc<rustls::ClientConfig>,
     ) -> anyhow::Result<()> {
         match self {
@@ -74,7 +74,7 @@ impl ShareRequest {
                     &device.device_id.0,
                     &f.filename,
                     TransferDirection::Download,
-                    payload_size.unwrap_or(0),
+                    payload.1.unwrap_or(0),
                     None,
                     events.clone(),
                     transfers,
@@ -83,9 +83,9 @@ impl ShareRequest {
                     .handle_file_request(
                         f,
                         device,
-                        info,
-                        payload_size,
+                        payload,
                         &mut progress,
+                        download_dir,
                         client_config,
                     )
                     .await;
@@ -101,44 +101,17 @@ impl ShareRequest {
                 Ok(())
             }
             ShareRequest::Text { text } => {
-                let text = text.clone();
-                tokio::task::spawn_blocking(move || {
-                    let _ = crate::toast()
-                        .appname("KDE Connect")
-                        .summary("Text received from phone")
-                        .body(&text)
-                        .show();
-                })
-                .await
-                .ok();
+                let _ = events.send(ConnectionEvent::SharedTextReceived(
+                    device.device_id.clone(),
+                    text.clone(),
+                ));
                 Ok(())
             }
             ShareRequest::Url { url } => {
-                let url = url.clone();
-                tokio::task::spawn_blocking(move || {
-                    // explorer runs local programs, so on Windows only web links are opened.
-                    let opener = if cfg!(windows) {
-                        "explorer"
-                    } else {
-                        "xdg-open"
-                    };
-                    let openable =
-                        !cfg!(windows) || url.starts_with("https://") || url.starts_with("http://");
-                    if !openable
-                        || std::process::Command::new(opener)
-                            .arg(&url)
-                            .spawn()
-                            .is_err()
-                    {
-                        let _ = crate::toast()
-                            .appname("KDE Connect")
-                            .summary("URL received from phone")
-                            .body(&url)
-                            .show();
-                    }
-                })
-                .await
-                .ok();
+                let _ = events.send(ConnectionEvent::SharedUrlReceived(
+                    device.device_id.clone(),
+                    url.clone(),
+                ));
                 Ok(())
             }
         }
@@ -148,17 +121,17 @@ impl ShareRequest {
         &self,
         request: &ShareRequestFile,
         device: &Device,
-        info: Option<&PacketPayloadTransferInfo>,
-        payload_size: Option<u64>,
+        payload: (Option<&PacketPayloadTransferInfo>, Option<u64>),
         progress: &mut FileTransfer,
+        download_dir: &Path,
         client_config: std::sync::Arc<rustls::ClientConfig>,
     ) -> anyhow::Result<PathBuf> {
+        let (info, payload_size) = payload;
         validate_filename(&request.filename)?;
-        let download_dir = download_dir();
-        tokio::fs::create_dir_all(&download_dir).await?;
+        tokio::fs::create_dir_all(download_dir).await?;
         let temporary = tempfile::Builder::new()
             .prefix(".kdeconnect-")
-            .tempfile_in(&download_dir)?;
+            .tempfile_in(download_dir)?;
         if let Some(info) = info {
             let mut remote_addr = device.address;
             remote_addr.set_port(info.port);
@@ -178,29 +151,11 @@ impl ShareRequest {
         } else {
             anyhow::ensure!(payload_size == Some(0), "Missing file payload information");
         }
-        let dest = persist_received(temporary, &download_dir, &request.filename)?;
+        let dest = persist_received(temporary, download_dir, &request.filename)?;
         info!("[share] saved '{}' to {:?}", request.filename, dest);
-
-        let dest_display = dest.display().to_string();
-        let filename = request.filename.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = crate::toast()
-                .appname("KDE Connect")
-                .summary(&format!("File received: {}", filename))
-                .body(&dest_display)
-                .show();
-        });
 
         Ok(dest)
     }
-}
-
-/// Where received files go.
-pub(crate) fn download_dir() -> PathBuf {
-    dirs::download_dir().unwrap_or_else(|| {
-        warn!("[share] could not find the Downloads folder; using /tmp instead");
-        PathBuf::from("/tmp")
-    })
 }
 
 /// A bare file name from the network: no path, so it cannot leave Downloads.

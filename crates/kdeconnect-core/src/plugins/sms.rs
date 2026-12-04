@@ -118,9 +118,11 @@ impl SmsAttachmentFile {
         &self,
         device: &crate::device::Device,
         info: &crate::protocol::PacketPayloadTransferInfo,
+        data: &std::path::Path,
         client_config: std::sync::Arc<rustls::ClientConfig>,
     ) -> anyhow::Result<std::path::PathBuf> {
-        let cache_dir = attachments_dir(&device.device_id.0);
+        crate::plugins::share::validate_filename(&self.filename)?;
+        let cache_dir = data.join(&device.device_id.0).join("attachments");
         tokio::fs::create_dir_all(&cache_dir).await?;
         let dest = cache_dir.join(&self.filename);
 
@@ -138,15 +140,6 @@ impl SmsAttachmentFile {
         .await?;
         Ok(dest)
     }
-}
-
-/// Per-device cache directory for downloaded MMS attachments — a sibling
-/// of the existing `sms_cache.json`/`contacts_cache.json` directory.
-pub fn attachments_dir(device_id: &str) -> std::path::PathBuf {
-    let base = dirs::data_local_dir().unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-    base.join(crate::config::CONFIG_DIR)
-        .join(device_id)
-        .join("attachments")
 }
 
 /// Outgoing `kdeconnect.sms.request`: send one text message.
@@ -187,6 +180,29 @@ pub struct SmsConversationRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_attachment_path_is_rejected_before_creating_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("untouched");
+        let device = crate::device::Device::default();
+        let info = crate::protocol::PacketPayloadTransferInfo { port: 1 };
+        let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        let attachment = SmsAttachmentFile {
+            filename: "../../outside".into(),
+        };
+        let result = attachment
+            .receive(&device, &info, &data, std::sync::Arc::new(config))
+            .await;
+        assert_eq!(result.unwrap_err().to_string(), "Invalid shared filename");
+        assert!(!data.exists());
+    }
 
     #[test]
     fn sms_batch_accepts_android_read_flags() {

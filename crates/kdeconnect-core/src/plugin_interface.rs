@@ -45,7 +45,6 @@ enum Incoming {
     Sftp(SftpReply),
     SmsAttachmentFile(plugins::sms::SmsAttachmentFile),
     SmsMessages(plugins::sms::SmsMessages),
-    #[cfg(target_os = "linux")]
     SystemVolumeRequest(plugins::systemvolume::SystemVolumeRequest),
     Telephony(TelephonyPacket),
     /// A type this computer does not act on (identity, pair, requests it never
@@ -73,7 +72,6 @@ impl Incoming {
             PacketType::Sftp => Self::Sftp(body_of(body)?),
             PacketType::SmsAttachmentFile => Self::SmsAttachmentFile(body_of(body)?),
             PacketType::SmsMessages => Self::SmsMessages(body_of(body)?),
-            #[cfg(target_os = "linux")]
             PacketType::SystemVolumeRequest => Self::SystemVolumeRequest(body_of(body)?),
             PacketType::Telephony => Self::Telephony(body_of(body)?),
             _ => Self::Ignored,
@@ -139,11 +137,7 @@ impl ContactsVcards {
 pub struct PluginRegistry {
     keys: crate::crypto::KeyStore,
     disabled: HashMap<DeviceId, HashSet<PluginId>>,
-    /// PulseAudio worker per connected device; removing it ends the worker.
-    #[cfg(target_os = "linux")]
-    volume: HashMap<DeviceId, plugins::systemvolume::PaConnection>,
-    /// Pauses local players during a call; `None` until the MPRIS thread runs.
-    pub call: Option<plugins::mpris::CallSignal>,
+    pub(crate) paths: crate::ReceivePaths,
     /// Phone storage sessions, opened on first use.
     pub storage: plugins::sftp::Storage,
     /// Covers offered to the phone for players on this computer.
@@ -153,13 +147,11 @@ pub struct PluginRegistry {
 }
 
 impl PluginRegistry {
-    pub fn new(keys: crate::crypto::KeyStore) -> Self {
+    pub fn new(keys: crate::crypto::KeyStore, paths: crate::ReceivePaths) -> Self {
         Self {
             keys,
+            paths,
             disabled: HashMap::new(),
-            #[cfg(target_os = "linux")]
-            volume: HashMap::new(),
-            call: None,
             storage: Default::default(),
             art: Default::default(),
             transfers: Default::default(),
@@ -171,18 +163,9 @@ impl PluginRegistry {
         self.disabled.insert(device.clone(), disabled);
     }
 
-    /// Start (or restart) the volume worker; a replaced worker exits on its own.
-    #[cfg(target_os = "linux")]
-    pub fn start_volume(&mut self, device: &DeviceId, core_tx: mpsc::UnboundedSender<CoreEvent>) {
-        let conn = plugins::systemvolume::PaConnection::start(device.clone(), core_tx);
-        self.volume.insert(device.clone(), conn);
-    }
-
     /// The device is gone or unpaired: stop its per-connection workers.
     pub fn device_gone(&mut self, device: &DeviceId) {
         self.storage.forget(device);
-        #[cfg(target_os = "linux")]
-        self.volume.remove(device);
     }
 
     /// Returns true if the plugin is currently enabled for this device.
@@ -198,7 +181,6 @@ impl PluginRegistry {
         packet: ProtocolPacket,
         core_tx: mpsc::UnboundedSender<CoreEvent>,
         connection_tx: mpsc::UnboundedSender<ConnectionEvent>,
-        mpris_connection_tx: mpsc::UnboundedSender<ConnectionEvent>,
     ) {
         // Gate on plugin enabled state before doing any work.
         if let Some(plugin_id) = PluginId::of(&packet.packet_type)
@@ -244,10 +226,11 @@ impl PluginRegistry {
                 // Spawn so the event loop is not blocked while the
                 // payload (a photo or video) downloads.
                 let client_config = self.keys.client_config.clone();
+                let data = self.paths.data.clone();
                 tokio::spawn(async move {
                     let filename = attachment_file.filename.clone();
                     match attachment_file
-                        .receive(&device, &payload_info, client_config)
+                        .receive(&device, &payload_info, &data, client_config)
                         .await
                     {
                         Ok(path) => {
@@ -318,15 +301,16 @@ impl PluginRegistry {
                     let device = device.clone();
                     let player = player.clone();
                     let album_art_url = album_art_url.clone();
-                    let art_tx = mpris_connection_tx.clone();
                     let app_tx = connection_tx.clone();
                     let client_config = self.keys.client_config.clone();
+                    let cache = self.paths.cache.clone();
                     tokio::spawn(async move {
                         match plugins::mpris::download_album_art(
                             &device,
                             &player,
                             &album_art_url,
                             &info,
+                            &cache,
                             client_config,
                         )
                         .await
@@ -339,8 +323,7 @@ impl PluginRegistry {
                                 };
                                 let ready =
                                     ConnectionEvent::Mpris((device.device_id.clone(), ready));
-                                let _ = app_tx.send(ready.clone());
-                                let _ = art_tx.send(ready);
+                                let _ = app_tx.send(ready);
                             }
                             Err(e) => warn!("[mpris] album art download failed: {}", e),
                         }
@@ -348,11 +331,13 @@ impl PluginRegistry {
                 }
 
                 let mpris_event = ConnectionEvent::Mpris((device.device_id.clone(), mpris_packet));
-                let _ = connection_tx.send(mpris_event.clone());
-                let _ = mpris_connection_tx.send(mpris_event);
+                let _ = connection_tx.send(mpris_event);
             }
             Incoming::MprisRequest(request) => {
-                request.received_packet(&device, core_tx, &self.art).await;
+                #[cfg(target_os = "linux")]
+                plugins::mpris::serve_offered_art(&device, &request, &self.art, core_tx).await;
+                let _ =
+                    connection_tx.send(ConnectionEvent::MprisRequested(device.device_id, request));
             }
             Incoming::Notification(notification) => {
                 let payload = payload_info.zip(payload_size);
@@ -361,28 +346,35 @@ impl PluginRegistry {
                         &device,
                         payload,
                         connection_tx,
+                        &self.paths.cache,
                         self.keys.client_config.clone(),
                     )
                     .await;
             }
-            Incoming::Ping(ping) => ping.received_packet(&device, core_tx).await,
+            Incoming::Ping(ping) => {
+                let _ = connection_tx.send(ConnectionEvent::PingReceived(device.device_id, ping));
+            }
             Incoming::RunCommand(run_command) => {
                 run_command.received_packet(&device, connection_tx).await;
             }
-            Incoming::RunCommandRequest(request) => request.received_packet(&device, core_tx).await,
+            Incoming::RunCommandRequest(request) => {
+                request
+                    .received_packet(&device, connection_tx, core_tx)
+                    .await;
+            }
             Incoming::Share(share_request) => {
-                // Spawn so the event loop is not blocked during the
-                // notification dialog wait + network payload download.
+                // A payload download must not block packet dispatch.
                 let transfers = self.transfers.clone();
                 let client_config = self.keys.client_config.clone();
+                let downloads = self.paths.downloads.clone();
                 tokio::spawn(async move {
                     if let Err(e) = share_request
                         .receive_share(
                             &device,
-                            payload_info.as_ref(),
-                            payload_size,
+                            (payload_info.as_ref(), payload_size),
                             connection_tx,
                             &transfers,
+                            &downloads,
                             client_config,
                         )
                         .await
@@ -391,12 +383,20 @@ impl PluginRegistry {
                     }
                 });
             }
-            #[cfg(target_os = "linux")]
             Incoming::SystemVolumeRequest(request) => {
-                request.handle(&device, self.volume.get(&device.device_id));
+                let _ = connection_tx.send(ConnectionEvent::SystemVolumeRequested(
+                    device.device_id,
+                    request,
+                ));
             }
             Incoming::Sftp(reply) => self.storage.deliver(&device.device_id, reply),
-            Incoming::Telephony(pkt) => pkt.received_packet(&device, self.call.as_ref()).await,
+            Incoming::Telephony(pkt) => {
+                let _ = connection_tx.send(ConnectionEvent::TelephonyReceived(
+                    device.device_id,
+                    device.name,
+                    pkt,
+                ));
+            }
             Incoming::Ignored => debug!("[dispatch] no handler for {packet_type:?}"),
         }
     }

@@ -27,6 +27,9 @@ tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "sync"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 anyhow = "1.0.103"
+notify-rust = "4.18.0"
+tempfile = "3.27.0"
+dirs = "6"
 serde_json = "1.0.150"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 # Already built for Slint; used for local SMS times.
@@ -40,22 +43,22 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 [target.'cfg(target_os = "linux")'.dependencies]
 # Controls for players on this computer; same version the engine uses.
 mpris = "2.1.0"
+libpulse-binding = "2.30.1"
 # Reads this computer's notifications (D-Bus monitor); same version the engine uses.
 zbus = "5.17.0"
 ashpd = { version = "0.13.12", features = ["file_chooser", "open_uri"] }
-dirs = "6"
 gtk = "0.19"
 wry = "0.58.2"
 webkit2gtk = "3.1"
 gdkx11 = "0.19"
 x11rb = { version = "0.13", features = ["shape"] }
 serde = { version = "1", features = ["derive"] }
-tempfile = "3.27.0"
 # Moves stray worker stdout to stderr so it cannot corrupt the WhatsApp event stream.
 rustix = { version = "1", features = ["stdio"] }
 
 [target.'cfg(windows)'.dependencies]
 rfd = "0.15"
+tauri-winrt-notification = "0.8.1"
 windows = { version = "0.62.2", features = [
     "Media_Control", "Win32_Media_Audio", "Win32_System_Com_StructuredStorage",
     "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT",

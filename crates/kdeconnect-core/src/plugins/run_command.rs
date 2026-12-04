@@ -122,42 +122,27 @@ impl RunCommandRequest {
     pub async fn received_packet(
         &self,
         device: &crate::device::Device,
+        conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
         core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
     ) {
         if let Some(key) = &self.key {
             // Only keys in this computer's list run; the phone sends a key, never a command.
-            let commands = load_local_commands(&device.device_id.0);
-            let Some(cmd) = commands.iter().find(|c| c.id == *key) else {
+            let Some(cmd) = allowed_command(load_local_commands(&device.device_id.0), key) else {
                 warn!(
                     "[runcommand] unknown key '{}' from {}",
                     key, device.device_id
                 );
                 return;
             };
-            info!(
-                "[runcommand] running '{}' for {}",
-                cmd.name, device.device_id
-            );
-            let result = if std::env::var_os("FLATPAK_ID").is_some() {
-                std::process::Command::new("flatpak-spawn")
-                    .args(["--host", "sh", "-c", &cmd.command])
-                    .spawn()
-            } else if cfg!(windows) {
-                std::process::Command::new("cmd")
-                    .args(["/C", &cmd.command])
-                    .spawn()
-            } else {
-                std::process::Command::new("sh")
-                    .args(["-c", &cmd.command])
-                    .spawn()
-            };
-            if let Err(e) = result {
-                warn!("[runcommand] failed to start '{}': {}", cmd.name, e);
-            }
+            let _ = conn_tx.send(ConnectionEvent::LocalCommandRequested(cmd));
         } else if self.request_command_list == Some(true) {
             send_command_list(&device.device_id, core_tx).await;
         }
     }
+}
+
+fn allowed_command(commands: Vec<LocalCommand>, key: &str) -> Option<LocalCommand> {
+    commands.into_iter().find(|command| command.id == key)
 }
 
 /// Send this computer's command list to the phone, as KDE Connect does.
@@ -207,6 +192,24 @@ pub async fn send_command_list(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_phone_supplies_only_the_key_not_the_command() {
+        let commands = || {
+            vec![super::LocalCommand {
+                id: "local-key".into(),
+                name: "Local command".into(),
+                command: "local script".into(),
+            }]
+        };
+        assert!(super::allowed_command(commands(), "local script").is_none());
+        assert_eq!(
+            super::allowed_command(commands(), "local-key")
+                .unwrap()
+                .command,
+            "local script"
+        );
+    }
+
     use super::*;
 
     #[test]

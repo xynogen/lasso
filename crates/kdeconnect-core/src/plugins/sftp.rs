@@ -33,7 +33,7 @@ use tracing::{debug, info, warn};
 use crate::{
     device::DeviceId,
     filetransfer::{FileTransfer, copy_payload},
-    plugins::share::{download_dir, persist_received, validate_filename},
+    plugins::share::{persist_received, validate_filename},
 };
 
 /// How long the phone may take to start its server and send the login.
@@ -240,6 +240,7 @@ impl Storage {
         &self,
         phone: &Phone,
         path: &str,
+        dir: &std::path::Path,
         progress: &mut FileTransfer,
         ask: impl FnOnce(),
     ) -> anyhow::Result<PathBuf> {
@@ -247,14 +248,13 @@ impl Storage {
         validate_filename(name)?;
         let session = self.session(phone, ask).await?;
         let file = session.sftp.open(path).await?;
-        let dir = download_dir();
-        tokio::fs::create_dir_all(&dir).await?;
+        tokio::fs::create_dir_all(dir).await?;
         let temporary = tempfile::Builder::new()
             .prefix(".kdeconnect-")
-            .tempfile_in(&dir)?;
+            .tempfile_in(dir)?;
         let mut out = tokio::fs::File::create(temporary.path()).await?;
         copy_payload(file, &mut out, None, Some(progress)).await?;
-        let saved = persist_received(temporary, &dir, name)?;
+        let saved = persist_received(temporary, dir, name)?;
         info!("[sftp] saved {path} to {}", saved.display());
         Ok(saved)
     }

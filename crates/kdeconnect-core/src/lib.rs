@@ -38,39 +38,12 @@ pub mod trust;
 // Re-export commonly used protocol types for external crates
 pub use protocol::{PacketType, ProtocolPacket};
 
-/// A desktop notification. On Windows it is shown as "Lasso"; without a
-/// registered AppUserModelID, notify-rust shows it as Windows PowerShell.
-pub(crate) fn toast() -> notify_rust::Notification {
-    #[allow(unused_mut)]
-    let mut notification = notify_rust::Notification::new();
-    #[cfg(target_os = "linux")]
-    notification.hint(notify_rust::Hint::CustomInt(
-        plugins::notification::LASSO_TOAST_HINT.into(),
-        1,
-    ));
-    #[cfg(windows)]
-    notification.app_id(windows_app_id());
-    notification
-}
-
-/// Registers Lasso's AppUserModelID once, so toasts show as "Lasso".
-#[cfg(windows)]
-pub(crate) fn windows_app_id() -> &'static str {
-    const APP_ID: &str = "Lasso";
-    static REGISTERED: std::sync::Once = std::sync::Once::new();
-    REGISTERED.call_once(|| {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{APP_ID}");
-        let status = std::process::Command::new("reg")
-            .args(["add", &key, "/v", "DisplayName", "/d", APP_ID, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        if !status.is_ok_and(|o| o.status.success()) {
-            tracing::warn!("cannot register the notification app ID");
-        }
-    });
-    APP_ID
+/// App-selected destinations for received data, separate from KDE Connect pairing config.
+#[derive(Clone)]
+pub struct ReceivePaths {
+    pub downloads: std::path::PathBuf,
+    pub cache: std::path::PathBuf,
+    pub data: std::path::PathBuf,
 }
 
 pub struct KdeConnectCore {
@@ -85,7 +58,6 @@ pub struct KdeConnectCore {
     out_tx: Arc<mpsc::UnboundedSender<AppEvent>>,
     in_rx: mpsc::UnboundedReceiver<AppEvent>,
     conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
-    mpris_conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
     trust: trust::TrustStore,
 }
 
@@ -96,18 +68,19 @@ impl KdeConnectCore {
     /// `trust` is the app's `trusted_devices` store; engine and app share its cache.
     pub async fn new(
         trust: trust::TrustStore,
+        paths: ReceivePaths,
     ) -> anyhow::Result<(Self, mpsc::UnboundedReceiver<ConnectionEvent>)> {
         let config = config::Config::load().await?;
-        Self::start(trust, config).await
+        Self::start(trust, config, paths).await
     }
 
     async fn start(
         trust: trust::TrustStore,
         config: config::Config,
+        paths: ReceivePaths,
     ) -> anyhow::Result<(Self, mpsc::UnboundedReceiver<ConnectionEvent>)> {
         let (out_tx, in_rx) = mpsc::unbounded_channel();
         let (conn_tx, conn_rx) = mpsc::unbounded_channel();
-        let (mpris_conn_tx, mpris_conn_rx) = mpsc::unbounded_channel();
 
         let (transport_tx, transport_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
@@ -129,12 +102,10 @@ impl KdeConnectCore {
             let _ = udp.listen().await;
         });
 
-        plugins::mpris::expose_phone_mpris(mpris_conn_rx, event_tx.clone());
-
         Ok((
             Self {
                 device_manager,
-                plugin_registry: PluginRegistry::new(config.key_store),
+                plugin_registry: PluginRegistry::new(config.key_store, paths),
                 transport_rx,
                 links: HashMap::new(),
                 event_tx,
@@ -143,7 +114,6 @@ impl KdeConnectCore {
                 out_tx: Arc::new(out_tx),
                 in_rx,
                 conn_tx,
-                mpris_conn_tx,
                 trust,
             },
             conn_rx,
@@ -163,14 +133,6 @@ impl KdeConnectCore {
 
     async fn dispatch_events(&mut self) {
         info!("Starting KdeConnect event loop");
-
-        #[cfg(target_os = "linux")]
-        {
-            self.plugin_registry.call = Some(plugins::mpris::monitor_mpris(
-                self.event_tx.clone(),
-                self.plugin_registry.art.clone(),
-            ));
-        }
 
         loop {
             select! {
@@ -205,7 +167,6 @@ impl KdeConnectCore {
                                 packet,
                                 self.event_tx.clone(),
                                 self.conn_tx.clone(),
-                                self.mpris_conn_tx.clone(),
                             )
                             .await;
                     }
@@ -229,8 +190,9 @@ impl KdeConnectCore {
                         .plugin_registry
                         .is_plugin_enabled(&device_id, PluginId::SystemVolume)
                 {
-                    self.plugin_registry
-                        .start_volume(&device_id, self.event_tx.clone());
+                    self.broadcast_conn_event(ConnectionEvent::SystemVolumeAvailable(
+                        device_id.clone(),
+                    ));
                 }
 
                 let conn_event = ConnectionEvent::DevicePaired((device_id, device));
@@ -249,11 +211,6 @@ impl KdeConnectCore {
                 self.broadcast_conn_event(conn_event);
             }
             CoreEvent::SendPacket { device, packet } => self.send_or_log(&device, packet),
-            CoreEvent::Broadcast(packet) => {
-                for device in self.links.keys() {
-                    self.send_or_log(device, packet.clone());
-                }
-            }
             CoreEvent::SendPaylod {
                 device,
                 packet,
@@ -337,8 +294,9 @@ impl KdeConnectCore {
                         .plugin_registry
                         .is_plugin_enabled(&id, PluginId::SystemVolume)
                     {
-                        self.plugin_registry
-                            .start_volume(&id, self.event_tx.clone());
+                        self.broadcast_conn_event(ConnectionEvent::SystemVolumeAvailable(
+                            id.clone(),
+                        ));
                     }
                 }
 
@@ -440,20 +398,14 @@ impl KdeConnectCore {
         match event {
             AppEvent::Broadcasting => self.announce(crate::transport::BROADCAST_ADDR).await,
             AppEvent::LocalArt { player, cover } => {
-                if self.plugin_registry.art.set(&player, cover.as_deref()) {
-                    // The phone may already hold this player's status: send it the new URL.
-                    #[cfg(target_os = "linux")]
-                    if let Ok(info) =
-                        plugins::mpris::MprisPlayer::new(Some(&player), &self.plugin_registry.art)
-                    {
-                        let packet = ProtocolPacket::from_body(
-                            PacketType::Mpris,
-                            &plugins::mpris::Mpris::Info(info),
-                        );
-                        for device in self.links.keys() {
-                            self.send_or_log(device, packet.clone());
-                        }
-                    }
+                if self.plugin_registry.art.set(&player, cover) {
+                    let url = self.plugin_registry.art.url(&player);
+                    self.broadcast_conn_event(ConnectionEvent::LocalArtChanged(player, url));
+                }
+            }
+            AppEvent::BroadcastPacket(packet) => {
+                for device in self.links.keys() {
+                    self.send_or_log(device, packet.clone());
                 }
             }
             AppEvent::ListPhoneFolder { device, path } => {
@@ -489,8 +441,11 @@ impl KdeConnectCore {
                     &self.plugin_registry.transfers,
                 );
                 let storage = self.plugin_registry.storage.clone();
+                let downloads = self.plugin_registry.paths.downloads.clone();
                 tokio::spawn(async move {
-                    let result = storage.download(&phone, &path, &mut progress, ask).await;
+                    let result = storage
+                        .download(&phone, &path, &downloads, &mut progress, ask)
+                        .await;
                     if let Ok(saved) = &result {
                         progress.set_path(saved);
                     }
@@ -752,6 +707,7 @@ impl KdeConnectCore {
                 // The phone processes capabilities only during connection setup.
                 if self.links.remove(&device_id).is_some() {
                     self.plugin_registry.device_gone(&device_id);
+                    self.broadcast_conn_event(ConnectionEvent::Disconnected(device_id.clone()));
                     info!(
                         "[plugin] dropped connection to {} — phone will reconnect with updated capabilities",
                         device_id
@@ -876,10 +832,8 @@ impl KdeConnectCore {
         Some((phone, ask))
     }
 
-    /// Broadcasts a connection-state event to the app and the MPRIS D-Bus bridge.
     fn broadcast_conn_event(&self, event: ConnectionEvent) {
-        let _ = self.conn_tx.send(event.clone());
-        let _ = self.mpris_conn_tx.send(event);
+        let _ = self.conn_tx.send(event);
     }
 
     /// Ask a paired phone for its state. Each request is dropped by the gate when
@@ -984,6 +938,14 @@ fn outgoing_gate(packet_type: &PacketType) -> Gate {
 mod tests {
     use super::{Gate, Link, PacketType, PluginId, is_stale, outgoing_gate};
 
+    fn test_paths(dir: &std::path::Path) -> super::ReceivePaths {
+        super::ReceivePaths {
+            downloads: dir.to_owned(),
+            cache: dir.to_owned(),
+            data: dir.to_owned(),
+        }
+    }
+
     #[tokio::test]
     async fn engines_announce_their_own_configured_identity() {
         use tokio::{
@@ -992,16 +954,18 @@ mod tests {
         };
 
         let addr = "127.0.0.1:0".parse().unwrap();
-        let (_dir_a, mut config_a, trust_a) = fixture(addr).await;
-        let (_dir_b, mut config_b, trust_b) = fixture(addr).await;
+        let (dir_a, mut config_a, trust_a) = fixture(addr).await;
+        let (dir_b, mut config_b, trust_b) = fixture(addr).await;
         config_a.identity.device_name = "Engine A".into();
         config_b.identity.device_name = "Engine B".into();
-        let (a, _events_a) = super::KdeConnectCore::start(trust_a, config_a)
-            .await
-            .unwrap();
-        let (b, _events_b) = super::KdeConnectCore::start(trust_b, config_b)
-            .await
-            .unwrap();
+        let (a, _events_a) =
+            super::KdeConnectCore::start(trust_a, config_a, test_paths(dir_a.path()))
+                .await
+                .unwrap();
+        let (b, _events_b) =
+            super::KdeConnectCore::start(trust_b, config_b, test_paths(dir_b.path()))
+                .await
+                .unwrap();
         let receiver = UdpSocket::bind(addr).await.unwrap();
         let mut buffer = [0; 1024];
         for (engine, name) in [(a, "Engine A"), (b, "Engine B")] {
@@ -1055,8 +1019,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
-        let (_dir, config, trust) = fixture(listener.local_addr().unwrap()).await;
-        let Err(error) = super::KdeConnectCore::start(trust, config).await else {
+        let (dir, config, trust) = fixture(listener.local_addr().unwrap()).await;
+        let Err(error) = super::KdeConnectCore::start(trust, config, test_paths(dir.path())).await
+        else {
             panic!("engine reported ready with its TCP port occupied");
         };
         assert_eq!(
@@ -1072,8 +1037,10 @@ mod tests {
         use tokio::sync::mpsc;
 
         let addr = "127.0.0.1:0".parse().unwrap();
-        let (_dir, config, trust) = fixture(addr).await;
-        let (mut core, _events) = KdeConnectCore::start(trust, config).await.unwrap();
+        let (dir, config, trust) = fixture(addr).await;
+        let (mut core, _events) = KdeConnectCore::start(trust, config, test_paths(dir.path()))
+            .await
+            .unwrap();
         let id = DeviceId("phone".into());
         let (writer, mut packets) = mpsc::unbounded_channel();
         core.links.insert(id.clone(), Link { conn_id: 1, writer });
@@ -1176,8 +1143,10 @@ mod tests {
         use super::{Device, DeviceId, KdeConnectCore, ProtocolPacket};
 
         let addr = "127.0.0.1:0".parse().unwrap();
-        let (_dir, config, trust) = fixture(addr).await;
-        let (mut core, _events) = KdeConnectCore::start(trust, config).await.unwrap();
+        let (dir, config, trust) = fixture(addr).await;
+        let (mut core, _events) = KdeConnectCore::start(trust, config, test_paths(dir.path()))
+            .await
+            .unwrap();
         let id = DeviceId("phone".into());
         let (writer, mut packets) = tokio::sync::mpsc::unbounded_channel();
         core.links.insert(id.clone(), Link { conn_id: 1, writer });
@@ -1252,10 +1221,12 @@ mod tests {
             .unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let (_dir, config, trust) = runtime.block_on(fixture(addr));
+        let (dir, config, trust) = runtime.block_on(fixture(addr));
         drop(listener);
         let mut events = runtime.block_on(async {
-            let (mut core, events) = KdeConnectCore::start(trust, config).await.unwrap();
+            let (mut core, events) = KdeConnectCore::start(trust, config, test_paths(dir.path()))
+                .await
+                .unwrap();
             let transfer = FileTransfer::new(
                 "phone",
                 "pending",

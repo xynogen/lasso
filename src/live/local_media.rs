@@ -65,6 +65,19 @@ pub(super) struct ComputerSource {
     image: CoverImage,
 }
 
+fn cover_offer(path: PathBuf) -> Option<kdeconnect_core::plugins::local_art::ArtOffer> {
+    use std::hash::{Hash, Hasher};
+    let bytes = std::fs::read(&path)
+        .inspect_err(|e| tracing::debug!("cover {} unreadable: {e}", path.display()))
+        .ok()?;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hash);
+    Some(kdeconnect_core::plugins::local_art::ArtOffer {
+        path,
+        url: format!("kdeconnect://lasso-art/{:016x}", hash.finish()),
+    })
+}
+
 /// Sends the phone each player's cover: the same choice the window makes
 /// (`Covers::pick`), per player, so a player the bar does not show still has
 /// the right one. `publish` is called only for changes, including a lookup
@@ -118,7 +131,7 @@ impl ComputerSource {
                 art.update(&tracks, &lookups, |player, cover| {
                     let _ = engine.send(AppEvent::LocalArt {
                         player: player.to_owned(),
-                        cover,
+                        cover: cover.and_then(cover_offer),
                     });
                 });
                 if let Some(now) = changed(&tracks, &mut last) {
@@ -186,6 +199,21 @@ impl MediaSource for ComputerSource {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cover_url_uses_the_contents_not_the_local_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("private.png");
+        let b = dir.path().join("copy.png");
+        std::fs::write(&a, b"first cover").unwrap();
+        std::fs::copy(&a, &b).unwrap();
+        let url = super::cover_offer(a.clone()).unwrap().url;
+        assert_eq!(url, super::cover_offer(b).unwrap().url);
+        assert!(url.starts_with("kdeconnect://lasso-art/"));
+        assert!(!url.contains("private.png"));
+        std::fs::write(&a, b"second cover").unwrap();
+        assert_ne!(url, super::cover_offer(a).unwrap().url);
+    }
+
     use std::sync::Mutex as StdMutex;
 
     use super::*;

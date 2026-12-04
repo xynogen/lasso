@@ -29,9 +29,6 @@ pub enum CoreEvent {
         device: DeviceId,
         packet: ProtocolPacket,
     },
-    /// To every connected device. The outgoing gate still applies per device.
-    Broadcast(ProtocolPacket),
-
     SendPaylod {
         device: DeviceId,
         packet: ProtocolPacket,
@@ -89,6 +86,7 @@ pub enum AppEvent {
     },
     FindMyPhone(DeviceId),
     SendPacket(DeviceId, ProtocolPacket),
+    BroadcastPacket(ProtocolPacket),
     /// Queue a packet and report whether a live transport writer accepted it.
     SendPacketWithReply(
         DeviceId,
@@ -105,7 +103,7 @@ pub enum AppEvent {
     /// `None` for no cover. The phone is offered exactly this file.
     LocalArt {
         player: String,
-        cover: Option<std::path::PathBuf>,
+        cover: Option<crate::plugins::local_art::ArtOffer>,
     },
     /// List a folder on the phone; an empty path lists its storage roots. The
     /// answer comes back as `ConnectionEvent::PhoneFolder`.
@@ -138,6 +136,14 @@ pub enum ConnectionEvent {
     ContactsReceived((DeviceId, HashMap<String, String>)),
     /// A shared file was fully saved. Payload is (device_id, local path).
     FileReceived((DeviceId, std::path::PathBuf)),
+    SharedTextReceived(DeviceId, String),
+    SharedUrlReceived(DeviceId, String),
+    PingReceived(DeviceId, crate::plugins::ping::Ping),
+    TelephonyReceived(DeviceId, String, crate::plugins::telephony::TelephonyPacket),
+    SystemVolumeAvailable(DeviceId),
+    SystemVolumeRequested(DeviceId, crate::plugins::systemvolume::SystemVolumeRequest),
+    MprisRequested(DeviceId, MprisRequest),
+    LocalArtChanged(String, String),
     FileTransferProgress(crate::filetransfer::TransferInfo),
     UpdateTransferProgress(u8),
     /// Phone sent pair:true and is waiting for user decision.
@@ -145,6 +151,8 @@ pub enum ConnectionEvent {
     PairingRequested((DeviceId, String)),
     /// Phone sent its command list via kdeconnect.runcommand.
     RunCommandListReceived((DeviceId, Vec<RemoteCommand>)),
+    /// A paired device requested a command that this computer already offered.
+    LocalCommandRequested(crate::plugins::run_command::LocalCommand),
     /// A phone folder's entries, or the error that stopped the listing.
     PhoneFolder {
         device: DeviceId,

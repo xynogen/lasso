@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use kdeconnect_core::plugins::notification::LASSO_TOAST_HINT;
+pub(crate) const LASSO_TOAST_HINT: &str = "x-lasso-toast";
 
 use zbus::{
     blocking::{Connection, MessageIterator},
