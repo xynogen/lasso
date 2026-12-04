@@ -83,7 +83,8 @@ export component ConnectDialog inherits Rectangle {
             if root.tab == 1: VerticalLayout {
                 vertical-stretch: 1;
                 spacing: 8px;
-                alignment: start;
+                // Centred like the Scan tab's empty state, so the field sits mid-dialog.
+                alignment: center;
                 Text { text: "Enter the other device's IP address."; color: Theme.fg2; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 6px;
@@ -95,7 +96,8 @@ export component ConnectDialog inherits Rectangle {
                     }
                     TextButton { icon: IconSet.Link; text: "Connect"; tone: ButtonTone.primary; enabled: root.address != ""; clicked => { root.connect-address(root.address); } }
                 }
-                if root.error != "": Caption { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+                // Always laid out, so an error does not shift the centred field.
+                Caption { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
             }
         }
     }
