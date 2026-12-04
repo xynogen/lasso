@@ -313,7 +313,9 @@ fn create(
         if let Some(action) = action
             && let Some(uri) = action.request().and_then(|request| request.uri())
         {
-            let from_chat = view.uri().is_some_and(|current| site.allows(&current));
+            let from_chat = view
+                .uri()
+                .is_some_and(|current| site.allows(&current) || attachment_blob(site, &current));
             let clicked = from_chat
                 && action.is_user_gesture()
                 && (action.navigation_type() == NavigationType::LinkClicked
@@ -329,16 +331,14 @@ fn create(
                         }
                     },
                 );
-            } else if from_chat
-                && action.is_user_gesture()
-                && site.attachments
-                && uri
-                    .strip_prefix("blob:")
-                    .is_some_and(|origin| site.allows(origin))
-            {
+            } else if clicked && attachment_blob(site, &uri) {
                 decision.download();
                 return true;
-            } else if kind == PolicyDecisionType::NavigationAction && site.allows(&uri) {
+            } else if kind == PolicyDecisionType::NavigationAction
+                && from_chat
+                && (site.allows(&uri) || attachment_blob(site, &uri))
+            {
+                // The page's own viewer loads its blob in a frame; the blob stays on this origin.
                 decision.use_();
                 return true;
             }
@@ -388,10 +388,7 @@ fn bind_attachment_preview(view: &webkit2gtk::WebView, site: Site) {
             .request()
             .and_then(|request| request.uri())
             .unwrap_or_default();
-        if site.attachments
-            && uri.starts_with("blob:")
-            && site.allows(uri.trim_start_matches("blob:"))
-        {
+        if attachment_blob(site, &uri) {
             // The blob is only valid in the page that made it, so the page opens it.
             let source = format!("blob:{}", site.url);
             view.call_async_javascript_function(
@@ -409,6 +406,14 @@ fn bind_attachment_preview(view: &webkit2gtk::WebView, site: Site) {
         }
         None
     });
+}
+
+/// A blob the page made itself. It keeps the page's origin and never leaves it.
+fn attachment_blob(site: Site, uri: &str) -> bool {
+    site.attachments
+        && uri
+            .strip_prefix("blob:")
+            .is_some_and(|origin| site.allows(origin))
 }
 
 fn is_paste_key(event: &gtk::gdk::EventKey) -> bool {
@@ -512,11 +517,7 @@ mod tests {
     #[test]
     fn only_whatsapp_attachment_blobs_preview_in_the_tab() {
         let site = super::super::super::whatsapp::SITE;
-        let preview = |uri: &str| {
-            site.attachments
-                && uri.starts_with("blob:")
-                && site.allows(uri.trim_start_matches("blob:"))
-        };
+        let preview = |uri: &str| attachment_blob(site, uri);
         assert!(preview("blob:https://web.whatsapp.com/2f9c-4b1e"));
         for uri in [
             "blob:https://evil.test/2f9c-4b1e",
