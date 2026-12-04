@@ -27,6 +27,8 @@ use super::{
     selected_id, with_shared,
 };
 
+pub(super) const MIN_MEDIA_MS: u64 = 5_000;
+
 #[derive(Default)]
 pub(super) struct Now {
     pub title: String,
@@ -238,7 +240,9 @@ impl MediaSource for PhoneSource {
         if !cx.state.devices.get(id)?.connected {
             return None;
         }
-        let m = cx.state.media.get(id).filter(|m| !m.title.is_empty())?;
+        let m = cx.state.media.get(id).filter(|m| {
+            !m.title.is_empty() && (m.length_ms == 0 || m.length_ms >= MIN_MEDIA_MS as i64)
+        })?;
         let own = (!m.art_path.is_empty()).then(|| PathBuf::from(&m.art_path));
         let (art, tint) = self.image.of(own, &self.covers, &m.artist, &m.title);
         let subtitle = [m.artist.as_str(), m.album.as_str()]

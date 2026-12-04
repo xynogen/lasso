@@ -29,7 +29,9 @@ fn pick(tracks: &[Track]) -> Option<usize> {
     tracks
         .iter()
         .enumerate()
-        .filter(|(_, t)| !t.title.is_empty())
+        .filter(|(_, t)| {
+            !t.title.is_empty() && (t.length_ms == 0 || t.length_ms >= super::bar::MIN_MEDIA_MS)
+        })
         .min_by_key(|(_, t)| !t.playing)
         .map(|(i, _)| i)
 }
@@ -225,6 +227,17 @@ mod tests {
             playing,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn short_clips_do_not_steal_the_audio_bar() {
+        let mut clip = t("whatsapp", "Voice clip", true);
+        clip.length_ms = 4_999;
+        let mut song = t("player", "Song", false);
+        song.length_ms = 5_000;
+        assert_eq!(pick(std::slice::from_ref(&clip)), None);
+        assert_eq!(pick(&[clip, song]), Some(1));
+        assert_eq!(pick(&[t("radio", "Live stream", true)]), Some(0));
     }
 
     /// A source with a cover for every track, after a short delay.
