@@ -83,6 +83,10 @@ export component NowPlaying inherits Card {
 
     border-top-left-radius: 0;
     border-top-right-radius: 0;
+    // The notch is part of the window's top edge, not a card on top of it: a border or shadow
+    // would stop at the concave corners and break the curve.
+    border-width: 0;
+    drop-shadow-color: transparent;
     // Concave corners that curve the card into the top edge. Each is a square of
     // the same picture; a panel-coloured quarter disc then cuts the curve.
     CoverArt { x: -16px; y: 0; width: 16px; height: 16px; background: Theme.card; art: root.track-art; tint: root.track-tint; shift: 0; full-width: parent.width + 32px; full-height: parent.height; }
