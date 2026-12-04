@@ -26,6 +26,8 @@ fn main() -> AppResult {
         window.on_dismiss_group(|app| eprintln!("preview: dismiss-group {app}"));
         return snapshot(&window, path.into());
     }
+    let settings = lasso::settings::load();
+    lasso::settings::bind(&window, settings);
     let tray = tray(&window)?;
     let _live = if std::env::var_os("LASSO_PREVIEW").is_none() {
         // Fails if KDE Connect already owns port 1716; it shares our config.
@@ -70,7 +72,8 @@ fn snapshot_selection(value: &str, devices: usize) -> Option<(i32, i32)> {
     let (device, section) = value.split_once(',')?;
     let device = device.trim().parse::<usize>().ok()?;
     let section = section.trim().parse::<i32>().ok()?;
-    (device < devices && (0..=3).contains(&section))
+    // 4 is WhatsApp Web, which needs a live browser; 5 is Settings.
+    (device < devices && matches!(section, 0..=3 | 5))
         .then_some((i32::try_from(device).ok()?, section))
 }
 
@@ -139,7 +142,8 @@ mod tests {
     #[test]
     fn snapshot_rejects_invalid_indexes_and_trailing_fields() {
         assert_eq!(snapshot_selection(" 2, 3 ", 3), Some((2, 3)));
-        for invalid in ["3,0", "-1,0", "0,4", "0,-1", "0,0,1", "0", "x,1"] {
+        assert_eq!(snapshot_selection("0,5", 1), Some((0, 5)));
+        for invalid in ["3,0", "-1,0", "0,4", "0,6", "0,-1", "0,0,1", "0", "x,1"] {
             assert_eq!(snapshot_selection(invalid, 3), None, "{invalid}");
         }
     }

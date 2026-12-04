@@ -94,7 +94,7 @@ pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
             browser.take();
             hide_loaded.set(None);
         }
-        CloseRequestResponse::HideWindow
+        crate::settings::close_window(&ui)
     });
 
     let publish = super::super::panel_notification_sink(ui);

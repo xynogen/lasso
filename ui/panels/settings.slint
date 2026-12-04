@@ -1,0 +1,63 @@
+import { ComboBox, Switch } from "std-widgets.slint";
+import { Caption, Card, Divider, Heading, Page, PageHeader } from "../components/primitives.slint";
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    padding: 12px; spacing: 8px;
+    VerticalLayout {
+        alignment: center; spacing: 4px; horizontal-stretch: 1;
+        Heading { text: root.title; overflow: elide; }
+        Caption { text: root.detail; overflow: elide; }
+    }
+    VerticalLayout { alignment: center; @children }
+}
+
+// Values are saved to settings.json by Rust on every change.
+export component SettingsPane inherits Page {
+    in-out property <int> theme;
+    in-out property <bool> close-to-tray;
+    in-out property <bool> whatsapp;
+    callback changed-settings();
+    PageHeader { title: "Settings"; }
+    Heading { text: "App"; }
+    Card {
+        VerticalLayout {
+            SettingRow {
+                title: "Theme";
+                detail: "Follow the system, or always use light or dark.";
+                ComboBox {
+                    width: 120px;
+                    model: ["System", "Light", "Dark"];
+                    current-index <=> root.theme;
+                    accessible-label: "Theme";
+                    selected => { root.changed-settings(); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                title: "Close to tray";
+                detail: "Keep Lasso running in the tray when you close the window.";
+                Switch {
+                    checked <=> root.close-to-tray;
+                    accessible-label: "Close to tray";
+                    toggled => { root.changed-settings(); }
+                }
+            }
+        }
+    }
+    Heading { text: "Apps"; }
+    Card {
+        VerticalLayout {
+            SettingRow {
+                title: "WhatsApp Web";
+                detail: "Show the WhatsApp tab and its notifications.";
+                Switch {
+                    checked <=> root.whatsapp;
+                    accessible-label: "WhatsApp Web";
+                    toggled => { root.changed-settings(); }
+                }
+            }
+        }
+    }
+}

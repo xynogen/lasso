@@ -1,5 +1,6 @@
 pub mod live;
 pub mod platform;
+pub mod settings;
 pub mod state;
 
 // These allowances are limited to the Rust emitted by the Slint compiler.

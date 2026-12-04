@@ -40,3 +40,14 @@ if [ ! -s "$raw" ] || ! printf '%s\n' "$output" | grep -qx 'preview: run-command
     exit 1
 fi
 printf 'UI smoke test passed: Commands → Run (Xvfb, preview)\n'
+
+# Settings renders in both schemes on a small and a wide screen.
+for dark in 0 1; do
+    for screen in 800x600 1600x900; do
+        timeout 15s env -u WAYLAND_DISPLAY SLINT_BACKEND=winit-software LASSO_SNAPSHOT="$raw" \
+            LASSO_DARK=$dark LASSO_SELECT=0,5 xvfb-run -a -s "-screen 0 ${screen}x24" ./target/debug/lasso >/dev/null
+        [ -s "$raw" ] || { printf 'Settings did not render (dark=%s, %s)\n' "$dark" "$screen" >&2; exit 1; }
+        : >"$raw"
+    done
+done
+printf 'UI smoke test passed: Settings (Xvfb, light and dark)\n'

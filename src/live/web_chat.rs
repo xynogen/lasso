@@ -257,6 +257,7 @@ pub(super) fn bind_web_chats(ui: &MainWindow, publish: super::NotificationSink) 
             bind_chat(ui, chat, browser, x11.clone(), publish.clone())
         })
         .collect();
+    let close_ui = ui.as_weak();
     ui.window().on_close_requested(move || {
         // Park every child before Slint destroys its X11 window; notices still reach Home.
         for browser in &browsers {
@@ -268,7 +269,11 @@ pub(super) fn bind_web_chats(ui: &MainWindow, publish: super::NotificationSink) 
                 stop(browser.take());
             }
         }
-        CloseRequestResponse::HideWindow
+        close_ui
+            .upgrade()
+            .map_or(CloseRequestResponse::HideWindow, |ui| {
+                crate::settings::close_window(&ui)
+            })
     });
     timers
 }
@@ -360,7 +365,8 @@ fn bind_chat(
         let result = (|| -> anyhow::Result<()> {
             let mut browser = browser.borrow_mut();
             // Start once on its own after launch, so web chat is loaded before the first click.
-            let preload = !preloaded.get() && started.elapsed() >= PRELOAD_DELAY;
+            let preload =
+                !preloaded.get() && started.elapsed() >= PRELOAD_DELAY && ui.get_whatsapp_setting();
             if browser.is_none() && (panel.visible || preload) {
                 preloaded.set(true);
                 *browser = Some(spawn(&ui, chat.site, publish.clone())?);

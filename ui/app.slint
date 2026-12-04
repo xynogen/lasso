@@ -13,6 +13,7 @@ import { MessagesPane } from "panels/messages.slint";
 import { LocalPlayer } from "panels/local-player.slint";
 import { NowPlaying } from "panels/now-playing.slint";
 import { Sidebar } from "panels/sidebar.slint";
+import { SettingsPane } from "panels/settings.slint";
 import { Preview } from "preview.slint";
 import { Theme } from "theme.slint";
 export { Tray } from "tray.slint";
@@ -116,6 +117,23 @@ export component MainWindow inherits Window {
     // Files dragged from the desktop and held over the window; Rust counts them from window events.
     in property <int> hovered-files;
     in property <[CommandPreview]> commands: Preview.commands;
+    // Settings, saved by Rust. `theme` is 0 system, 1 light, 2 dark.
+    in-out property <int> theme;
+    in-out property <bool> close-to-tray: true;
+    in-out property <bool> whatsapp-setting: true;
+    callback settings-changed();
+    // The tab exists only when this platform has WhatsApp Web and the user wants it.
+    property <bool> whatsapp-shown: root.whatsapp-enabled && root.whatsapp-setting;
+    // Turning WhatsApp off closes the page at once, like its Close action.
+    changed whatsapp-setting => {
+        if !root.whatsapp-setting {
+            if root.selected-section == 4 { root.selected-section = 0; }
+            root.close-whatsapp();
+        }
+    }
+    changed theme => {
+        Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
     // Dev only: force a scheme for screenshots.
     public function set-dark(dark: bool) {
         Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
@@ -154,7 +172,7 @@ export component MainWindow inherits Window {
         root.transfer-history-only = true;
         root.selected-section = 2;
     }
-    public function open-whatsapp() { root.selected-section = 4; }
+    public function open-whatsapp() { if root.whatsapp-shown { root.selected-section = 4; } }
     changed selected-device => { root.preview-feedback = ""; root.selection-changed(); }
     changed selected-section => {
         root.preview-feedback = "";
@@ -206,7 +224,7 @@ export component MainWindow inherits Window {
             has-transfers: root.device-transfers.length > 0;
             badges: root.badges;
             pages: root.pages;
-            whatsapp-enabled: root.whatsapp-enabled;
+            whatsapp-enabled: root.whatsapp-shown;
             whatsapp-badge: root.whatsapp-badge;
             whatsapp-disconnect-available: root.whatsapp-disconnect-available;
             whatsapp-disconnecting: root.whatsapp-disconnecting;
@@ -265,7 +283,7 @@ export component MainWindow inherits Window {
                     TextButton { icon: IconSet.Check; text: "Accept"; tone: ButtonTone.primary; accessible-label: "Accept pairing with " + r.name; clicked => { root.accept-pairing(r.id); } }
                 }
 
-                if root.devices.length > 0 && !root.device.connected && root.selected-section != 4 && (root.selected-section != 0 || root.home-empty) && !(root.selected-section == 2 && root.device-transfers.length > 0): EmptyState {
+                if root.devices.length > 0 && !root.device.connected && root.selected-section != 4 && root.selected-section != 5 && (root.selected-section != 0 || root.home-empty) && !(root.selected-section == 2 && root.device-transfers.length > 0): EmptyState {
                     icon: root.device.tablet ? root.tablet : root.phone;
                     opacity: 0;
                     init => { self.opacity = 1; }
@@ -343,6 +361,15 @@ export component MainWindow inherits Window {
                         if !root.live { root.preview-feedback = "Commands do not run in this preview."; }
                     }
                 }
+                if root.selected-section == 5: SettingsPane {
+                    opacity: 0;
+                    init => { self.opacity = 1; }
+                    animate opacity { duration: Theme.smooth; easing: ease-out; }
+                    theme <=> root.theme;
+                    close-to-tray <=> root.close-to-tray;
+                    whatsapp <=> root.whatsapp-setting;
+                    changed-settings => { root.settings-changed(); }
+                }
                 if root.preview-feedback != "": Toast {
                     message: root.preview-feedback;
                     dismiss => { root.preview-feedback = ""; }
@@ -358,7 +385,7 @@ export component MainWindow inherits Window {
                 }
                 if root.home-pane: HomePane {
                     notices: root.notices;
-                    whatsapp-enabled: root.whatsapp-enabled;
+                    whatsapp-enabled: root.whatsapp-shown;
                     open-whatsapp => { root.open-whatsapp(); }
                     notice-action(id, label) => {
                         root.notice-action(id, label);

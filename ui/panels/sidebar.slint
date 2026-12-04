@@ -274,6 +274,13 @@ export component Sidebar inherits Rectangle {
             }
         }
         Rectangle { vertical-stretch: 1; }
+        NavRow {
+            compact: root.compact;
+            title: "Settings";
+            icon: IconSet.Settings;
+            selected: root.selected-section == 5;
+            clicked => { root.selected-section = 5; }
+        }
         if root.unpair-visible: NavRow {
             compact: root.compact;
             title: "Unpair";
