@@ -10,7 +10,6 @@ use std::{
 
 use anyhow::{Context, ensure};
 use gtk::prelude::{Cast, ContainerExt, GtkSettingsExt, WidgetExt};
-use serde::Deserialize;
 use webkit2gtk::{
     CacheModel, CookieManagerExt, CookiePersistentStorage, NavigationPolicyDecision,
     NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecisionExt,
@@ -45,21 +44,9 @@ pub fn run_web_chat_worker(arg: &std::ffi::OsStr) -> anyhow::Result<bool> {
 
 /// Page size, in pixels, until the chat panel has been laid out once.
 const PRELOAD_SIZE: (u16, u16) = (1000, 700);
-/// Longest title or text kept from one web notification.
-const MAX_NOTICE_CHARS: usize = 4000;
-
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-struct PageNotice {
-    title: String,
-    text: String,
-}
-
-fn page_notice(message: &str) -> Option<(String, String)> {
-    let notice: PageNotice = serde_json::from_str(message).ok()?;
-    let trim = |value: String| value.chars().take(MAX_NOTICE_CHARS).collect::<String>();
-    let (title, text) = (trim(notice.title), trim(notice.text));
-    (!(title.is_empty() && text.is_empty())).then_some((title, text))
-}
+#[cfg(test)]
+use super::super::whatsapp::MAX_NOTICE_CHARS;
+use super::super::whatsapp::page_notice;
 
 fn worker(site: Site) -> anyhow::Result<()> {
     site.validate_origin()?;

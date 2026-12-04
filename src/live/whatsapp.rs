@@ -2,12 +2,16 @@
 
 use crate::{state::WHATSAPP_WEB_NOTICE, ui::MainWindow};
 
+#[cfg(target_os = "linux")]
 use super::web_chat::{Chat, Panel, Site};
 
+const URL: &str = "https://web.whatsapp.com/";
+
+#[cfg(target_os = "linux")]
 pub(super) const SITE: Site = Site {
     app_name: "WhatsApp",
     page_name: "WhatsApp Web",
-    url: "https://web.whatsapp.com/",
+    url: URL,
     profile: "whatsapp",
     worker_arg: "--whatsapp-worker",
     notice_prefix: WHATSAPP_WEB_NOTICE,
@@ -15,6 +19,7 @@ pub(super) const SITE: Site = Site {
     attachments: true,
 };
 
+#[cfg(target_os = "linux")]
 pub(super) const CHAT: Chat = Chat {
     site: SITE,
     enable: MainWindow::set_whatsapp_enabled,
@@ -39,6 +44,64 @@ pub(super) const CHAT: Chat = Chat {
     },
     set_error: MainWindow::set_whatsapp_error,
 };
+
+#[cfg(target_os = "linux")]
+pub(super) fn prepare() -> anyhow::Result<bool> {
+    use slint::winit_030::winit::{event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
+
+    if let Some(arg) = std::env::args_os().nth(1)
+        && super::web_chat::run_web_chat_worker(&arg)?
+    {
+        return Ok(true);
+    }
+    if std::env::var_os("LASSO_SNAPSHOT").is_none() && has_display() {
+        let mut builder = EventLoop::with_user_event();
+        builder.with_x11();
+        // XWayland composites the WebKit child over an opaque Slint window.
+        slint::BackendSelector::new()
+            .with_winit_event_loop_builder(builder)
+            .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(false))
+            .select()?;
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+fn has_display() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn bind(ui: &MainWindow) -> Vec<slint::Timer> {
+    if !has_display() {
+        return Vec::new();
+    }
+    super::web_chat::bind_web_chats(ui, super::panel_notification_sink(ui))
+}
+
+/// Longest title or text kept from one web notification.
+pub(super) const MAX_NOTICE_CHARS: usize = 4000;
+
+pub(super) fn page_notice(message: &str) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct PageNotice {
+        title: String,
+        text: String,
+    }
+    if message.len() > 64 * 1024 {
+        return None;
+    }
+    let notice: PageNotice = serde_json::from_str(message).ok()?;
+    let trim = |value: String| value.chars().take(MAX_NOTICE_CHARS).collect::<String>();
+    let (title, text) = (trim(notice.title), trim(notice.text));
+    (!(title.is_empty() && text.is_empty())).then_some((title, text))
+}
+
+#[cfg(windows)]
+#[path = "whatsapp/windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub(super) use windows::bind;
 
 /// WebKitGTK does not reliably raise `show-notification` for WhatsApp, so the page reports its
 /// own notifications. Granted permission stops WhatsApp from waiting for a browser prompt.

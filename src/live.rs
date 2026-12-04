@@ -19,10 +19,8 @@ mod pc_notifications;
 mod system_volume;
 #[cfg(target_os = "linux")]
 mod web_chat;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod whatsapp;
-#[cfg(target_os = "linux")]
-pub use web_chat::run_web_chat_worker;
 
 pub use art::ArtSource;
 pub use messages::conversations;
@@ -283,9 +281,22 @@ thread_local! {
 type NotificationSink =
     Arc<dyn Fn(kdeconnect_core::plugins::notification::Notification) -> bool + Send + Sync>;
 
-#[cfg(target_os = "linux")]
-pub fn bind_web_chats(ui: &MainWindow) -> Vec<slint::Timer> {
-    web_chat::bind_web_chats(ui, panel_notification_sink(ui))
+/// Configure the native host before Slint creates a window. `true` means this was a worker run.
+pub fn prepare_whatsapp() -> anyhow::Result<bool> {
+    #[cfg(target_os = "linux")]
+    return whatsapp::prepare();
+    #[cfg(not(target_os = "linux"))]
+    Ok(false)
+}
+
+pub fn bind_whatsapp(ui: &MainWindow) -> Vec<slint::Timer> {
+    #[cfg(any(target_os = "linux", windows))]
+    return whatsapp::bind(ui);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = ui;
+        Vec::new()
+    }
 }
 
 #[cfg(target_os = "linux")]

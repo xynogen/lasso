@@ -322,6 +322,7 @@ impl Desktop for Windows {
             .map_err(|e| format!("Cannot open the folder: {e}"))
     }
 
+    #[allow(unsafe_code)]
     fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
         use std::os::windows::ffi::OsStrExt;
         use windows::{
@@ -338,7 +339,8 @@ impl Desktop for Windows {
         use windows::Win32::System::Com::{
             COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
         };
-        // This runs on a fresh background thread; the dialog needs a COM apartment.
+        // SAFETY: this runs on a fresh background thread. The null-terminated path stays
+        // alive through the dialog call, and successful COM initialization is balanced here.
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED)
                 .ok()

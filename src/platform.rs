@@ -7,6 +7,8 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
+pub(crate) mod webview;
+#[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::LASSO_TOAST_HINT;

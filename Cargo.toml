@@ -57,6 +57,11 @@ serde = { version = "1", features = ["derive"] }
 rustix = { version = "1", features = ["stdio"] }
 
 [target.'cfg(windows)'.dependencies]
+wry = { version = "0.58.2", default-features = false }
+webview2-com = "0.39.1"
+serde = { version = "1", features = ["derive"] }
+url = "2.5.9"
+webbrowser = "1.2.8"
 rfd = "0.15"
 tauri-winrt-notification = "0.8.1"
 windows = { version = "0.62.2", features = [

@@ -1,0 +1,195 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+
+use anyhow::Context;
+use kdeconnect_core::plugins::notification::Notification;
+use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
+
+use crate::{
+    platform::webview::{Browser, Navigation, Viewport},
+    state::now_ms,
+};
+
+use super::{MainWindow, NOTIFICATION_BRIDGE, URL, WHATSAPP_WEB_NOTICE, page_notice};
+
+fn navigation(url: &str, clicked: bool, popup: bool) -> Navigation {
+    if url.starts_with(URL) {
+        return if popup {
+            Navigation::Block
+        } else {
+            Navigation::Embed
+        };
+    }
+    if clicked
+        && !url.contains('\\')
+        && let Ok(uri) = url::Url::parse(url)
+        && matches!(uri.scheme(), "http" | "https")
+        && uri.host().is_some()
+        && uri.username().is_empty()
+        && uri.password().is_none()
+    {
+        return Navigation::External;
+    }
+    Navigation::Block
+}
+
+pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
+    let browser = Rc::new(RefCell::new(None::<Browser>));
+    let loaded = Rc::new(Cell::new(None));
+    ui.set_whatsapp_enabled(true);
+
+    let clear_browser = browser.clone();
+    let weak = ui.as_weak();
+    ui.on_disconnect_whatsapp(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(browser) = clear_browser.try_borrow() else {
+            return;
+        };
+        let Some(browser) = browser.as_ref() else {
+            return;
+        };
+        if ui.get_whatsapp_disconnecting() {
+            return;
+        }
+        ui.set_whatsapp_disconnecting(true);
+        let weak = weak.clone();
+        if let Err(error) = browser.clear_session(move |ok| {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if ok {
+                    ui.set_whatsapp_reloads(ui.get_whatsapp_reloads().wrapping_add(1));
+                } else {
+                    ui.set_whatsapp_error("Could not clear the local WhatsApp session.".into());
+                }
+                ui.set_whatsapp_disconnecting(false);
+            });
+        }) {
+            tracing::warn!(%error, "could not clear WhatsApp session");
+            ui.set_whatsapp_error("Could not clear the local WhatsApp session.".into());
+            ui.set_whatsapp_disconnecting(false);
+        }
+    });
+
+    let close_browser = browser.clone();
+    let close_loaded = loaded.clone();
+    ui.on_close_whatsapp(move || {
+        if let Ok(mut browser) = close_browser.try_borrow_mut() {
+            browser.take();
+            close_loaded.set(None);
+        }
+    });
+    let hide_browser = browser.clone();
+    let hide_loaded = loaded.clone();
+    let hide_ui = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        let Some(ui) = hide_ui.upgrade() else {
+            return CloseRequestResponse::HideWindow;
+        };
+        if ui.get_whatsapp_disconnecting() {
+            return CloseRequestResponse::KeepWindowShown;
+        }
+        if let Ok(mut browser) = hide_browser.try_borrow_mut() {
+            browser.take();
+            hide_loaded.set(None);
+        }
+        CloseRequestResponse::HideWindow
+    });
+
+    let publish = super::super::panel_notification_sink(ui);
+    let notices = Rc::new(Cell::new(0_u64));
+    let weak = ui.as_weak();
+    let load_failed = Rc::new(Cell::new(false));
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(mut browser) = browser.try_borrow_mut() else { return };
+        if load_failed.replace(false) && !ui.get_whatsapp_disconnecting() {
+            browser.take();
+            loaded.set(None);
+            ui.set_whatsapp_error("Could not load WhatsApp Web. Check your connection and try again.".into());
+        }
+        let bounds = [ui.get_whatsapp_x(), ui.get_whatsapp_y(), ui.get_whatsapp_width(), ui.get_whatsapp_height()];
+        let viewport = Viewport {
+            bounds: bounds.map(|value| value * ui.window().scale_factor()),
+            visible: ui.window().is_visible() && ui.get_whatsapp_visible() && bounds[2] > 0.0 && bounds[3] > 0.0,
+            dark: ui.get_whatsapp_dark(),
+        };
+        let reload = ui.get_whatsapp_reloads();
+        let result = (|| -> anyhow::Result<()> {
+            if browser.is_none() && viewport.visible {
+                let profile = dirs::data_local_dir().context("Missing Local AppData directory")?
+                    .join("lasso").join("whatsapp");
+                let publish = publish.clone();
+                let notices = notices.clone();
+                let failed = load_failed.clone();
+                let view = Browser::open(ui.window(), profile, NOTIFICATION_BRIDGE, navigation, move |url, message| {
+                    if url.starts_with(URL) && let Some((title, text)) = page_notice(message) {
+                        let id = notices.get();
+                        notices.set(id.wrapping_add(1));
+                        publish(Notification {
+                            id: Some(format!("{WHATSAPP_WEB_NOTICE}{id}")),
+                            app_name: Some("WhatsApp".into()),
+                            title: Some(title),
+                            text: Some(text),
+                            time: Some(now_ms().to_string()),
+                            is_clearable: Some(true),
+                            ..Default::default()
+                        });
+                    }
+                }, move || {
+                    failed.set(true);
+                })?;
+                view.load(URL)?;
+                *browser = Some(view);
+            }
+            let Some(view) = browser.as_ref() else { return Ok(()) };
+            if loaded.get().is_some_and(|previous| previous != reload) {
+                view.load(URL)?;
+            }
+            view.show(viewport)?;
+            loaded.set(Some(reload));
+            Ok(())
+        })();
+        if let Err(error) = result {
+            browser.take();
+            loaded.set(None);
+            tracing::warn!(%error, "could not open WhatsApp Web");
+            ui.set_whatsapp_error("Could not start WhatsApp Web. Check that Microsoft Edge WebView2 Runtime is installed.".into());
+        }
+        ui.set_whatsapp_disconnect_available(browser.is_some());
+    });
+    vec![timer]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_whatsapp_origin_embeds_and_only_clicks_leave() {
+        for (url, clicked, popup, expected) in [
+            (URL, false, false, Navigation::Embed),
+            (URL, true, true, Navigation::Block),
+            (
+                "https://web.whatsapp.com.evil.test/",
+                false,
+                false,
+                Navigation::Block,
+            ),
+            (
+                "https://web.whatsapp.com@evil.test/",
+                true,
+                false,
+                Navigation::Block,
+            ),
+            ("https://example.org/", true, true, Navigation::External),
+            ("https://example.org/", false, false, Navigation::Block),
+            ("file:///C:/secret", true, false, Navigation::Block),
+            ("javascript:alert(1)", true, true, Navigation::Block),
+        ] {
+            assert!(navigation(url, clicked, popup) == expected, "{url}");
+        }
+    }
+}

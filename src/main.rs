@@ -13,27 +13,8 @@ fn main() -> AppResult {
                 .unwrap_or_else(|_| "warn,kdeconnect_core=info".into()),
         )
         .init();
-    #[cfg(target_os = "linux")]
-    if let Some(arg) = std::env::args_os().nth(1)
-        && lasso::live::run_web_chat_worker(&arg)?
-    {
+    if lasso::live::prepare_whatsapp()? {
         return Ok(());
-    }
-    #[cfg(target_os = "linux")]
-    let whatsapp = std::env::var_os("LASSO_SNAPSHOT").is_none()
-        && std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
-    #[cfg(target_os = "linux")]
-    if whatsapp {
-        use slint::winit_030::winit::{
-            event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11,
-        };
-        let mut builder = EventLoop::with_user_event();
-        builder.with_x11();
-        slint::BackendSelector::new()
-            .with_winit_event_loop_builder(builder)
-            // XWayland must composite the native WebKit child over an opaque Slint window.
-            .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(false))
-            .select()?;
     }
     let window = MainWindow::new()?;
 
@@ -55,8 +36,7 @@ fn main() -> AppResult {
     } else {
         None
     };
-    #[cfg(target_os = "linux")]
-    let _web_chats = whatsapp.then(|| lasso::live::bind_web_chats(&window));
+    let _whatsapp = lasso::live::bind_whatsapp(&window);
     window.show()?;
     slint::run_event_loop_until_quit()?;
     Ok(())
