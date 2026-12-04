@@ -10,7 +10,7 @@ mod messages;
 pub use devices::DeviceView;
 pub use format::{file_uri_to_path, human_size, now_ms, parse_address, relative_time};
 pub use media::Media;
-pub use messages::{History, SMS_INBOX, SMS_PAGE, phone_key};
+pub use messages::{History, HistoryAction, HistoryRequest, SMS_INBOX, SMS_PAGE, phone_key};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -46,6 +46,7 @@ pub struct AppState {
     pub seen: HashMap<(String, i64), i64>,
     /// (device, thread) -> history page state, set when Lasso asks the phone for it.
     pub history: HashMap<(String, i64), History>,
+    history_request_id: u64,
     /// The phone folder open on the Files page; `None` when not browsing.
     pub storage: Option<Storage>,
 }

@@ -1,4 +1,4 @@
-import { CommandPreview, Conversation, Device, FileKind, Nearby, NoticeGroup, PhoneFolder, Transfer } from "models.slint";
+import { CommandPreview, Conversation, ConversationHistory, Device, FileKind, Nearby, NoticeGroup, PhoneFolder, Transfer } from "models.slint";
 
 // Defaults used before the live adapter supplies models.
 export global Preview {
@@ -33,16 +33,16 @@ export global Preview {
     };
 
     out property <[Conversation]> conversations: [
-        { thread: 1, name: "Alex Rivera", initials: "AR", avatar: "contact", number: "+1 202 555 0101", time: "4:17 PM", unread: 1, more: true,
+        { thread: "1", name: "Alex Rivera", initials: "AR", avatar: "contact", number: "+1 202 555 0101", time: "4:17 PM", unread: 1, history: ConversationHistory.more,
             preview: "Save me a seat", messages: [
                 { day: "Yesterday", body: "Did the slides come through?" },
                 { body: "Yep, opening them now.", sent: true },
                 { day: "Today", body: "Are we still on for 4?" },
                 { body: "Running ten minutes late. Save me a seat.", sent: true },
             ] },
-        { thread: 2, name: "+1 202 555 0102", avatar: "person", number: "+1 202 555 0102", time: "2:18 PM",
+        { thread: "2", name: "+1 202 555 0102", avatar: "person", number: "+1 202 555 0102", time: "2:18 PM",
             preview: "Call me when you land", messages: [{ day: "Today", body: "Call me when you land." }] },
-        { thread: 3, name: "PermataBank", avatar: "sender", number: "PermataBank", time: "Yesterday", loading: true,
+        { thread: "3", name: "PermataBank", avatar: "sender", number: "PermataBank", time: "Yesterday", history: ConversationHistory.loading,
             preview: "Selamat, rekening kamu telah aktif.", messages: [] },
     ];
 

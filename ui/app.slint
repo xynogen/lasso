@@ -83,8 +83,9 @@ export component MainWindow inherits Window {
     callback send-message(string, string, int);
     callback open-attachment(string);
     // SMS history, loaded per thread: the newest page on open, older pages on request.
-    callback open-thread(int);
-    callback load-older(int);
+    callback open-thread(string);
+    callback load-older(string);
+    callback retry-history(string);
     callback notice-action(string, string);
     callback dismiss-notice(string);
     callback dismiss-group(string);
@@ -262,6 +263,7 @@ export component MainWindow inherits Window {
                     }
                     open-thread(thread) => { root.open-thread(thread); }
                     load-older(thread) => { root.load-older(thread); }
+                    retry-history(thread) => { root.retry-history(thread); }
                 }
                 if root.selected-section == 2 && (root.device.connected || root.device-transfers.length > 0): FilesPane {
                     device-name: root.device.name;

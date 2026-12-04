@@ -9,10 +9,27 @@ pub const SMS_PAGE: u32 = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum History {
-    /// Asked the phone; skeleton rows show until the reply.
-    Loading,
+    Loading(HistoryRequest),
+    Failed {
+        older: bool,
+    },
     /// `more`: the last page was full, so older messages may exist.
-    Loaded { more: bool },
+    Loaded {
+        more: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryRequest {
+    pub before: Option<i64>,
+    id: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum HistoryAction {
+    Open,
+    Older,
+    Retry,
 }
 
 /// Android `Telephony.Sms.MESSAGE_TYPE_INBOX`; 2 is sent.
@@ -58,32 +75,46 @@ impl AppState {
         })
     }
 
-    /// True when the newest page should be requested.
-    pub fn open_history(&mut self, device: &str, thread: i64) -> bool {
+    pub fn request_history(
+        &mut self,
+        device: &str,
+        thread: i64,
+        action: HistoryAction,
+    ) -> Option<HistoryRequest> {
         let key = (device.to_owned(), thread);
-        if self.history.contains_key(&key) {
-            return false;
-        }
-        self.history.insert(key, History::Loading);
-        true
+        let messages = self.messages.get(device)?.get(&thread)?;
+        let older = match (action, self.history.get(&key)) {
+            (HistoryAction::Open, None) => false,
+            (HistoryAction::Older, Some(History::Loaded { more: true })) => true,
+            (HistoryAction::Retry, Some(History::Failed { older })) => *older,
+            _ => return None,
+        };
+        // Android includes messages dated exactly at the cursor.
+        let before = if older {
+            Some(messages.first()?.date.checked_sub(1)?)
+        } else {
+            None
+        };
+        self.history_request_id += 1;
+        let request = HistoryRequest {
+            before,
+            id: self.history_request_id,
+        };
+        self.history.insert(key, History::Loading(request));
+        Some(request)
     }
 
-    /// Ask for the page before the oldest message held; `None` unless more may exist.
-    pub fn older_history(&mut self, device: &str, thread: i64) -> Option<i64> {
-        let key = (device.to_owned(), thread);
-        if self.history.get(&key) != Some(&History::Loaded { more: true }) {
-            return None;
+    pub fn fail_history(&mut self, device: &str, thread: i64, request: HistoryRequest) -> bool {
+        let Some(history) = self.history.get_mut(&(device.to_owned(), thread)) else {
+            return false;
+        };
+        if *history != History::Loading(request) {
+            return false;
         }
-        let before = self
-            .messages
-            .get(device)?
-            .get(&thread)?
-            .first()?
-            .date
-            .checked_sub(1)?;
-        self.history.insert(key, History::Loading);
-        // Android returns messages dated at or before the start, newest first.
-        Some(before)
+        *history = History::Failed {
+            older: request.before.is_some(),
+        };
+        true
     }
 
     /// Mark a thread read up to its newest message. True when that changed anything.
@@ -123,9 +154,9 @@ impl AppState {
             if let Some(list) = threads.get_mut(&thread) {
                 list.sort_by_key(|m| m.date);
             }
-            // ponytail: a new incoming SMS during a request also ends Loading; the next page click retries.
+            // The phone does not identify which request produced a batch.
             if let Some(h) = self.history.get_mut(&(id.0.clone(), thread))
-                && *h == History::Loading
+                && matches!(h, History::Loading(_) | History::Failed { .. })
             {
                 *h = History::Loaded {
                     more: u32::try_from(count).is_ok_and(|n| n >= SMS_PAGE),
@@ -210,11 +241,31 @@ mod tests {
     fn sms_history_loads_once_then_pages_older_messages() {
         let mut state = AppState::default();
         state.apply(sms_batch(vec![sms(900, 9_000, true, 1)]));
-        assert_eq!(state.older_history(PHONE, THREAD), None);
+        assert_eq!(
+            state.request_history(PHONE, THREAD, HistoryAction::Older),
+            None
+        );
 
-        assert!(state.open_history(PHONE, THREAD), "first open asks");
-        assert!(!state.open_history(PHONE, THREAD), "asks once");
-        assert_eq!(history(&state), History::Loading);
+        let first = state
+            .request_history(PHONE, THREAD, HistoryAction::Open)
+            .unwrap();
+        assert_eq!(first.before, None);
+        assert_eq!(
+            state.request_history(PHONE, THREAD, HistoryAction::Open),
+            None
+        );
+        assert!(state.fail_history(PHONE, THREAD, first));
+        assert_eq!(history(&state), History::Failed { older: false });
+        assert_eq!(
+            state.request_history(PHONE, THREAD, HistoryAction::Open),
+            None
+        );
+        let retry = state
+            .request_history(PHONE, THREAD, HistoryAction::Retry)
+            .unwrap();
+        assert_eq!(retry.before, None);
+        assert!(!state.fail_history(PHONE, THREAD, first));
+        assert_eq!(history(&state), History::Loading(retry));
 
         let full_page = (0..i64::from(SMS_PAGE))
             .map(|i| sms(i, 1_000 + i, true, 1))
@@ -222,11 +273,20 @@ mod tests {
         state.apply(sms_batch(full_page));
         assert_eq!(history(&state), History::Loaded { more: true });
 
-        assert_eq!(state.older_history(PHONE, THREAD), Some(999));
+        let older = state
+            .request_history(PHONE, THREAD, HistoryAction::Older)
+            .unwrap();
+        assert_eq!(older.before, Some(999));
+        assert!(state.fail_history(PHONE, THREAD, older));
+        assert_eq!(history(&state), History::Failed { older: true });
+        let retry = state
+            .request_history(PHONE, THREAD, HistoryAction::Retry)
+            .unwrap();
+        assert_eq!(retry.before, older.before);
         state.apply(sms_batch((50..60).map(|i| sms(i, i, true, 1)).collect()));
         assert_eq!(history(&state), History::Loaded { more: false });
         assert_eq!(
-            state.older_history(PHONE, THREAD),
+            state.request_history(PHONE, THREAD, HistoryAction::Older),
             None,
             "short page has no more"
         );

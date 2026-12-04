@@ -73,6 +73,8 @@ pub enum AppEvent {
         thread: i64,
         before: Option<i64>,
         count: u32,
+        /// Reports acceptance by the local writer, not a response from the phone.
+        queued: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     DismissNotification(DeviceId, String),
     ReplyToNotification {

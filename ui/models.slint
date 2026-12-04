@@ -10,9 +10,10 @@ export struct Transfer { id: string, name: string, detail: string, progress: flo
 export struct ChatMessage { body: string, day: string, sent: bool, attachment: string }
 // `avatar` like the phone's Messages app: "contact" (initials), "person" (a number
 // without a contact), else "sender" (a named short-code sender, e.g. a bank).
-// `loading`: history page in flight. `more`: older messages can still be fetched.
-export struct Conversation { thread: int, name: string, initials: string, avatar: string, number: string, time: string, preview: string, unread: int,
-    loading: bool, more: bool, messages: [ChatMessage] }
+// Thread IDs are opaque here: Slint int cannot hold the phone's 64-bit IDs.
+export enum ConversationHistory { idle, loading, loading-older, failed, more, complete }
+export struct Conversation { thread: string, name: string, initials: string, avatar: string, number: string, time: string, preview: string, unread: int,
+    history: ConversationHistory, messages: [ChatMessage] }
 // One message of a chat notification; `sender` is set only for others in a group.
 // `image`: a picture message; the phone sends no picture, so the bubble shows an icon.
 export struct ChatLine { sender: string, text: string, mine: bool, image: bool }

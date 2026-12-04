@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use kdeconnect_core::event::AppEvent;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -8,45 +10,76 @@ use crate::{
 
 use super::{Engine, selected_id, send, update};
 
+const SMS_HISTORY_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(super) fn bind_messages(ui: &MainWindow, engine: &Engine) {
-    // SMS history loads per thread: the newest page when a thread opens, older on request.
-    for older in [false, true] {
+    use state::HistoryAction::{Older, Open, Retry};
+
+    for action in [Open, Older, Retry] {
         let weak = ui.as_weak();
-        let e = engine.clone();
-        let request = move |thread: i32| {
+        let engine = engine.clone();
+        let request = move |thread: SharedString| {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(device) = selected_id(&ui) else {
+            let (Some(device), Ok(thread)) = (selected_id(&ui), thread.parse::<i64>()) else {
                 return;
             };
-            let thread = i64::from(thread);
-            let page = update(Some(&ui), |state| {
-                let page = if older {
-                    state.older_history(&device.0, thread).map(Some)
-                } else {
-                    state.open_history(&device.0, thread).then_some(None)
-                };
-                let changed = state::Changed {
-                    messages: page.is_some(),
-                    ..Default::default()
-                };
-                (changed, page)
-            });
-            if let Some(Some(before)) = page {
-                send(
-                    &e,
-                    AppEvent::RequestSmsHistory {
-                        device,
-                        thread,
-                        before,
-                        count: state::SMS_PAGE,
-                    },
-                );
+            let Some(page) = update(Some(&ui), |state| {
+                let page = state.request_history(&device.0, thread, action);
+                (messages_changed(page.is_some()), page)
+            })
+            .flatten() else {
+                return;
+            };
+            let fail = {
+                let weak = weak.clone();
+                let device = device.clone();
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        update(Some(&ui), |state| {
+                            (
+                                messages_changed(state.fail_history(&device.0, thread, page)),
+                                (),
+                            )
+                        });
+                    }
+                }
+            };
+            let (queued, result) = tokio::sync::oneshot::channel();
+            if engine
+                .send(AppEvent::RequestSmsHistory {
+                    device,
+                    thread,
+                    before: page.before,
+                    count: state::SMS_PAGE,
+                    queued,
+                })
+                .is_err()
+            {
+                fail();
+                return;
+            }
+            slint::Timer::single_shot(SMS_HISTORY_TIMEOUT, fail.clone());
+            if let Err(error) = slint::spawn_local({
+                let fail = fail.clone();
+                async move {
+                    match result.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::debug!(%error, "SMS history request not queued");
+                            fail();
+                        }
+                        Err(_) => fail(),
+                    }
+                }
+            }) {
+                tracing::warn!(%error, "could not observe SMS history request result");
+                fail();
             }
         };
-        if older {
-            ui.on_load_older(request);
-        } else {
-            ui.on_open_thread(request);
+        match action {
+            Open => ui.on_open_thread(request),
+            Older => ui.on_load_older(request),
+            Retry => ui.on_retry_history(request),
         }
     }
     let weak = ui.as_weak();
@@ -76,6 +109,13 @@ pub(super) fn bind_messages(ui: &MainWindow, engine: &Engine) {
             ui.set_preview_feedback("Opening attachments is not available yet.".into());
         }
     });
+}
+
+fn messages_changed(messages: bool) -> state::Changed {
+    state::Changed {
+        messages,
+        ..Default::default()
+    }
 }
 
 pub(super) fn refresh_messages(ui: &MainWindow, state: &AppState, device: Option<&DeviceView>) {
@@ -151,7 +191,7 @@ pub fn conversations(
                 .collect();
             let history = state.history.get(&(device.to_owned(), *thread));
             Some(ui::Conversation {
-                thread: i32::try_from(*thread).unwrap_or(-1),
+                thread: thread.to_string().into(),
                 name: contact.unwrap_or(&number).into(),
                 initials: contact.map(initials).unwrap_or_default().into(),
                 // Like the phone: a named sender (bank, operator) has letters in its address.
@@ -163,8 +203,18 @@ pub fn conversations(
                     "person"
                 }
                 .into(),
-                loading: history == Some(&state::History::Loading),
-                more: history == Some(&state::History::Loaded { more: true }),
+                history: match history {
+                    None => ui::ConversationHistory::Idle,
+                    Some(state::History::Loading(page)) if page.before.is_some() => {
+                        ui::ConversationHistory::LoadingOlder
+                    }
+                    Some(state::History::Loading(_)) => ui::ConversationHistory::Loading,
+                    Some(state::History::Failed { .. }) => ui::ConversationHistory::Failed,
+                    Some(state::History::Loaded { more: true }) => ui::ConversationHistory::More,
+                    Some(state::History::Loaded { more: false }) => {
+                        ui::ConversationHistory::Complete
+                    }
+                },
                 number: number.as_str().into(),
                 time: local(last.date)
                     .map(|t| {
@@ -219,9 +269,11 @@ fn initials(name: &str) -> String {
 mod tests {
     #[test]
     fn sms_threads_become_conversations_newest_first_with_days() {
+        use crate::{state, ui};
         use chrono::TimeZone;
         use kdeconnect_core::plugins::sms::{SmsAddress, SmsMessage};
         use slint::Model;
+
         let at = |d, h| {
             chrono::Local
                 .with_ymd_and_hms(2026, 11, d, h, 5, 0)
@@ -270,10 +322,15 @@ mod tests {
         assert_eq!(list[0].unread, 2);
         assert_eq!(list[0].avatar, "person", "a number without a contact");
         assert_eq!(list[1].avatar, "contact");
-        assert!(!list[0].loading && !list[0].more, "nothing requested yet");
-        assert!(state.open_history("p", 2));
+        assert_eq!(list[0].history, ui::ConversationHistory::Idle);
+        let page = state
+            .request_history("p", 2, state::HistoryAction::Open)
+            .unwrap();
         let list = super::conversations(&state, "p", now);
-        assert!(list[0].loading, "skeleton while the first page loads");
+        assert_eq!(list[0].history, ui::ConversationHistory::Loading);
+        assert!(state.fail_history("p", 2, page));
+        let list = super::conversations(&state, "p", now);
+        assert_eq!(list[0].history, ui::ConversationHistory::Failed);
         let days: Vec<_> = list[0].messages.iter().map(|m| m.day.to_string()).collect();
         assert_eq!(days, ["Yesterday", "Today", ""]);
         assert!(list[0].messages.row_data(1).is_some_and(|m| m.sent));

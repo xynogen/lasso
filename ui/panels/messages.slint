@@ -4,7 +4,7 @@ import { Theme } from "../theme.slint";
 import { Caption, Divider, EmptyState, Heading, Icon, PageHeader } from "../components/primitives.slint";
 import { ButtonTone, IconButton, Pressable, TextButton } from "../components/buttons.slint";
 import { Field } from "../components/field.slint";
-import { Conversation } from "../models.slint";
+import { Conversation, ConversationHistory } from "../models.slint";
 
 // Round conversation picture, like the phone's Messages app: initials for a
 // contact, a person for an unknown number, a chat bubble for a named sender.
@@ -39,8 +39,9 @@ export component MessagesPane inherits HorizontalLayout {
     callback send-message(string, string, int);
     callback open-attachment(string);
     // Lazy load: the first page when a thread opens, the next when its top is reached.
-    callback open-thread(int);
-    callback load-older(int);
+    callback open-thread(string);
+    callback load-older(string);
+    callback retry-history(string);
     property <int> selected-sim: 0;
     in-out property <int> selection;
     property <bool> composing;
@@ -48,11 +49,9 @@ export component MessagesPane inherits HorizontalLayout {
     // The first thread opens on its own when the pane shows.
     init => { if conversations.length > 0 { open-thread(conversation.thread); } }
     changed conversation => {
-        if !conversation.loading { loading-older = false; }
-        if conversations.length > 0 { open-thread(conversation.thread); }
+        if conversation.history == ConversationHistory.idle && conversations.length > 0 { open-thread(conversation.thread); }
     }
-    // True while an older page loads; the shown messages stay visible.
-    property <bool> loading-older;
+    property <bool> loading-page: conversation.history == ConversationHistory.loading || conversation.history == ConversationHistory.loading-older;
     property <string> draft;
     property <string> recipient;
 
@@ -170,12 +169,20 @@ export component MessagesPane inherits HorizontalLayout {
             VerticalLayout {
                 horizontal-stretch: 1;
                 padding: 12px; spacing: 8px; alignment: start;
-                if !root.composing && root.conversation.more && !root.conversation.loading: HorizontalLayout {
+                if !root.composing && (root.conversation.history == ConversationHistory.more || root.conversation.history == ConversationHistory.failed): HorizontalLayout {
                     alignment: center;
-                    TextButton { icon: IconSet.History; text: "Load older messages"; tone: ButtonTone.quiet; clicked => { root.loading-older = true; root.load-older(root.conversation.thread); } }
+                    TextButton {
+                        icon: IconSet.History;
+                        text: root.conversation.history == ConversationHistory.failed ? "Could not load messages · Retry" : "Load older messages";
+                        tone: ButtonTone.quiet;
+                        clicked => {
+                            if root.conversation.history == ConversationHistory.failed { root.retry-history(root.conversation.thread); }
+                            else { root.load-older(root.conversation.thread); }
+                        }
+                    }
                 }
                 // Skeleton bubbles pulse while a page of history loads.
-                if !root.composing && root.conversation.loading: VerticalLayout {
+                if !root.composing && root.loading-page: VerticalLayout {
                     spacing: 8px;
                     accessible-role: text;
                     accessible-label: "Loading messages";
@@ -192,7 +199,7 @@ export component MessagesPane inherits HorizontalLayout {
                 }
                 // Hidden while a thread opens, then recreated, so the page fades in instead of popping.
                 // Older pages keep the list on screen.
-                if !root.composing && (!root.conversation.loading || root.loading-older): Rectangle {
+                if !root.composing && root.conversation.history != ConversationHistory.loading: Rectangle {
                     opacity: 0;
                     init => { self.opacity = 1; }
                     animate opacity { duration: 220ms; easing: ease-out; }

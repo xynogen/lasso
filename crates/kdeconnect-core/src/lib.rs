@@ -537,16 +537,18 @@ impl KdeConnectCore {
                 thread,
                 before,
                 count,
+                queued,
             } => {
                 let body = plugins::sms::SmsConversationRequest {
                     thread_id: thread,
                     range_start_timestamp: before,
                     number_to_request: count,
                 };
-                self.send_or_log(
+                let result = self.send(
                     &device,
                     ProtocolPacket::from_body(PacketType::SmsRequestConversation, &body),
                 );
+                let _ = queued.send(result);
             }
             AppEvent::DismissNotification(device, id) => self.send_or_log(
                 &device,
@@ -1087,16 +1089,6 @@ mod tests {
                     json!({"sendSms": true, "addresses": [{"address": "+62"}], "messageBody": "hi", "version": 2}),
                 ),
                 (
-                    AppEvent::RequestSmsHistory {
-                        device: id.clone(),
-                        thread: 7,
-                        before: Some(100),
-                        count: 50,
-                    },
-                    PacketType::SmsRequestConversation,
-                    json!({"threadID": 7, "rangeStartTimestamp": 100, "numberToRequest": 50}),
-                ),
-                (
                     AppEvent::DismissNotification(id.clone(), "n1".into()),
                     PacketType::NotificationRequest,
                     json!({"cancel": "n1"}),
@@ -1144,6 +1136,25 @@ mod tests {
                     Default::default()
                 },
             );
+            let (queued, result) = tokio::sync::oneshot::channel();
+            let thread = i64::from(i32::MAX) + 1;
+            core.kde_events(AppEvent::RequestSmsHistory {
+                device: id.clone(),
+                thread,
+                before: Some(100),
+                count: 50,
+                queued,
+            })
+            .await;
+            assert_eq!(result.await.unwrap().is_ok(), paired && !disabled);
+            if paired && !disabled {
+                let packet = packets.try_recv().unwrap().into_packet();
+                assert_eq!(packet.packet_type, PacketType::SmsRequestConversation);
+                assert_eq!(
+                    packet.body,
+                    json!({"threadID": thread, "rangeStartTimestamp": 100, "numberToRequest": 50})
+                );
+            }
             for (action, kind, body) in actions() {
                 core.kde_events(action).await;
                 if paired && !disabled {

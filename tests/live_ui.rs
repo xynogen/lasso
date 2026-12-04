@@ -348,9 +348,9 @@ fn sms(device: &str, thread_id: i64, id: i64, date: i64) -> ConnectionEvent {
     ))
 }
 
-fn selected_thread(ui: &MainWindow) -> Option<i32> {
+fn selected_thread(ui: &MainWindow) -> Option<i64> {
     let row = usize::try_from(ui.get_conversation_selection()).ok()?;
-    ui.get_conversations().row_data(row).map(|c| c.thread)
+    ui.get_conversations().row_data(row)?.thread.parse().ok()
 }
 
 #[test]
@@ -646,19 +646,20 @@ fn incoming_sms_keeps_the_open_thread_selected() -> TestResult {
     state.apply(connected("t", "Tablet", PairState::Paired));
     live::refresh(&ui, &state, &Changed::all());
 
-    apply_and_refresh(&ui, &mut state, sms("p", 1, 1, 20));
+    let thread = i64::from(i32::MAX) + 1;
+    apply_and_refresh(&ui, &mut state, sms("p", thread, 1, 20));
     apply_and_refresh(&ui, &mut state, sms("p", 2, 2, 10));
-    assert_eq!(selected_thread(&ui), Some(1));
+    assert_eq!(selected_thread(&ui), Some(thread));
 
     apply_and_refresh(&ui, &mut state, sms("p", 2, 3, 30));
     assert_eq!(
-        ui.get_conversations().row_data(0).map(|c| c.thread),
-        Some(2)
+        ui.get_conversations().row_data(0).unwrap().thread.as_str(),
+        "2"
     );
-    assert_eq!(selected_thread(&ui), Some(1));
+    assert_eq!(selected_thread(&ui), Some(thread));
 
     // Thread IDs belong to one device, not to the whole app.
-    state.apply(sms("t", 1, 4, 10));
+    state.apply(sms("t", thread, 4, 10));
     state.apply(sms("t", 3, 5, 20));
     ui.set_selected_device(1);
     live::refresh(&ui, &state, &Changed::all());
