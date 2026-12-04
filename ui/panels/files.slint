@@ -52,6 +52,7 @@ export component FilesPane inherits Page {
     callback cancel-transfer(string);
     callback clear-transfer(string);
     callback action(DeviceAction);
+    callback open-file(string);
     callback open-folder(string);
     callback open-phone-folder(string);
     callback download-phone-file(string);
@@ -103,6 +104,7 @@ export component FilesPane inherits Page {
                 if i > 0: HorizontalLayout { padding-left: 24px; padding-right: 24px; Divider { } }
                 TransferRow {
                     item: t;
+                    open-file(id) => { root.open-file(id); }
                     open-folder(path) => { root.open-folder(path); }
                     cancel(id) => { root.cancel-transfer(id); }
                     clear(id) => { root.clear-transfer(id); }

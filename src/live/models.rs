@@ -249,6 +249,7 @@ fn transfer_row(t: &TransferInfo) -> Transfer {
         done: t.state == TransferState::Completed,
         running: t.state == TransferState::Transferring,
         path: t.path.as_str().into(),
+        can_open: super::callbacks::saved_download(t),
     }
 }
 
@@ -269,6 +270,30 @@ pub(super) fn refresh_tray(tray: &Tray, state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_finished_downloads_with_a_saved_path_can_be_opened() {
+        let mut transfer = TransferInfo {
+            transfer_id: "download".into(),
+            device_id: "phone".into(),
+            filename: "report.pdf".into(),
+            direction: TransferDirection::Download,
+            bytes_transferred: 1,
+            total_bytes: 1,
+            path: "/downloads/report.pdf".into(),
+            phone_source_path: None,
+            state: TransferState::Completed,
+        };
+        assert!(transfer_row(&transfer).can_open);
+        transfer.state = TransferState::Transferring;
+        assert!(!transfer_row(&transfer).can_open);
+        transfer.state = TransferState::Completed;
+        transfer.direction = TransferDirection::Upload;
+        assert!(!transfer_row(&transfer).can_open);
+        transfer.direction = TransferDirection::Download;
+        transfer.path.clear();
+        assert!(!transfer_row(&transfer).can_open);
+    }
 
     #[test]
     fn file_icons_follow_the_extension_unless_the_entry_is_a_folder() {

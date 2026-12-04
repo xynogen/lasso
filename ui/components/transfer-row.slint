@@ -6,6 +6,7 @@ import { IconButton } from "buttons.slint";
 
 export component TransferRow inherits HorizontalLayout {
     in property <Transfer> item;
+    callback open-file(string);
     callback open-folder(string);
     callback cancel(string);
     callback clear(string);
@@ -40,6 +41,16 @@ export component TransferRow inherits HorizontalLayout {
             }
         }
         Text { text: item.detail; color: Theme.fg2; overflow: elide; }
+    }
+    Rectangle {
+        width: 60px;
+        if item.can-open: IconButton {
+            label: "Open " + item.name;
+            icon: IconSet.ExternalLink;
+            y: (parent.height - self.height) / 2;
+            x: (parent.width - self.width) / 2;
+            clicked => { root.open-file(item.id); }
+        }
     }
     IconButton {
         visible: item.path != "";

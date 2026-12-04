@@ -62,6 +62,17 @@ impl Desktop for Linux {
                 .map_err(|e| format!("Cannot open the folder: {e}"))
         })
     }
+
+    fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("Cannot open the file: {e}"))?;
+        run_portal(async {
+            ashpd::desktop::open_uri::OpenFileRequest::default()
+                .send_file(&file)
+                .await
+                .and_then(|request| request.response())
+                .map_err(|e| format!("Cannot open the file: {e}"))
+        })
+    }
 }
 
 /// The engine registers the phone's players on D-Bus as `KDEConnect_…`; they belong to the

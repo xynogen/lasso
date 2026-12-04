@@ -5,7 +5,7 @@ export struct Device { id: string, name: string, tablet: bool, connected: bool, 
 export struct Nearby { id: string, name: string }
 // `path` is the local file; empty while a download is still running.
 // `running`: still moving bytes, so it can be cancelled; otherwise it can be cleared.
-export struct Transfer { id: string, name: string, detail: string, progress: float, progress-known: bool, done: bool, running: bool, path: string }
+export struct Transfer { id: string, name: string, detail: string, progress: float, progress-known: bool, done: bool, running: bool, path: string, can-open: bool }
 
 export struct ChatMessage { body: string, day: string, sent: bool, attachment: string }
 // `avatar` like the phone's Messages app: "contact" (initials), "person" (a number

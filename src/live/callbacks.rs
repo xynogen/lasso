@@ -283,6 +283,36 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
         });
     });
     let weak = ui.as_weak();
+    let opener = desktop.clone();
+    ui.on_open_file(move |id| {
+        let path = with_shared(|shared| {
+            shared
+                .state
+                .transfers
+                .iter()
+                .find(|t| t.transfer_id == id.as_str() && saved_download(t))
+                .map(|t| std::path::PathBuf::from(&t.path))
+        })
+        .flatten();
+        let Some(path) = path else { return };
+        let weak = weak.clone();
+        let opener = opener.clone();
+        std::thread::spawn(move || {
+            let result = path
+                .canonicalize()
+                .map_err(|e| format!("Cannot open the file: {e}"))
+                .and_then(|path| {
+                    if !path.is_file() {
+                        return Err("The saved file is no longer available.".into());
+                    }
+                    opener.open_file(&path)
+                });
+            if let Err(error) = result {
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_preview_feedback(error.into()));
+            }
+        });
+    });
+    let weak = ui.as_weak();
     ui.on_open_folder(move |path| {
         let weak = weak.clone();
         let desktop = desktop.clone();
@@ -292,6 +322,12 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
             }
         });
     });
+}
+
+pub(super) fn saved_download(t: &kdeconnect_core::filetransfer::TransferInfo) -> bool {
+    t.direction == kdeconnect_core::filetransfer::TransferDirection::Download
+        && t.state == TransferState::Completed
+        && !t.path.is_empty()
 }
 
 /// Files dragged from the desktop onto the Files page: count them while they hover, send

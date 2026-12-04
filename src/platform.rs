@@ -17,6 +17,10 @@ pub trait Desktop: Send + Sync {
     fn pick_files(&self) -> Result<Vec<String>, String>;
     /// Show the folder that holds `path` in the file manager.
     fn open_folder(&self, path: &str) -> Result<(), String>;
+    /// Open a saved file with a desktop application, off the UI thread.
+    fn open_file(&self, _: &std::path::Path) -> Result<(), String> {
+        Err("Opening files is not supported on this system.".into())
+    }
 }
 
 /// A track in a media player on this computer.

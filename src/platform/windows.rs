@@ -321,6 +321,33 @@ impl Desktop for Windows {
             .map(drop)
             .map_err(|e| format!("Cannot open the folder: {e}"))
     }
+
+    fn open_file(&self, path: &std::path::Path) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::{
+            Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog},
+            core::PCWSTR,
+        };
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let info = OPENASINFO {
+            pcszFile: PCWSTR(path.as_ptr()),
+            oaifInFlags: OAIF_EXEC,
+            ..Default::default()
+        };
+        // Show Open With instead of invoking the shell's default verb on a downloaded file.
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        };
+        // This runs on a fresh background thread; the dialog needs a COM apartment.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+                .ok()
+                .map_err(|e| format!("Cannot open the file: {e}"))?;
+            let result = SHOpenWithDialog(None, &info);
+            CoUninitialize();
+            result.map_err(|e| format!("Cannot open the file: {e}"))
+        }
+    }
 }
 
 #[cfg(test)]
