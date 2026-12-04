@@ -82,6 +82,7 @@ pub async fn download_icon(
     info: &crate::protocol::PacketPayloadTransferInfo,
     size: u64,
     dest: &std::path::Path,
+    client_config: std::sync::Arc<rustls::ClientConfig>,
 ) -> anyhow::Result<()> {
     // Android sends PNGs of at most a few hundred KB; refuse anything far larger.
     anyhow::ensure!(
@@ -94,7 +95,15 @@ pub async fn download_icon(
     let mut addr = device.address;
     addr.set_port(info.port);
     let part = dest.with_extension("part");
-    crate::transport::receive_payload(&device.device_id, &addr, &part, Some(size), None).await?;
+    crate::transport::receive_payload(
+        client_config,
+        &device.device_id,
+        &addr,
+        &part,
+        Some(size),
+        None,
+    )
+    .await?;
     tokio::fs::rename(&part, dest).await?;
     Ok(())
 }
@@ -106,6 +115,7 @@ impl Notification {
         device: &crate::device::Device,
         payload: Option<(crate::protocol::PacketPayloadTransferInfo, u64)>,
         conn_tx: mpsc::UnboundedSender<ConnectionEvent>,
+        client_config: std::sync::Arc<rustls::ClientConfig>,
     ) {
         let icon = self
             .payload_hash
@@ -131,7 +141,7 @@ impl Notification {
         tokio::spawn(async move {
             let mut image = shown.icon_path.clone();
             if let Some((dest, info, size)) = download {
-                match download_icon(&device, &info, size, &dest).await {
+                match download_icon(&device, &info, size, &dest, client_config).await {
                     Ok(()) => {
                         let path = dest.to_string_lossy().into_owned();
                         let key = shown.id.clone().unwrap_or_default();

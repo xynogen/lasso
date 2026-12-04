@@ -1,4 +1,4 @@
-use kdeconnect_core::{PacketType, ProtocolPacket, plugins::sms::SmsSend};
+use kdeconnect_core::event::AppEvent;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -6,7 +6,7 @@ use crate::{
     ui::{self, MainWindow},
 };
 
-use super::{Engine, packet, refresh, selected_id, send, with_shared};
+use super::{Engine, selected_id, send, update};
 
 pub(super) fn bind_messages(ui: &MainWindow, engine: &Engine) {
     // SMS history loads per thread: the newest page when a thread opens, older on request.
@@ -18,27 +18,30 @@ pub(super) fn bind_messages(ui: &MainWindow, engine: &Engine) {
             let Some(device) = selected_id(&ui) else {
                 return;
             };
-            with_shared(|s| {
-                let body = if older {
-                    s.state.older_history(&device.0, i64::from(thread))
+            let thread = i64::from(thread);
+            let page = update(Some(&ui), |state| {
+                let page = if older {
+                    state.older_history(&device.0, thread).map(Some)
                 } else {
-                    s.state.open_history(&device.0, i64::from(thread))
+                    state.open_history(&device.0, thread).then_some(None)
                 };
-                if let Some(body) = body {
-                    send(
-                        &e,
-                        packet(
-                            device.clone(),
-                            ProtocolPacket::from_body(PacketType::SmsRequestConversation, &body),
-                        ),
-                    );
-                    let changed = state::Changed {
-                        messages: true,
-                        ..state::Changed::default()
-                    };
-                    refresh(&ui, &s.state, &changed);
-                }
+                let changed = state::Changed {
+                    messages: page.is_some(),
+                    ..Default::default()
+                };
+                (changed, page)
             });
+            if let Some(Some(before)) = page {
+                send(
+                    &e,
+                    AppEvent::RequestSmsHistory {
+                        device,
+                        thread,
+                        before,
+                        count: state::SMS_PAGE,
+                    },
+                );
+            }
         };
         if older {
             ui.on_load_older(request);
@@ -58,10 +61,14 @@ pub(super) fn bind_messages(ui: &MainWindow, engine: &Engine) {
         }
         // The phone echoes the sent SMS back as `SmsMessages`, so it shows in the thread
         // without a local copy.
-        // ponytail: no `subID` until the phone reports its SIMs; Android uses its default SIM.
-        let request =
-            ProtocolPacket::from_body(PacketType::SmsRequest, &SmsSend::new(number, body));
-        send(&e, packet(device, request));
+        send(
+            &e,
+            AppEvent::SendSms {
+                device,
+                number: number.to_owned(),
+                message: body.to_owned(),
+            },
+        );
     });
     let weak = ui.as_weak();
     ui.on_open_attachment(move |_| {
@@ -264,7 +271,7 @@ mod tests {
         assert_eq!(list[0].avatar, "person", "a number without a contact");
         assert_eq!(list[1].avatar, "contact");
         assert!(!list[0].loading && !list[0].more, "nothing requested yet");
-        assert!(state.open_history("p", 2).is_some());
+        assert!(state.open_history("p", 2));
         let list = super::conversations(&state, "p", now);
         assert!(list[0].loading, "skeleton while the first page loads");
         let days: Vec<_> = list[0].messages.iter().map(|m| m.day.to_string()).collect();

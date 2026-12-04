@@ -136,6 +136,12 @@ impl Transfers {
             .get(transfer_id)
             .is_some_and(|switch| switch.send(true).is_ok())
     }
+
+    pub(crate) fn cancel_all(&self) {
+        for switch in self.table().values() {
+            let _ = switch.send(true);
+        }
+    }
 }
 
 pub(crate) struct FileTransfer {
@@ -223,6 +229,10 @@ impl FileTransfer {
 
 impl Drop for FileTransfer {
     fn drop(&mut self) {
+        if self.progress.state == TransferState::Transferring && *self.cancel.borrow() {
+            self.progress.state = TransferState::Cancelled;
+            self.report();
+        }
         self.transfers.table().remove(&self.progress.transfer_id);
     }
 }

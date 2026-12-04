@@ -136,8 +136,8 @@ impl ContactsVcards {
 }
 
 /// Per-device plugin state. Owned by the event loop.
-#[derive(Default)]
 pub struct PluginRegistry {
+    keys: crate::crypto::KeyStore,
     disabled: HashMap<DeviceId, HashSet<PluginId>>,
     /// PulseAudio worker per connected device; removing it ends the worker.
     #[cfg(target_os = "linux")]
@@ -153,6 +153,19 @@ pub struct PluginRegistry {
 }
 
 impl PluginRegistry {
+    pub fn new(keys: crate::crypto::KeyStore) -> Self {
+        Self {
+            keys,
+            disabled: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            volume: HashMap::new(),
+            call: None,
+            storage: Default::default(),
+            art: Default::default(),
+            transfers: Default::default(),
+        }
+    }
+
     /// Replace the disabled set for a device (called on connect and on toggle).
     pub fn set_device_disabled(&mut self, device: &DeviceId, disabled: HashSet<PluginId>) {
         self.disabled.insert(device.clone(), disabled);
@@ -230,9 +243,13 @@ impl PluginRegistry {
                 };
                 // Spawn so the event loop is not blocked while the
                 // payload (a photo or video) downloads.
+                let client_config = self.keys.client_config.clone();
                 tokio::spawn(async move {
                     let filename = attachment_file.filename.clone();
-                    match attachment_file.receive(&device, &payload_info).await {
+                    match attachment_file
+                        .receive(&device, &payload_info, client_config)
+                        .await
+                    {
                         Ok(path) => {
                             let _ = connection_tx.send(ConnectionEvent::SmsAttachmentReceived((
                                 device.device_id.clone(),
@@ -303,12 +320,14 @@ impl PluginRegistry {
                     let album_art_url = album_art_url.clone();
                     let art_tx = mpris_connection_tx.clone();
                     let app_tx = connection_tx.clone();
+                    let client_config = self.keys.client_config.clone();
                     tokio::spawn(async move {
                         match plugins::mpris::download_album_art(
                             &device,
                             &player,
                             &album_art_url,
                             &info,
+                            client_config,
                         )
                         .await
                         {
@@ -338,7 +357,12 @@ impl PluginRegistry {
             Incoming::Notification(notification) => {
                 let payload = payload_info.zip(payload_size);
                 notification
-                    .received_packet(&device, payload, connection_tx)
+                    .received_packet(
+                        &device,
+                        payload,
+                        connection_tx,
+                        self.keys.client_config.clone(),
+                    )
                     .await;
             }
             Incoming::Ping(ping) => ping.received_packet(&device, core_tx).await,
@@ -350,6 +374,7 @@ impl PluginRegistry {
                 // Spawn so the event loop is not blocked during the
                 // notification dialog wait + network payload download.
                 let transfers = self.transfers.clone();
+                let client_config = self.keys.client_config.clone();
                 tokio::spawn(async move {
                     if let Err(e) = share_request
                         .receive_share(
@@ -358,6 +383,7 @@ impl PluginRegistry {
                             payload_size,
                             connection_tx,
                             &transfers,
+                            client_config,
                         )
                         .await
                     {
@@ -389,7 +415,7 @@ impl PluginRegistry {
         mut progress: Option<FileTransfer>,
     ) {
         let prepared: anyhow::Result<_> = async {
-            let server_config = crate::global_config()?.key_store.server_config.clone();
+            let server_config = self.keys.server_config.clone();
             let listener = prepare_listener_for_payload()
                 .await
                 .map_err(anyhow::Error::msg)?;

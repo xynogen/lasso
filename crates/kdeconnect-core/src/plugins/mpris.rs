@@ -289,6 +289,7 @@ pub async fn download_album_art(
     player: &str,
     album_art_url: &str,
     info: &PacketPayloadTransferInfo,
+    client_config: std::sync::Arc<rustls::ClientConfig>,
 ) -> anyhow::Result<String> {
     let cache_dir = dirs::cache_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
@@ -311,7 +312,16 @@ pub async fn download_album_art(
     // Write beside the final name, then rename: readers (`cached_album_art`, the UI)
     // must never see a half-written cover, or the player shows none.
     let part = dest.with_extension("art.part");
-    if let Err(err) = receive_payload(&device.device_id, &remote_addr, &part, None, None).await {
+    if let Err(err) = receive_payload(
+        client_config,
+        &device.device_id,
+        &remote_addr,
+        &part,
+        None,
+        None,
+    )
+    .await
+    {
         let _ = tokio::fs::remove_file(&part).await;
         return Err(err);
     }
@@ -470,6 +480,7 @@ pub fn monitor_mpris(
     core_tx: mpsc::UnboundedSender<crate::event::CoreEvent>,
     art: LocalArt,
 ) -> CallSignal {
+    let lifetime = core_tx.clone();
     let broadcast = move |packet: ProtocolPacket| {
         let _ = core_tx.send(crate::event::CoreEvent::Broadcast(packet));
     };
@@ -484,7 +495,7 @@ pub fn monitor_mpris(
         let mut watched_players: HashSet<String> = HashSet::new();
         let mut known_volumes = HashMap::new();
 
-        loop {
+        while !lifetime.is_closed() {
             // Only the latest signal counts (a call may start and end within one tick).
             if let Some(call_active) = call_rx.try_iter().last() {
                 if call_active {
@@ -550,6 +561,7 @@ pub fn monitor_mpris(
 
                     let name = name.clone();
                     let broadcast = broadcast.clone();
+                    let lifetime = lifetime.clone();
                     let art = art.clone();
                     tokio::task::spawn_blocking(move || {
                         let Ok(player) = get_mpris_players(Some(&name)) else {
@@ -563,6 +575,9 @@ pub fn monitor_mpris(
                             }
                         };
                         for event in events {
+                            if lifetime.is_closed() {
+                                break;
+                            }
                             match event {
                                 Ok(mpris::Event::Playing)
                                 | Ok(mpris::Event::Paused)

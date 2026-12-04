@@ -204,10 +204,9 @@ async fn complete_handshake(
 
     // Filter capabilities based on per-device disabled plugins so the phone
     // immediately knows which packet types to stop sending.
-    let sent = match filtered_identity_for_device(&id.0)
-        .await
-        .and_then(|identity| identity_raw(&identity))
-    {
+    let disabled = plugin_config::load_disabled_plugins(&id.0).await;
+    let identity = without_disabled(&our_identity, &disabled);
+    let sent = match identity_raw(&identity) {
         Ok(raw) => tls_stream
             .write_all(&raw)
             .await
@@ -274,37 +273,42 @@ fn apply_keepalive(stream: &TcpStream) {
 }
 
 pub struct TcpTransport {
-    listen_addr: SocketAddr,
+    listener: TcpListener,
     hs: Handshake,
 }
 
 impl TcpTransport {
-    pub fn new(
+    pub fn bind(
         config: &crate::config::Config,
         trust: TrustStore,
         event_tx: &mpsc::UnboundedSender<TransportEvent>,
-    ) -> Self {
-        Self {
-            listen_addr: config.listen_addr,
-            hs: Handshake::new(config, trust, event_tx),
-        }
-    }
-
-    pub async fn listen(&self) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Self> {
+        use anyhow::Context as _;
         use socket2::{Domain, Protocol, Socket, Type};
+        let addr = config.listen_addr;
 
         // SO_REUSEADDR prevents "address already in use" when the service
         // restarts before the OS has released the port from the previous instance.
         let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
         socket.set_reuse_address(true)?;
         socket.set_nonblocking(true)?;
-        socket.bind(&self.listen_addr.into())?;
-        socket.listen(128)?;
-        let listener = TcpListener::from_std(std::net::TcpListener::from(socket))?;
-        info!("TCP listener bound to {}", self.listen_addr);
+        socket
+            .bind(&addr.into())
+            .with_context(|| format!("binding TCP listener on {addr}"))?;
+        socket
+            .listen(128)
+            .with_context(|| format!("starting TCP listener on {addr}"))?;
+        Ok(Self {
+            listener: TcpListener::from_std(std::net::TcpListener::from(socket))?,
+            hs: Handshake::new(config, trust, event_tx),
+        })
+    }
+
+    pub async fn listen(&self) -> anyhow::Result<()> {
+        info!("TCP listener bound to {}", self.listener.local_addr()?);
 
         loop {
-            match listener.accept().await {
+            match self.listener.accept().await {
                 Ok((mut stream, peer)) => {
                     info!(peer = ?peer, "[tcp] new connection");
                     apply_keepalive(&stream);
@@ -630,15 +634,6 @@ async fn handle_connection<R, W>(
     let _ = event_tx.send(TransportEvent::Disconnected { id, conn_id });
 }
 
-/// Build a filtered identity for a specific device, removing capabilities
-/// for plugins that have been disabled for that device. Called at handshake
-/// time so the phone receives accurate capabilities on every connection.
-async fn filtered_identity_for_device(device_id: &str) -> anyhow::Result<Identity> {
-    let base = &crate::global_config()?.identity;
-    let disabled = plugin_config::load_disabled_plugins(device_id).await;
-    Ok(without_disabled(base, &disabled))
-}
-
 /// `identity` minus every capability whose plugin is in `disabled`.
 fn without_disabled(
     identity: &Identity,
@@ -672,16 +667,13 @@ pub(crate) async fn prepare_listener_for_payload() -> Result<TcpListener, String
 }
 
 pub(crate) async fn receive_payload(
+    client_config: Arc<rustls::ClientConfig>,
     domain: &DeviceId,
     addr: &SocketAddr,
     temp_file: &PathBuf,
     expected_size: Option<u64>,
     progress: Option<&mut FileTransfer>,
 ) -> anyhow::Result<()> {
-    let config = crate::global_config()?;
-    let client_config = config.key_store.client_config.clone();
-    debug!("client config created.");
-
     let stream = tokio::time::timeout(Duration::from_secs(30), TcpStream::connect(addr)).await??;
 
     let domain = ServerName::try_from(domain.0.as_str())?.to_owned();

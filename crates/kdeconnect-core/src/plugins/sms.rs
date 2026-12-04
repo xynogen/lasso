@@ -118,6 +118,7 @@ impl SmsAttachmentFile {
         &self,
         device: &crate::device::Device,
         info: &crate::protocol::PacketPayloadTransferInfo,
+        client_config: std::sync::Arc<rustls::ClientConfig>,
     ) -> anyhow::Result<std::path::PathBuf> {
         let cache_dir = attachments_dir(&device.device_id.0);
         tokio::fs::create_dir_all(&cache_dir).await?;
@@ -126,8 +127,15 @@ impl SmsAttachmentFile {
         let mut remote_addr = device.address;
         remote_addr.set_port(info.port);
 
-        crate::transport::receive_payload(&device.device_id, &remote_addr, &dest, None, None)
-            .await?;
+        crate::transport::receive_payload(
+            client_config,
+            &device.device_id,
+            &remote_addr,
+            &dest,
+            None,
+            None,
+        )
+        .await?;
         Ok(dest)
     }
 }

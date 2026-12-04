@@ -30,6 +30,8 @@ use models::refresh_tray;
 use std::{
     cell::RefCell,
     sync::{Arc, mpsc as std_mpsc},
+    thread::JoinHandle,
+    time::Duration,
 };
 
 use kdeconnect_core::{
@@ -39,7 +41,7 @@ use kdeconnect_core::{
     trust,
 };
 use slint::{ComponentHandle, Model};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::{
     platform::Os,
@@ -50,10 +52,35 @@ use crate::{
 /// How the window talks to the engine.
 pub type Engine = Arc<UnboundedSender<AppEvent>>;
 
+pub struct Live {
+    stop: Option<oneshot::Sender<()>>,
+    done: std_mpsc::Receiver<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if self.done.recv_timeout(Duration::from_secs(3))
+            == Err(std_mpsc::RecvTimeoutError::Timeout)
+        {
+            tracing::warn!("timed out stopping KDE Connect");
+        } else if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("KDE Connect thread panicked");
+        }
+    }
+}
+
 /// Start the engine and bind the window and tray to it. `os` is everything the operating system
 /// does for the app (dialogs, players, notifications); pass `platform::native()` or a fake.
 /// Returns once the engine is up, or the error that stopped it.
-pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyhow::Result<()> {
+pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyhow::Result<Live> {
+    let (stop, stopping) = oneshot::channel();
+    let (done_tx, done) = std_mpsc::channel();
     let (ready_tx, ready_rx) = std_mpsc::channel::<anyhow::Result<Engine>>();
     let ui_weak = window.as_weak();
     let tray_weak = tray.map(Tray::as_weak);
@@ -62,9 +89,10 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
 
     let clipboard = clipboard::ClipboardSync::default();
     let incoming_clipboard = clipboard.clone();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("kdeconnect".into())
         .spawn(move || {
+            let _done = done_tx;
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -84,40 +112,44 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
                     }
                 };
                 let engine = core.take_events();
+                clipboard.watch(engine.clone());
                 let _ = engine.send(AppEvent::Broadcasting);
                 let _ = ready_tx.send(Ok(engine));
-                tokio::spawn(async move { core.run_event_loop().await });
-                while let Some(event) = events.recv().await {
-                    if let ConnectionEvent::ClipboardReceived(content) = event {
-                        let clipboard = incoming_clipboard.clone();
-                        let written = tokio::task::spawn_blocking(move || {
-                            clipboard.write_from_phone(content);
-                        });
-                        if let Err(e) = written.await {
-                            tracing::warn!("clipboard worker failed: {e}");
+                let incoming = clipboard::incoming(move |text| {
+                    incoming_clipboard.write_from_phone(text);
+                });
+                let forward = async move {
+                    while let Some(event) = events.recv().await {
+                        if let ConnectionEvent::ClipboardReceived(content) = event {
+                            if !content.is_empty() && incoming.send(Some(content)).is_err() {
+                                tracing::warn!("clipboard worker stopped");
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    let ui = ui_weak.clone();
-                    let tray = tray_weak.clone();
-                    // One UI update per event, on the UI thread. Posted closures run
-                    // only once the event loop starts, after `start` installed STATE.
-                    let posted = slint::invoke_from_event_loop(move || {
-                        with_shared(|shared| {
-                            let changed = shared.state.apply(event);
-                            if let Some(ui) = ui.upgrade() {
-                                refresh(&ui, &shared.state, &changed);
-                            }
+                        let ui = ui_weak.clone();
+                        let tray = tray_weak.clone();
+                        // One UI update per event, on the UI thread. Posted closures run
+                        // only once the event loop starts, after `start` installed STATE.
+                        let posted = slint::invoke_from_event_loop(move || {
+                            let ui = ui.upgrade();
+                            update(ui.as_ref(), |state| (state.apply(event), ()));
                             if let Some(tray) = tray.as_ref().and_then(slint::Weak::upgrade) {
-                                refresh_tray(&tray, &shared.state);
+                                with_shared(|shared| refresh_tray(&tray, &shared.state));
                             }
                         });
-                    });
-                    if posted.is_err() {
-                        break; // UI is gone.
+                        if posted.is_err() {
+                            break; // UI is gone.
+                        }
                     }
+                };
+                tokio::select! {
+                    biased;
+                    () = core.run_event_loop(stopping) => {},
+                    () = forward => {},
                 }
             });
+            // ponytail: MPRIS iterators can block past quit; use cancellable D-Bus subscriptions if the engine needs to restart in-process.
+            runtime.shutdown_timeout(Duration::from_secs(1));
         })?;
 
     let engine = ready_rx
@@ -133,13 +165,16 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
         }
     });
     pc_notifications::start(&*os, panel_notification_sink(window));
-    clipboard.watch(engine.clone());
     install_media(window, tray, &engine, os.clone(), Arc::new(art::Itunes));
     bind_window(window, engine.clone(), os.clone());
     if let Some(tray) = tray {
         bind_tray(tray, window, engine.clone(), os);
     }
-    Ok(())
+    Ok(Live {
+        stop: Some(stop),
+        done,
+        thread: Some(thread),
+    })
 }
 
 /// Put the media bar, the Home player card and the tray line on the phone first, then on this computer's
@@ -214,11 +249,11 @@ fn show_local_transfer(
     };
     ui.set_web_download_ready(active.is_none());
     ui.set_web_download_status(active.unwrap_or(status).into());
-    with_shared(|shared| {
-        let changed = shared
-            .state
-            .apply(kdeconnect_core::event::ConnectionEvent::FileTransferProgress(transfer));
-        refresh(ui, &shared.state, &changed);
+    update(Some(ui), |state| {
+        (
+            state.apply(ConnectionEvent::FileTransferProgress(transfer)),
+            (),
+        )
     });
 }
 
@@ -226,10 +261,7 @@ fn panel_notification_sink(ui: &MainWindow) -> NotificationSink {
     let weak = ui.as_weak();
     Arc::new(move |notice| {
         weak.upgrade_in_event_loop(move |ui| {
-            with_shared(|shared| {
-                let changed = shared.state.add_pc_notification(notice);
-                refresh(&ui, &shared.state, &changed);
-            });
+            update(Some(&ui), |state| (state.add_pc_notification(notice), ()));
         })
         .is_ok()
     })
@@ -237,6 +269,19 @@ fn panel_notification_sink(ui: &MainWindow) -> NotificationSink {
 
 fn with_shared<T>(f: impl FnOnce(&mut Shared) -> T) -> Option<T> {
     STATE.with(|s| s.borrow_mut().as_mut().map(f))
+}
+
+fn update<T>(
+    ui: Option<&MainWindow>,
+    change: impl FnOnce(&mut AppState) -> (state::Changed, T),
+) -> Option<T> {
+    with_shared(|shared| {
+        let (changed, result) = change(&mut shared.state);
+        if let Some(ui) = ui {
+            refresh(ui, &shared.state, &changed);
+        }
+        result
+    })
 }
 
 /// Index into the window's device list -> device ID.
@@ -255,4 +300,48 @@ fn send(engine: &Engine, event: AppEvent) {
 
 fn packet(device: DeviceId, packet: ProtocolPacket) -> AppEvent {
     AppEvent::SendPacket(device, packet)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kdeconnect_core::plugins::notification::Notification;
+    use slint::platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+    use std::rc::Rc;
+
+    #[test]
+    fn dismissing_a_notice_refreshes_the_window_and_whatsapp_badge() {
+        struct Headless;
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let ui = MainWindow::new().unwrap();
+        ui.set_live(true);
+        STATE.with(|slot| {
+            *slot.borrow_mut() = Some(Shared {
+                state: AppState::default(),
+            })
+        });
+        let (engine, _commands) = tokio::sync::mpsc::unbounded_channel();
+        notifications::bind_notifications(&ui, &Arc::new(engine));
+        update(Some(&ui), |state| {
+            let changed = state.add_pc_notification(Notification {
+                id: Some("notice".into()),
+                app_name: Some("WhatsApp".into()),
+                title: Some("New message".into()),
+                is_clearable: Some(true),
+                ..Notification::default()
+            });
+            (changed, ())
+        });
+        assert_eq!(ui.get_whatsapp_badge(), 1);
+        ui.invoke_dismiss_notice("notice".into());
+        assert_eq!(ui.get_whatsapp_badge(), 0);
+    }
 }

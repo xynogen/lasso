@@ -18,7 +18,7 @@ use crate::{
     ui::{DeviceAction, MainWindow, Tray},
 };
 
-use super::{Engine, packet, refresh, selected_id, send, with_shared};
+use super::{Engine, packet, refresh, selected_id, send, update, with_shared};
 use super::{messages::bind_messages, notifications::bind_notifications};
 
 fn device_action(
@@ -30,13 +30,7 @@ fn device_action(
 ) {
     let Some(device) = device else { return };
     match action {
-        DeviceAction::Find => send(
-            engine,
-            packet(
-                device,
-                ProtocolPacket::empty(PacketType::FindMyPhoneRequest),
-            ),
-        ),
+        DeviceAction::Find => send(engine, AppEvent::FindMyPhone(device)),
         DeviceAction::SendFiles => {
             let engine = engine.clone();
             let desktop = desktop.clone();
@@ -63,10 +57,7 @@ fn open_phone_folder(
     trail: Vec<state::Place>,
 ) {
     let path = trail.last().map(|p| p.path.clone()).unwrap_or_default();
-    with_shared(|s| {
-        let changed = s.state.open_folder(&device.0, trail);
-        refresh(ui, &s.state, &changed);
-    });
+    update(Some(ui), |state| (state.open_folder(&device.0, trail), ()));
     send(
         engine,
         AppEvent::ListPhoneFolder {
@@ -255,16 +246,18 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
     let weak = ui.as_weak();
     ui.on_clear_transfer(move |id| {
         let Some(ui) = weak.upgrade() else { return };
-        with_shared(|s| {
+        update(Some(&ui), |state| {
             // Only a finished row; a running one is cancelled first.
-            s.state
+            state
                 .transfers
                 .retain(|t| t.transfer_id != id.as_str() || t.state == TransferState::Transferring);
-            let changed = state::Changed {
-                transfers: true,
-                ..Default::default()
-            };
-            refresh(&ui, &s.state, &changed);
+            (
+                state::Changed {
+                    transfers: true,
+                    ..Default::default()
+                },
+                (),
+            )
         });
     });
     let weak = ui.as_weak();

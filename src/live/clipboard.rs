@@ -7,12 +7,30 @@ use std::{
 };
 
 use kdeconnect_core::event::AppEvent;
+use tokio::sync::watch;
 
 use super::Engine;
 
 /// How often this computer's clipboard is read. Wayland has no change signal for apps without
 /// focus, so it is polled.
 const POLL: Duration = Duration::from_secs(1);
+
+/// One serial writer. While it is busy, keep only the latest pending copy.
+pub(super) fn incoming(
+    mut write: impl FnMut(String) + Send + 'static,
+) -> watch::Sender<Option<String>> {
+    let (sender, mut pending) = watch::channel::<Option<String>>(None);
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        while runtime.block_on(pending.changed()).is_ok() {
+            let text = pending.borrow_and_update().clone();
+            if let Some(text) = text {
+                write(text);
+            }
+        }
+    });
+    sender
+}
 
 /// Last synchronized text. Keep the lock across clipboard I/O so the poll can't observe a
 /// phone write before its echo has been recorded.
@@ -61,39 +79,60 @@ impl ClipboardSync {
     /// phones that are not paired or have the clipboard plugin off.
     pub(super) fn watch(&self, engine: Engine) {
         let sync = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("clipboard".into())
-            .spawn(move || {
-                // The first read only records what is there: an old copy is not sent.
-                let mut clipboard = None;
-                let mut first = true;
-                loop {
-                    if clipboard.is_none() {
-                        clipboard = arboard::Clipboard::new()
-                            .inspect_err(|e| tracing::warn!("cannot open the clipboard: {e}"))
-                            .ok();
-                    }
-                    // ponytail: text only; arboard skips sources that offer other text types.
-                    if let Some(text) =
-                        sync.here_copied(|| clipboard.as_mut().and_then(|c| c.get_text().ok()))
-                        && !first
-                        && engine.send(AppEvent::ShareClipboard(text)).is_err()
-                    {
-                        return; // The engine is gone.
-                    }
-                    first = false;
-                    std::thread::sleep(POLL);
+        tokio::task::spawn_blocking(move || {
+            // The first read only records what is there: an old copy is not sent.
+            let mut clipboard = None;
+            let mut first = true;
+            while !engine.is_closed() {
+                if clipboard.is_none() {
+                    clipboard = arboard::Clipboard::new()
+                        .inspect_err(|e| tracing::warn!("cannot open the clipboard: {e}"))
+                        .ok();
                 }
-            });
-        if let Err(e) = spawned {
-            tracing::warn!("cannot start clipboard sync: {e}");
-        }
+                // ponytail: text only; arboard skips sources that offer other text types.
+                if let Some(text) =
+                    sync.here_copied(|| clipboard.as_mut().and_then(|c| c.get_text().ok()))
+                    && !first
+                    && engine.send(AppEvent::ShareClipboard(text)).is_err()
+                {
+                    return; // The engine is gone.
+                }
+                first = false;
+                std::thread::sleep(POLL);
+            }
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn slow_phone_writes_keep_only_the_latest_pending_copy() {
+        let (written, observed) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let timeout = Duration::from_secs(2);
+        let pending = incoming(move |text| {
+            let first = text == "first";
+            written.send(text).unwrap();
+            if first {
+                blocked.recv_timeout(timeout).unwrap();
+            }
+        });
+
+        pending.send(Some("first".into())).unwrap();
+        assert_eq!(observed.recv_timeout(timeout).unwrap(), "first");
+        pending.send(Some("stale".into())).unwrap();
+        pending.send(Some("latest".into())).unwrap();
+        drop(pending);
+        release.send(()).unwrap();
+        assert_eq!(observed.recv_timeout(timeout).unwrap(), "latest");
+        assert_eq!(
+            observed.recv_timeout(timeout),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 
     #[test]
     fn a_failed_phone_write_can_be_retried_without_echo() {

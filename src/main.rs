@@ -46,11 +46,15 @@ fn main() -> AppResult {
         return snapshot(&window, path.into());
     }
     let tray = tray(&window)?;
-    if std::env::var_os("LASSO_PREVIEW").is_none() {
+    let _live = if std::env::var_os("LASSO_PREVIEW").is_none() {
         // Fails if KDE Connect already owns port 1716; it shares our config.
-        lasso::live::start(&window, Some(&tray), lasso::platform::native())
-            .map_err(|e| format!("KDE Connect engine: {e:#}"))?;
-    }
+        Some(
+            lasso::live::start(&window, Some(&tray), lasso::platform::native())
+                .map_err(|e| format!("KDE Connect engine: {e:#}"))?,
+        )
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
     let _web_chats = whatsapp.then(|| lasso::live::bind_web_chats(&window));
     window.show()?;

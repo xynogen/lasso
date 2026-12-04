@@ -63,6 +63,29 @@ pub enum AppEvent {
     /// Stop a running upload or download, by `TransferInfo::transfer_id`.
     CancelTransfer(String),
     SendMprisRequest((DeviceId, MprisRequest)),
+    SendSms {
+        device: DeviceId,
+        number: String,
+        message: String,
+    },
+    RequestSmsHistory {
+        device: DeviceId,
+        thread: i64,
+        before: Option<i64>,
+        count: u32,
+    },
+    DismissNotification(DeviceId, String),
+    ReplyToNotification {
+        device: DeviceId,
+        reply_id: String,
+        message: String,
+    },
+    ActivateNotification {
+        device: DeviceId,
+        id: String,
+        action: String,
+    },
+    FindMyPhone(DeviceId),
     SendPacket(DeviceId, ProtocolPacket),
     /// Queue a packet and report whether a live transport writer accepted it.
     SendPacketWithReply(

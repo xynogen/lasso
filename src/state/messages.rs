@@ -1,9 +1,6 @@
 use std::collections::HashMap;
 
-use kdeconnect_core::{
-    device::DeviceId,
-    plugins::sms::{SmsConversationRequest, SmsMessages},
-};
+use kdeconnect_core::{device::DeviceId, plugins::sms::SmsMessages};
 
 use super::AppState;
 
@@ -61,34 +58,32 @@ impl AppState {
         })
     }
 
-    /// Ask for a thread's newest page once; `None` when it is loading or loaded.
-    pub fn open_history(&mut self, device: &str, thread: i64) -> Option<SmsConversationRequest> {
+    /// True when the newest page should be requested.
+    pub fn open_history(&mut self, device: &str, thread: i64) -> bool {
         let key = (device.to_owned(), thread);
         if self.history.contains_key(&key) {
-            return None;
+            return false;
         }
         self.history.insert(key, History::Loading);
-        Some(SmsConversationRequest {
-            thread_id: thread,
-            range_start_timestamp: None,
-            number_to_request: SMS_PAGE,
-        })
+        true
     }
 
     /// Ask for the page before the oldest message held; `None` unless more may exist.
-    pub fn older_history(&mut self, device: &str, thread: i64) -> Option<SmsConversationRequest> {
+    pub fn older_history(&mut self, device: &str, thread: i64) -> Option<i64> {
         let key = (device.to_owned(), thread);
         if self.history.get(&key) != Some(&History::Loaded { more: true }) {
             return None;
         }
-        let oldest = self.messages.get(device)?.get(&thread)?.first()?.date;
+        let before = self
+            .messages
+            .get(device)?
+            .get(&thread)?
+            .first()?
+            .date
+            .checked_sub(1)?;
         self.history.insert(key, History::Loading);
         // Android returns messages dated at or before the start, newest first.
-        Some(SmsConversationRequest {
-            thread_id: thread,
-            range_start_timestamp: Some(oldest - 1),
-            number_to_request: SMS_PAGE,
-        })
+        Some(before)
     }
 
     /// Mark a thread read up to its newest message. True when that changed anything.
@@ -217,13 +212,8 @@ mod tests {
         state.apply(sms_batch(vec![sms(900, 9_000, true, 1)]));
         assert_eq!(state.older_history(PHONE, THREAD), None);
 
-        let first = state.open_history(PHONE, THREAD).expect("first open asks");
-        assert_eq!(
-            serde_json::to_value(&first).unwrap(),
-            serde_json::json!({ "threadID": THREAD, "numberToRequest": SMS_PAGE }),
-            "Android's wire names"
-        );
-        assert_eq!(state.open_history(PHONE, THREAD), None, "asks once");
+        assert!(state.open_history(PHONE, THREAD), "first open asks");
+        assert!(!state.open_history(PHONE, THREAD), "asks once");
         assert_eq!(history(&state), History::Loading);
 
         let full_page = (0..i64::from(SMS_PAGE))
@@ -232,10 +222,7 @@ mod tests {
         state.apply(sms_batch(full_page));
         assert_eq!(history(&state), History::Loaded { more: true });
 
-        let older = state
-            .older_history(PHONE, THREAD)
-            .expect("full page has more");
-        assert_eq!(older.range_start_timestamp, Some(999));
+        assert_eq!(state.older_history(PHONE, THREAD), Some(999));
         state.apply(sms_batch((50..60).map(|i| sms(i, i, true, 1)).collect()));
         assert_eq!(history(&state), History::Loaded { more: false });
         assert_eq!(

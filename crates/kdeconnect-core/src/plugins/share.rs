@@ -66,6 +66,7 @@ impl ShareRequest {
         payload_size: Option<u64>,
         events: mpsc::UnboundedSender<ConnectionEvent>,
         transfers: &Transfers,
+        client_config: std::sync::Arc<rustls::ClientConfig>,
     ) -> anyhow::Result<()> {
         match self {
             ShareRequest::File(f) => {
@@ -79,7 +80,14 @@ impl ShareRequest {
                     transfers,
                 );
                 let result = self
-                    .handle_file_request(f, device, info, payload_size, &mut progress)
+                    .handle_file_request(
+                        f,
+                        device,
+                        info,
+                        payload_size,
+                        &mut progress,
+                        client_config,
+                    )
                     .await;
                 if let Ok(path) = &result {
                     progress.set_path(path);
@@ -143,6 +151,7 @@ impl ShareRequest {
         info: Option<&PacketPayloadTransferInfo>,
         payload_size: Option<u64>,
         progress: &mut FileTransfer,
+        client_config: std::sync::Arc<rustls::ClientConfig>,
     ) -> anyhow::Result<PathBuf> {
         validate_filename(&request.filename)?;
         let download_dir = download_dir();
@@ -157,6 +166,7 @@ impl ShareRequest {
             until_cancelled(
                 cancel,
                 receive_payload(
+                    client_config,
                     &device.device_id,
                     &remote_addr,
                     &temporary.path().to_path_buf(),

@@ -1,9 +1,4 @@
-use kdeconnect_core::{
-    PacketType, ProtocolPacket,
-    plugins::notification::{
-        Notification, NotificationAction, NotificationReply, NotificationRequest,
-    },
-};
+use kdeconnect_core::{event::AppEvent, plugins::notification::Notification};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -11,7 +6,7 @@ use crate::{
     ui::{self, MainWindow},
 };
 
-use super::{Engine, packet, refresh, selected_id, send, with_shared};
+use super::{Engine, selected_id, send, update, with_shared};
 
 pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
     let weak = ui.as_weak();
@@ -21,14 +16,14 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         let device = selected_id(&ui);
         let matches =
             |n: &Notification| n.is_clearable == Some(true) && n.id.as_deref() == Some(id.as_str());
-        let phone_removed = with_shared(|s| {
-            let pc = &mut s.state.pc_notifications;
+        let phone_removed = update(Some(&ui), |state| {
+            let pc = &mut state.pc_notifications;
             let count = pc.len();
             pc.retain(|n| !matches(n));
             let removed = if pc.len() == count
                 && let Some(list) = device
                     .as_ref()
-                    .and_then(|d| s.state.notifications.get_mut(&d.0))
+                    .and_then(|d| state.notifications.get_mut(&d.0))
             {
                 let count = list.len();
                 list.retain(|n| !matches(n));
@@ -36,29 +31,16 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
             } else {
                 false
             };
-            refresh(
-                &ui,
-                &s.state,
-                &state::Changed {
-                    notifications: true,
-                    ..Default::default()
-                },
-            );
-            removed
+            let changed = state::Changed {
+                notifications: true,
+                ..Default::default()
+            };
+            (changed, removed)
         });
         if phone_removed == Some(true)
             && let Some(device) = device
         {
-            send(
-                &e,
-                packet(
-                    device,
-                    ProtocolPacket::from_body(
-                        PacketType::NotificationRequest,
-                        &NotificationRequest::Dismiss(id.to_string()),
-                    ),
-                ),
-            );
+            send(&e, AppEvent::DismissNotification(device, id.to_string()));
         }
     });
     let weak = ui.as_weak();
@@ -72,11 +54,11 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         };
         // From state, not the model: a collapsed group still clears every row.
         // Removed now, like a single dismiss, so the animated card does not flash back.
-        let ids = with_shared(|s| {
-            s.state.pc_notifications.retain(|n| !clears(n));
+        let ids = update(Some(&ui), |state| {
+            state.pc_notifications.retain(|n| !clears(n));
             let ids = if let Some(list) = device
                 .as_ref()
-                .and_then(|d| s.state.notifications.get_mut(&d.0))
+                .and_then(|d| state.notifications.get_mut(&d.0))
             {
                 let ids: Vec<_> = list
                     .iter()
@@ -92,23 +74,13 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
                 notifications: true,
                 ..state::Changed::default()
             };
-            refresh(&ui, &s.state, &changed);
-            ids
+            (changed, ids)
         });
         let (Some(device), Some(ids)) = (device, ids) else {
             return;
         };
         for id in ids {
-            send(
-                &e,
-                packet(
-                    device.clone(),
-                    ProtocolPacket::from_body(
-                        PacketType::NotificationRequest,
-                        &NotificationRequest::Dismiss(id),
-                    ),
-                ),
-            );
+            send(&e, AppEvent::DismissNotification(device.clone(), id));
         }
     });
     let weak = ui.as_weak();
@@ -117,12 +89,14 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
             return;
         };
-        let reply = NotificationReply {
-            request_reply_id: reply_id.to_string(),
-            message: message.to_string(),
-        };
-        let reply = ProtocolPacket::from_body(PacketType::NotificationReply, &reply);
-        send(&e, packet(device, reply));
+        send(
+            &e,
+            AppEvent::ReplyToNotification {
+                device,
+                reply_id: reply_id.to_string(),
+                message: message.to_string(),
+            },
+        );
     });
     let weak = ui.as_weak();
     let e = engine.clone();
@@ -189,12 +163,14 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
             }
             return;
         }
-        let action = NotificationAction {
-            key: id.to_string(),
-            action: action.to_string(),
-        };
-        let action = ProtocolPacket::from_body(PacketType::NotificationAction, &action);
-        send(&e, packet(device, action));
+        send(
+            &e,
+            AppEvent::ActivateNotification {
+                device,
+                id: id.to_string(),
+                action: action.to_string(),
+            },
+        );
     });
 }
 

@@ -1,8 +1,8 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, OnceLock},
+use std::{collections::HashMap, sync::Arc};
+use tokio::{
+    select,
+    sync::{mpsc, oneshot},
 };
-use tokio::{select, sync::mpsc};
 use tracing::{debug, info};
 
 use crate::{
@@ -11,7 +11,11 @@ use crate::{
     filetransfer::{FileTransfer, TransferAdapter, TransferDirection},
     plugin_config::PluginId,
     plugin_interface::PluginRegistry,
-    plugins::{notification::NotificationRequest, ping::Ping, share::ShareRequest},
+    plugins::{
+        notification::{NotificationAction, NotificationReply, NotificationRequest},
+        ping::Ping,
+        share::ShareRequest,
+    },
     protocol::{DeviceFile, Pair},
     transport::{TcpTransport, TransportEvent, UdpTransport},
 };
@@ -33,8 +37,6 @@ pub mod trust;
 
 // Re-export commonly used protocol types for external crates
 pub use protocol::{PacketType, ProtocolPacket};
-
-pub static GLOBAL_CONFIG: OnceLock<config::Config> = OnceLock::new();
 
 /// A desktop notification. On Windows it is shown as "Lasso"; without a
 /// registered AppUserModelID, notify-rust shows it as Windows PowerShell.
@@ -71,13 +73,6 @@ pub(crate) fn windows_app_id() -> &'static str {
     APP_ID
 }
 
-/// The loaded configuration. Only `KdeConnectCore::new` sets it.
-pub(crate) fn global_config() -> anyhow::Result<&'static config::Config> {
-    GLOBAL_CONFIG
-        .get()
-        .ok_or_else(|| anyhow::anyhow!("KdeConnectCore is not initialised"))
-}
-
 pub struct KdeConnectCore {
     device_manager: DeviceManager,
     plugin_registry: PluginRegistry,
@@ -99,21 +94,26 @@ impl KdeConnectCore {
     pub async fn new(
         trust: trust::TrustStore,
     ) -> anyhow::Result<(Self, mpsc::UnboundedReceiver<ConnectionEvent>)> {
+        let config = config::Config::load().await?;
+        Self::start(trust, config).await
+    }
+
+    async fn start(
+        trust: trust::TrustStore,
+        config: config::Config,
+    ) -> anyhow::Result<(Self, mpsc::UnboundedReceiver<ConnectionEvent>)> {
         let (out_tx, in_rx) = mpsc::unbounded_channel();
         let (conn_tx, conn_rx) = mpsc::unbounded_channel();
         let (mpris_conn_tx, mpris_conn_rx) = mpsc::unbounded_channel();
-
-        let config = config::Config::load().await?;
-        let config = GLOBAL_CONFIG.get_or_init(|| config);
 
         let (transport_tx, transport_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
 
         let device_manager = DeviceManager::new(event_tx.clone(), trust.clone());
 
-        let tcp_transport = TcpTransport::new(config, trust.clone(), &transport_tx);
+        let tcp_transport = TcpTransport::bind(&config, trust.clone(), &transport_tx)?;
         let udp_transport =
-            Arc::new(UdpTransport::new(config, trust.clone(), &transport_tx).await?);
+            Arc::new(UdpTransport::new(&config, trust.clone(), &transport_tx).await?);
 
         tokio::spawn(async move {
             if let Err(e) = tcp_transport.listen().await {
@@ -131,7 +131,7 @@ impl KdeConnectCore {
         Ok((
             Self {
                 device_manager,
-                plugin_registry: PluginRegistry::default(),
+                plugin_registry: PluginRegistry::new(config.key_store),
                 transport_rx,
                 links: HashMap::new(),
                 event_tx,
@@ -147,7 +147,16 @@ impl KdeConnectCore {
         ))
     }
 
-    pub async fn run_event_loop(&mut self) {
+    pub async fn run_event_loop(&mut self, mut stop: oneshot::Receiver<()>) {
+        let transfers = self.plugin_registry.transfers.clone();
+        select! {
+            biased;
+            _ = &mut stop => transfers.cancel_all(),
+            () = self.dispatch_events() => {},
+        }
+    }
+
+    async fn dispatch_events(&mut self) {
         info!("Starting KdeConnect event loop");
 
         #[cfg(target_os = "linux")]
@@ -160,30 +169,18 @@ impl KdeConnectCore {
 
         loop {
             select! {
-                maybe = self.event_rx.recv() => {
-                    match maybe {
-                        Some(event) => self.core_events(event).await,
-                        None => {
-                            let _ = self.event_tx.send(CoreEvent::Error("CoreEvent channel closed".to_string()));
-                        }
-                    }
-                }
-                maybe_event = self.transport_rx.recv() => {
-                    match maybe_event {
-                        Some(event) => self.transport_events(event).await,
-                        None => {
-                            let _ = self.event_tx.send(CoreEvent::Error("Transport channel closed".to_string()));
-                        }
-                    }
-                }
-                maybe_kde = self.in_rx.recv() => {
-                    match maybe_kde {
-                        Some(event) => self.kde_events(event).await,
-                        None => {
-                            let _ = self.event_tx.send(CoreEvent::Error("KdeEvent channel closed".to_string()));
-                        }
-                    }
-                }
+                event = self.event_rx.recv() => match event {
+                    Some(event) => self.core_events(event).await,
+                    None => break,
+                },
+                event = self.transport_rx.recv() => match event {
+                    Some(event) => self.transport_events(event).await,
+                    None => break,
+                },
+                event = self.in_rx.recv() => match event {
+                    Some(event) => self.kde_events(event).await,
+                    None => break,
+                },
             }
         }
     }
@@ -518,6 +515,66 @@ impl KdeConnectCore {
                     ProtocolPacket::from_body(PacketType::Ping, &Ping { message: Some(msg) });
                 self.queue(device_id, packet);
             }
+            AppEvent::SendSms {
+                device,
+                number,
+                message,
+            } => {
+                // Android uses its default SIM when no subID is supplied.
+                let body = plugins::sms::SmsSend::new(&number, &message);
+                self.send_or_log(
+                    &device,
+                    ProtocolPacket::from_body(PacketType::SmsRequest, &body),
+                );
+            }
+            AppEvent::RequestSmsHistory {
+                device,
+                thread,
+                before,
+                count,
+            } => {
+                let body = plugins::sms::SmsConversationRequest {
+                    thread_id: thread,
+                    range_start_timestamp: before,
+                    number_to_request: count,
+                };
+                self.send_or_log(
+                    &device,
+                    ProtocolPacket::from_body(PacketType::SmsRequestConversation, &body),
+                );
+            }
+            AppEvent::DismissNotification(device, id) => self.send_or_log(
+                &device,
+                ProtocolPacket::from_body(
+                    PacketType::NotificationRequest,
+                    &NotificationRequest::Dismiss(id),
+                ),
+            ),
+            AppEvent::ReplyToNotification {
+                device,
+                reply_id,
+                message,
+            } => self.send_or_log(
+                &device,
+                ProtocolPacket::from_body(
+                    PacketType::NotificationReply,
+                    &NotificationReply {
+                        request_reply_id: reply_id,
+                        message,
+                    },
+                ),
+            ),
+            AppEvent::ActivateNotification { device, id, action } => self.send_or_log(
+                &device,
+                ProtocolPacket::from_body(
+                    PacketType::NotificationAction,
+                    &NotificationAction { key: id, action },
+                ),
+            ),
+            AppEvent::FindMyPhone(device) => self.send_or_log(
+                &device,
+                ProtocolPacket::empty(PacketType::FindMyPhoneRequest),
+            ),
             AppEvent::SendPacket(device_id, packet) => {
                 info!("Sending packet to device: {}", device_id);
                 self.send_or_log(&device_id, packet);
@@ -919,6 +976,307 @@ fn outgoing_gate(packet_type: &PacketType) -> Gate {
 #[cfg(test)]
 mod tests {
     use super::{Gate, Link, PacketType, PluginId, is_stale, outgoing_gate};
+
+    #[tokio::test]
+    async fn engines_announce_their_own_configured_identity() {
+        use tokio::{
+            net::UdpSocket,
+            time::{Duration, timeout},
+        };
+
+        let addr = "127.0.0.1:0".parse().unwrap();
+        let (_dir_a, mut config_a, trust_a) = fixture(addr).await;
+        let (_dir_b, mut config_b, trust_b) = fixture(addr).await;
+        config_a.identity.device_name = "Engine A".into();
+        config_b.identity.device_name = "Engine B".into();
+        let (a, _events_a) = super::KdeConnectCore::start(trust_a, config_a)
+            .await
+            .unwrap();
+        let (b, _events_b) = super::KdeConnectCore::start(trust_b, config_b)
+            .await
+            .unwrap();
+        let receiver = UdpSocket::bind(addr).await.unwrap();
+        let mut buffer = [0; 1024];
+        for (engine, name) in [(a, "Engine A"), (b, "Engine B")] {
+            engine
+                .udp_transport
+                .send_identity(receiver.local_addr().unwrap())
+                .await
+                .unwrap();
+            let size = timeout(Duration::from_secs(2), receiver.recv(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            let packet: super::ProtocolPacket = serde_json::from_slice(&buffer[..size]).unwrap();
+            assert_eq!(packet.packet_type, PacketType::Identity);
+            assert_eq!(packet.body["deviceName"], name);
+        }
+    }
+
+    async fn fixture(
+        addr: std::net::SocketAddr,
+    ) -> (
+        tempfile::TempDir,
+        super::config::Config,
+        super::trust::TrustStore,
+    ) {
+        use super::{config::Config, crypto, protocol, trust::TrustStore};
+        let dir = tempfile::tempdir().unwrap();
+        crypto::generate_identity_files(dir.path()).await.unwrap();
+        let cert = std::fs::read(dir.path().join("certificate.pem")).unwrap();
+        let key = std::fs::read(dir.path().join("privateKey.pem")).unwrap();
+        let config = Config {
+            device_name: "test".into(),
+            listen_addr: addr,
+            key_store: crypto::KeyStore::load(&cert, &key).unwrap(),
+            identity: protocol::Identity {
+                device_id: "test".into(),
+                device_name: "test".into(),
+                device_type: protocol::DeviceType::Desktop,
+                protocol_version: 8,
+                tcp_port: Some(addr.port()),
+                incoming_capabilities: vec![],
+                outgoing_capabilities: vec![],
+            },
+        };
+        let trust = TrustStore::load(dir.path().join("trusted_devices")).unwrap();
+        (dir, config, trust)
+    }
+
+    #[tokio::test]
+    async fn engine_start_fails_if_tcp_port_is_busy() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let (_dir, config, trust) = fixture(listener.local_addr().unwrap()).await;
+        let Err(error) = super::KdeConnectCore::start(trust, config).await else {
+            panic!("engine reported ready with its TCP port occupied");
+        };
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_phone_actions_keep_their_wire_packets_and_use_the_gate() {
+        use super::{AppEvent, Device, DeviceId, KdeConnectCore};
+        use serde_json::json;
+        use tokio::sync::mpsc;
+
+        let addr = "127.0.0.1:0".parse().unwrap();
+        let (_dir, config, trust) = fixture(addr).await;
+        let (mut core, _events) = KdeConnectCore::start(trust, config).await.unwrap();
+        let id = DeviceId("phone".into());
+        let (writer, mut packets) = mpsc::unbounded_channel();
+        core.links.insert(id.clone(), Link { conn_id: 1, writer });
+        let actions = || {
+            [
+                (
+                    AppEvent::SendSms {
+                        device: id.clone(),
+                        number: "+62".into(),
+                        message: "hi".into(),
+                    },
+                    PacketType::SmsRequest,
+                    json!({"sendSms": true, "addresses": [{"address": "+62"}], "messageBody": "hi", "version": 2}),
+                ),
+                (
+                    AppEvent::RequestSmsHistory {
+                        device: id.clone(),
+                        thread: 7,
+                        before: Some(100),
+                        count: 50,
+                    },
+                    PacketType::SmsRequestConversation,
+                    json!({"threadID": 7, "rangeStartTimestamp": 100, "numberToRequest": 50}),
+                ),
+                (
+                    AppEvent::DismissNotification(id.clone(), "n1".into()),
+                    PacketType::NotificationRequest,
+                    json!({"cancel": "n1"}),
+                ),
+                (
+                    AppEvent::ReplyToNotification {
+                        device: id.clone(),
+                        reply_id: "r".into(),
+                        message: "hi".into(),
+                    },
+                    PacketType::NotificationReply,
+                    json!({"requestReplyId": "r", "message": "hi"}),
+                ),
+                (
+                    AppEvent::ActivateNotification {
+                        device: id.clone(),
+                        id: "n1".into(),
+                        action: "Read".into(),
+                    },
+                    PacketType::NotificationAction,
+                    json!({"key": "n1", "action": "Read"}),
+                ),
+                (
+                    AppEvent::FindMyPhone(id.clone()),
+                    PacketType::FindMyPhoneRequest,
+                    json!({}),
+                ),
+            ]
+        };
+        for (paired, disabled) in [(false, false), (true, true), (true, false)] {
+            core.device_manager.add_or_update_device(Device::new(
+                id.0.clone(),
+                "Phone".into(),
+                addr,
+                paired,
+            ));
+            core.plugin_registry.set_device_disabled(
+                &id,
+                if disabled {
+                    actions()
+                        .iter()
+                        .filter_map(|(_, kind, _)| PluginId::of(kind))
+                        .collect()
+                } else {
+                    Default::default()
+                },
+            );
+            for (action, kind, body) in actions() {
+                core.kde_events(action).await;
+                if paired && !disabled {
+                    let packet = packets.try_recv().unwrap().into_packet();
+                    assert_eq!(packet.packet_type, kind);
+                    assert_eq!(packet.body, body);
+                } else {
+                    assert!(matches!(
+                        packets.try_recv(),
+                        Err(mpsc::error::TryRecvError::Empty)
+                    ));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn outgoing_gate_allows_handshakes_but_requires_an_enabled_paired_plugin_for_payloads() {
+        use super::{Device, DeviceId, KdeConnectCore, ProtocolPacket};
+
+        let addr = "127.0.0.1:0".parse().unwrap();
+        let (_dir, config, trust) = fixture(addr).await;
+        let (mut core, _events) = KdeConnectCore::start(trust, config).await.unwrap();
+        let id = DeviceId("phone".into());
+        let (writer, mut packets) = tokio::sync::mpsc::unbounded_channel();
+        core.links.insert(id.clone(), Link { conn_id: 1, writer });
+
+        for (paired, disabled) in [(false, false), (true, true), (true, false)] {
+            core.device_manager.add_or_update_device(Device::new(
+                id.0.clone(),
+                "Phone".into(),
+                addr,
+                paired,
+            ));
+            core.plugin_registry.set_device_disabled(
+                &id,
+                if disabled {
+                    [PluginId::Share].into()
+                } else {
+                    Default::default()
+                },
+            );
+
+            for kind in [PacketType::Identity, PacketType::Pair] {
+                core.send(&id, ProtocolPacket::empty(kind.clone())).unwrap();
+                assert_eq!(packets.try_recv().unwrap().into_packet().packet_type, kind);
+                assert!(
+                    core.clear_payload(&id, ProtocolPacket::empty(kind))
+                        .is_err()
+                );
+            }
+
+            let payload = ProtocolPacket::from_body_with_payload(
+                PacketType::ShareRequest,
+                &serde_json::json!({"filename": "file.txt"}),
+                1,
+            );
+            let cleared = core.clear_payload(&id, payload);
+            if paired && !disabled {
+                let (packet, writer) =
+                    cleared.expect("enabled paired plugin can announce a payload");
+                writer.send(packet).unwrap();
+                let packet = packets.try_recv().unwrap().into_packet();
+                assert_eq!(packet.packet_type, PacketType::ShareRequest);
+                assert_eq!(packet.payload_size, Some(1));
+            } else {
+                assert!(
+                    cleared.is_err(),
+                    "payload authorized for paired={paired}, disabled={disabled}"
+                );
+            }
+            assert!(matches!(
+                packets.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+        }
+    }
+
+    #[test]
+    fn stopping_the_engine_cancels_work_and_releases_ports() {
+        use super::{
+            KdeConnectCore,
+            event::ConnectionEvent,
+            filetransfer::{FileTransfer, TransferDirection, TransferState},
+        };
+        use std::{
+            net::{Ipv4Addr, TcpListener, UdpSocket},
+            time::Duration,
+        };
+        use tokio::sync::oneshot;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_dir, config, trust) = runtime.block_on(fixture(addr));
+        drop(listener);
+        let mut events = runtime.block_on(async {
+            let (mut core, events) = KdeConnectCore::start(trust, config).await.unwrap();
+            let transfer = FileTransfer::new(
+                "phone",
+                "pending",
+                TransferDirection::Download,
+                1,
+                None,
+                core.conn_tx.clone(),
+                &core.plugin_registry.transfers,
+            );
+            tokio::spawn(async move {
+                let _transfer = transfer;
+                std::future::pending::<()>().await;
+            });
+            let (stop, stopping) = oneshot::channel();
+            let engine = tokio::spawn(async move { core.run_event_loop(stopping).await });
+            tokio::task::yield_now().await;
+            stop.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), engine)
+                .await
+                .unwrap()
+                .unwrap();
+            events
+        });
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        let mut states = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let ConnectionEvent::FileTransferProgress(info) = event {
+                states.push(info.state);
+            }
+        }
+        assert_eq!(
+            states,
+            [TransferState::Transferring, TransferState::Cancelled]
+        );
+        assert!(TcpListener::bind(addr).is_ok());
+        assert!(UdpSocket::bind(addr).is_ok());
+    }
 
     #[test]
     fn only_the_current_connection_may_end_a_link() {
