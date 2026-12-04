@@ -299,6 +299,7 @@ fn create(
         .build_gtk(fixed)?;
     let widget = web.webview();
     downloads::hide_menu_items(&widget);
+    bind_attachment_preview(&widget, site);
     widget.connect_decide_policy(move |view, decision, kind| {
         if !matches!(
             kind,
@@ -378,6 +379,38 @@ fn create(
     Ok(web)
 }
 
+/// WhatsApp opens an attachment in a window of its own, which Lasso keeps closed. A blob from
+/// the page's own origin (a PDF, for one) is shown in the tab instead, so it can be read there.
+fn bind_attachment_preview(view: &webkit2gtk::WebView, site: Site) {
+    use gtk::glib::variant::ToVariant;
+    view.connect_create(move |view, action| {
+        let uri = action
+            .request()
+            .and_then(|request| request.uri())
+            .unwrap_or_default();
+        if site.attachments
+            && uri.starts_with("blob:")
+            && site.allows(uri.trim_start_matches("blob:"))
+        {
+            // The blob is only valid in the page that made it, so the page opens it.
+            let source = format!("blob:{}", site.url);
+            view.call_async_javascript_function(
+                "function (url) { window.open(url, \"_self\"); }",
+                Some(&(source, uri.to_string()).to_variant()),
+                None,
+                None,
+                None::<&gtk::gio::Cancellable>,
+                |result| {
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "could not preview the attachment");
+                    }
+                },
+            );
+        }
+        None
+    });
+}
+
 fn is_paste_key(event: &gtk::gdk::EventKey) -> bool {
     use gtk::gdk::{ModifierType, keys::constants as key};
     let mods = event.state()
@@ -406,8 +439,10 @@ fn paste_image(view: &webkit2gtk::WebView) -> bool {
         }
         None => return false,
     };
-    view.run_javascript(
+    view.evaluate_javascript(
         &paste_script(&gtk::glib::base64_encode(&png)),
+        None,
+        None,
         None::<&gtk::gio::Cancellable>,
         |result| {
             if let Err(error) = result {
@@ -471,6 +506,25 @@ mod tests {
             "https:///missing",
         ] {
             assert!(!external_link(site, url), "{url}");
+        }
+    }
+
+    #[test]
+    fn only_whatsapp_attachment_blobs_preview_in_the_tab() {
+        let site = super::super::super::whatsapp::SITE;
+        let preview = |uri: &str| {
+            site.attachments
+                && uri.starts_with("blob:")
+                && site.allows(uri.trim_start_matches("blob:"))
+        };
+        assert!(preview("blob:https://web.whatsapp.com/2f9c-4b1e"));
+        for uri in [
+            "blob:https://evil.test/2f9c-4b1e",
+            "https://web.whatsapp.com/report.pdf",
+            "blob:https://web.whatsapp.com.evil.test/x",
+            "data:application/pdf;base64,AAAA",
+        ] {
+            assert!(!preview(uri), "{uri}");
         }
     }
 
