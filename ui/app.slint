@@ -494,10 +494,12 @@ export component MainWindow inherits Window {
             }
         }
     }
+    // With the player bar open, both footer lines share one y, so they join into one line.
+    property <bool> footer-joined: root.show-player-bar && !root.player-bar-collapsed;
     Divider {
         x: 16px;
         y: root.height - root.footer-height;
-        width: sidebar.width - 32px;
+        width: sidebar.width - (root.footer-joined ? 16px : 32px);
     }
     if root.show-player-bar: Divider {
         x: sidebar.width;
