@@ -53,6 +53,8 @@ export component Sidebar inherits Rectangle {
     property <bool> compact;
 
     width: root.compact ? 72px : 260px;
+    animate width { duration: Theme.smooth; easing: ease-in-out; }
+    clip: true;
     background: Theme.sidebar;
     function toggle() {
         root.compact = !root.compact;

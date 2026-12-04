@@ -7,7 +7,7 @@ use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, SharedString, VecModel,
     platform::{PointerEventButton, WindowEvent},
 };
-use support::{TestResult, headless_window};
+use support::{TestResult, advance_animations, headless_window};
 
 const COMMANDS_TAB: LogicalPosition = LogicalPosition::new(90.0, 306.0);
 const RUN_BUTTON: LogicalPosition = LogicalPosition::new(940.0, 140.0);
@@ -102,6 +102,10 @@ fn whatsapp_is_available_without_an_android_connection() -> TestResult {
     click(&ui, LogicalPosition::new(150.0, 12.0));
     assert_eq!(ui.get_whatsapp_x(), 260.0);
     click(&ui, LogicalPosition::new(226.0, 44.0));
+    assert!(ui.get_whatsapp_x() > 72.0);
+    advance_animations(100);
+    assert!((72.0..260.0).contains(&ui.get_whatsapp_x()));
+    advance_animations(100);
     assert_eq!(ui.get_whatsapp_x(), 72.0);
     assert_eq!(ui.get_whatsapp_width(), width + 188.0);
     assert_eq!(ui.get_selected_section(), 4);
@@ -109,6 +113,10 @@ fn whatsapp_is_available_without_an_android_connection() -> TestResult {
     click(&ui, LogicalPosition::new(36.0, 350.0));
     assert_eq!(ui.get_whatsapp_x(), 72.0);
     click(&ui, LogicalPosition::new(36.0, 44.0));
+    assert!(ui.get_whatsapp_x() < 260.0);
+    advance_animations(100);
+    assert!((72.0..260.0).contains(&ui.get_whatsapp_x()));
+    advance_animations(100);
     assert_eq!(ui.get_whatsapp_x(), 260.0);
     assert_eq!(ui.get_whatsapp_width(), width);
     ui.window().set_size(LogicalSize::new(1600.0, 880.0));

@@ -2,8 +2,10 @@
 #![allow(dead_code)]
 
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use kdeconnect_core::{
@@ -20,9 +22,22 @@ pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
+thread_local! {
+    static TEST_TIME: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+pub fn advance_animations(ms: u64) {
+    TEST_TIME.with(|time| time.set(time.get() + Duration::from_millis(ms)));
+    slint::platform::update_timers_and_animations();
+}
+
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        TEST_TIME.get()
     }
 }
 
