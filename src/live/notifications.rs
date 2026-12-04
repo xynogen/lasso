@@ -174,9 +174,21 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
             }
             return;
         }
-        let Some(device) = weak.upgrade().and_then(|ui| selected_id(&ui)) else {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(device) = selected_id(&ui) else {
             return;
         };
+        if is_sms_notice(id.as_str()) {
+            let current = with_shared(|s| {
+                s.state.notifications.get(&device.0).is_some_and(|notices| {
+                    notices.iter().any(|n| n.id.as_deref() == Some(id.as_str()))
+                })
+            }) == Some(true);
+            if action == "Open Messages" && current {
+                ui.set_selected_section(1);
+            }
+            return;
+        }
         let action = NotificationAction {
             key: id.to_string(),
             action: action.to_string(),
@@ -265,6 +277,18 @@ fn notice_groups(
         .collect()
 }
 
+fn is_sms_notice(id: &str) -> bool {
+    matches!(
+        id.split('|').nth(1),
+        Some(
+            "com.google.android.apps.messaging"
+                | "com.samsung.android.messaging"
+                | "com.android.messaging"
+                | "com.android.mms"
+        )
+    )
+}
+
 fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::PhoneNotice {
     let app = n.app_name.clone().unwrap_or_default();
     let title = match (n.title.as_deref(), n.conversation.as_deref()) {
@@ -297,9 +321,11 @@ fn notice_row(n: &kdeconnect_core::plugins::notification::Notification) -> ui::P
         reply_id: n.request_reply_id.clone().unwrap_or_default().into(),
         clearable: n.is_clearable.unwrap_or(false),
         can_open_whatsapp: app == "WhatsApp" && !web,
-        // The pane shows one action button: the first one the app offers.
+        // SMS notifications navigate locally instead of forwarding actions like Delete.
         action: if web {
             "Open".into()
+        } else if n.id.as_deref().is_some_and(is_sms_notice) {
+            "Open Messages".into()
         } else {
             n.actions
                 .as_ref()
@@ -400,6 +426,26 @@ mod tests {
         assert_eq!(model.row_count(), 0);
         let plain: ModelRc<(i32, &str)> = ModelRc::default();
         assert!(super::sync_rows(&plain, vec![(1, "a")], |r| r.0).is_err());
+    }
+
+    #[test]
+    fn sms_notices_offer_local_open_and_keep_reply() {
+        let sms = super::Notification {
+            id: Some("0|com.google.android.apps.messaging|1|null|10".into()),
+            app_name: Some("Messages".into()),
+            actions: Some(vec!["Delete".into()]),
+            request_reply_id: Some("reply-token".into()),
+            ..Default::default()
+        };
+        let row = super::notice_row(&sms);
+        assert_eq!(row.action, "Open Messages");
+        assert_eq!(row.reply_id, "reply-token");
+
+        let other = super::Notification {
+            id: Some("0|com.example.other|1|null|10".into()),
+            ..sms
+        };
+        assert_eq!(super::notice_row(&other).action, "Delete");
     }
 
     #[test]
