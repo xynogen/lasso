@@ -4,7 +4,6 @@ import { NoticeGroup } from "../models.slint";
 import { NotificationsPane } from "notifications.slint";
 
 export component HomePane inherits ScrollView {
-    in property <bool> has-media;
     in property <[NoticeGroup]> notices;
     in property <bool> whatsapp-enabled;
     callback notice-action(string, string);
@@ -21,8 +20,6 @@ export component HomePane inherits ScrollView {
         x: (parent.width - self.width) / 2;
         padding-left: 24px;
         padding-right: 24px;
-        // The media card hangs from the top edge like a notch.
-        padding-top: root.has-media ? 0 : 16px;
         padding-bottom: 28px;
         spacing: 20px;
         alignment: start;

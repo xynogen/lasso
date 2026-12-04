@@ -30,6 +30,30 @@ fn click(ui: &lasso::ui::MainWindow, position: LogicalPosition) {
 }
 
 #[test]
+fn audio_bar_chevron_resizes_the_panel_without_changing_playback() -> TestResult {
+    let ui = headless_window()?;
+    ui.set_whatsapp_enabled(true);
+    ui.set_selected_section(4);
+    ui.set_bar_has_media(true);
+    ui.set_bar_playing(true);
+    ui.show()?;
+    for width in [1000.0, 1400.0] {
+        ui.window().set_size(LogicalSize::new(width, 680.0));
+        let expanded = ui.get_whatsapp_height();
+        click(&ui, LogicalPosition::new(width - 48.0, 642.0));
+        let collapsed = ui.get_whatsapp_height();
+        assert!(collapsed > expanded);
+        ui.set_bar_title("A long title ".repeat(20).into());
+        ui.set_bar_length_ms(0.0);
+        assert_eq!(ui.get_whatsapp_height(), collapsed);
+        assert!(ui.get_bar_playing());
+        click(&ui, LogicalPosition::new(width - 48.0, 662.0));
+        assert_eq!(ui.get_whatsapp_height(), expanded);
+    }
+    Ok(())
+}
+
+#[test]
 fn sidebar_opens_commands_and_run_emits_id() -> TestResult {
     let ui = headless_window()?;
     ui.set_whatsapp_enabled(true);

@@ -189,7 +189,9 @@ export component MainWindow inherits Window {
     // card holds the player, so the bottom bar stays out while Home is up.
     property <bool> home-pane: root.selected-section == 0 && (root.phone-up || !root.home-empty);
     property <bool> show-player-bar: !root.home-pane && root.bar-has-media;
+    property <bool> player-bar-collapsed;
     property <length> footer-height: 77px;
+    property <length> player-bar-height: root.player-bar-collapsed ? 36px : root.footer-height;
     property <LucideIcon> phone: IconSet.Smartphone;
     property <LucideIcon> tablet: IconSet.Tablet;
 
@@ -223,6 +225,17 @@ export component MainWindow inherits Window {
         Rectangle {
             background: Theme.panel;
             VerticalLayout {
+                if root.selected-section == 0 && !root.bar-has-media: HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 96px;
+                        height: 12px;
+                        background: black;
+                        border-bottom-left-radius: 8px;
+                        border-bottom-right-radius: 8px;
+                        accessible-role: none;
+                    }
+                }
                 for r in root.pair-requests: HorizontalLayout {
                     padding: 10px;
                     padding-left: 20px;
@@ -329,7 +342,6 @@ export component MainWindow inherits Window {
                     hint: "Open KDE Connect on your phone, on the same network, and pair it with this computer.";
                 }
                 if root.home-pane: HomePane {
-                    has-media: root.bar-has-media;
                     notices: root.notices;
                     whatsapp-enabled: root.whatsapp-enabled;
                     open-whatsapp => { root.open-whatsapp(); }
@@ -414,7 +426,12 @@ export component MainWindow inherits Window {
                 }
 
                 if root.show-player-bar: LocalPlayer {
-                    height: root.footer-height;
+                    height: root.player-bar-height;
+                    collapsed: root.player-bar-collapsed;
+                    toggle => {
+                        root.seeking = false;
+                        root.player-bar-collapsed = !root.player-bar-collapsed;
+                    }
                     on-phone: root.bar-on-phone;
                     art: root.bar-art;
                     fallback: root.bar-fallback;
@@ -436,7 +453,12 @@ export component MainWindow inherits Window {
     Divider {
         x: 16px;
         y: root.height - root.footer-height;
-        width: (root.show-player-bar ? root.width : sidebar.width) - 32px;
+        width: sidebar.width - 32px;
+    }
+    if root.show-player-bar: Divider {
+        x: sidebar.width;
+        y: root.height - root.player-bar-height;
+        width: root.width - sidebar.width - 16px;
     }
     if root.connecting: ConnectDialog {
         nearby: root.nearby;
