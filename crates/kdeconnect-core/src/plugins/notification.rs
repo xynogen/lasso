@@ -170,7 +170,7 @@ impl Notification {
         let text = self.text.clone().unwrap_or_default();
         let _ = tokio::task::spawn_blocking(move || {
             if let Err(e) = show_popup(&app_name, &title, &text, image.as_deref()) {
-                tracing::warn!("[notification] cannot show: {e}");
+                tracing::warn!("[notification] could not show the desktop notification: {e}");
             }
         })
         .await;

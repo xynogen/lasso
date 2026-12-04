@@ -7,7 +7,9 @@ pub fn parse_address(text: &str) -> Result<std::net::SocketAddr, String> {
     }
     text.parse::<std::net::IpAddr>()
         .map(|ip| std::net::SocketAddr::new(ip, 1716))
-        .map_err(|_| format!("\"{text}\" is not an IP address, for example 192.168.1.20"))
+        .map_err(|_| {
+            format!("\"{text}\" is not a valid IP address. Enter an address like 192.168.1.20.")
+        })
 }
 
 pub fn now_ms() -> i64 {

@@ -172,7 +172,7 @@ struct X11 {
 
 impl X11 {
     fn connect() -> anyhow::Result<Self> {
-        let (conn, screen) = x11rb::connect(None).context("connect to X11")?;
+        let (conn, screen) = x11rb::connect(None).context("could not connect to X11")?;
         let root = conn
             .setup()
             .roots
@@ -237,7 +237,7 @@ pub(super) fn bind_web_chats(ui: &MainWindow, publish: super::NotificationSink) 
     let x11 = match X11::connect() {
         Ok(x11) => Rc::new(x11),
         Err(error) => {
-            tracing::warn!(%error, "embedded web chats unavailable");
+            tracing::warn!(%error, "embedded web chat is unavailable");
             for chat in chats {
                 (chat.set_error)(ui, "Could not run the embedded browser.".into());
             }
@@ -564,7 +564,7 @@ fn clear_profile(profile: &Path) -> anyhow::Result<()> {
     match std::fs::remove_dir_all(profile) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).context("remove web chat profile"),
+        Err(error) => Err(error).context("could not remove the web chat profile"),
     }
 }
 

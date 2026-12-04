@@ -70,7 +70,7 @@ pub(super) fn bind(context: &webkit2gtk::WebContext, site: Site, events: Rc<RefC
                 let response = download.response().context("Missing download response")?;
                 ensure!(
                     response.uri().is_some_and(|uri| allowed(site, &uri)),
-                    "Download redirected outside the allowed origin"
+                    "The download was redirected outside the allowed origin"
                 );
                 ensure!(
                     response.content_length() <= MAX_ATTACHMENT,
@@ -88,7 +88,7 @@ pub(super) fn bind(context: &webkit2gtk::WebContext, site: Site, events: Rc<RefC
                             filename: file.name.clone(),
                         },
                     ) {
-                        tracing::warn!(%error, "could not report attachment start");
+                        tracing::warn!(%error, "could not report the start of the attachment download");
                     }
                     *destination.borrow_mut() = Some(file);
                     download.set_allow_overwrite(false);
@@ -133,7 +133,7 @@ pub(super) fn bind(context: &webkit2gtk::WebContext, site: Site, events: Rc<RefC
                 result,
             };
             if let Err(error) = write_frame(&mut *events.borrow_mut(), &event) {
-                tracing::warn!(%error, "could not report web attachment");
+                tracing::warn!(%error, "could not report the attachment download result");
             }
         });
     });
@@ -194,7 +194,7 @@ impl Pending {
                 Err(error) => return Err(error.into()),
             }
         }
-        anyhow::bail!("No unused name for the attachment")
+        anyhow::bail!("Could not find an available filename for the attachment")
     }
 }
 

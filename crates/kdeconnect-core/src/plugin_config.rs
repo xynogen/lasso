@@ -172,7 +172,7 @@ pub async fn save_disabled_plugins(device_id: &str, disabled: &HashSet<PluginId>
         ini.write()
     });
     if let Err(e) = result {
-        tracing::warn!("[plugin_config] failed to save for {device_id}: {e:#}");
+        tracing::warn!("[plugin_config] could not save settings for {device_id}: {e:#}");
     }
 }
 

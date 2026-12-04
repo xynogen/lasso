@@ -198,7 +198,7 @@ impl ShareRequest {
 /// Where received files go.
 pub(crate) fn download_dir() -> PathBuf {
     dirs::download_dir().unwrap_or_else(|| {
-        warn!("[share] cannot find Downloads dir, falling back to /tmp");
+        warn!("[share] could not find the Downloads folder; using /tmp instead");
         PathBuf::from("/tmp")
     })
 }

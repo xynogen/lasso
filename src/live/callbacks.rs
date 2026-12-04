@@ -298,7 +298,7 @@ fn bind_file_drop(ui: &MainWindow, engine: Engine) {
                 match path.to_str() {
                     Some(path) => dropped.borrow_mut().push(path.to_owned()),
                     None => ui.set_preview_feedback(
-                        "A file name could not be read, so it was skipped.".into(),
+                        "Skipped a file because its name could not be read.".into(),
                     ),
                 }
                 let (dropped, weak, engine) = (dropped.clone(), weak.clone(), engine.clone());

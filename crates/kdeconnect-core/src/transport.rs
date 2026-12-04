@@ -92,7 +92,7 @@ fn check_peer_certificate(
     }
     match trust.certificate(id) {
         Some(stored) if stored.as_ref() != cert.as_ref() => {
-            Err("certificate differs from the paired one".into())
+            Err("certificate does not match the one stored for the paired device".into())
         }
         _ => Ok(cert.to_vec()),
     }
@@ -323,7 +323,7 @@ impl TcpTransport {
                         loop {
                             match stream.read(&mut byte).await {
                                 Ok(0) => {
-                                    warn!(peer = ?peer, "[tcp] EOF reading identity");
+                                    warn!(peer = ?peer, "[tcp] connection closed while reading the peer identity");
                                     break;
                                 }
                                 Ok(_) => {
@@ -379,7 +379,7 @@ impl TcpTransport {
                     info!(peer = ?peer, device_id = ?id, device_name = name, "[tcp] identified peer");
 
                     if self.hs.identity.device_id == peer_identity.device_id {
-                        warn!(peer = ?peer, device_id = ?id, "skipping the same device");
+                        warn!(peer = ?peer, device_id = ?id, "ignoring a connection from this device");
                         continue;
                     }
 
@@ -394,7 +394,7 @@ impl TcpTransport {
                     ));
                 }
                 Err(e) => {
-                    warn!("[tcp] accept error: {}", e);
+                    warn!("[tcp] could not accept a connection: {e}");
                 }
             }
         }
@@ -527,7 +527,7 @@ impl UdpTransport {
                     });
                 }
                 Err(e) => {
-                    warn!("[udp] recv_from error: {}", e);
+                    warn!("[udp] could not receive a datagram: {e}");
                 }
             }
         }
@@ -596,7 +596,7 @@ async fn handle_connection<R, W>(
                     }
                 }
                 Err(e) => {
-                    error!(peer = ?peer, "[reader loop] error reading: {}", e);
+                    error!(peer = ?peer, "[reader loop] could not read from the connection: {e}");
                     break;
                 }
             }
@@ -616,11 +616,11 @@ async fn handle_connection<R, W>(
                 }
             };
             if let Err(e) = writer.write_all(&raw).await {
-                error!(peer = ?peer, "Error writing: {}", e);
+                error!(peer = ?peer, "could not write to the connection: {e}");
                 break;
             }
             if let Err(e) = writer.flush().await {
-                error!(peer = ?peer, "Error flushing: {}", e);
+                error!(peer = ?peer, "could not flush the connection: {e}");
                 break;
             }
         }
@@ -663,7 +663,7 @@ pub(crate) async fn prepare_listener_for_payload() -> Result<TcpListener, String
             return Ok(listener);
         }
     }
-    Err("no free port for payload, failed.".to_string())
+    Err("no port is available for the file transfer".to_string())
 }
 
 pub(crate) async fn receive_payload(

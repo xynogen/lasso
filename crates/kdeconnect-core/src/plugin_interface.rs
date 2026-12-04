@@ -257,7 +257,7 @@ impl PluginRegistry {
                                 path,
                             )));
                         }
-                        Err(e) => warn!("[sms] attachment receive failed: {}", e),
+                        Err(e) => warn!("[sms] could not download the attachment: {e}"),
                     }
                 });
             }
@@ -387,7 +387,7 @@ impl PluginRegistry {
                         )
                         .await
                     {
-                        warn!("[share] receive_share failed: {}", e);
+                        warn!("[share] could not receive shared content: {e}");
                     }
                 });
             }

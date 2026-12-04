@@ -69,7 +69,7 @@ fn worker(site: Site) -> anyhow::Result<()> {
     rustix::stdio::dup2_stdout(io::stderr())?;
     let events = Rc::new(RefCell::new(events));
     gtk::gdk::set_allowed_backends("x11");
-    gtk::init().context("initialize web chat GTK worker")?;
+    gtk::init().context("could not initialize GTK for web chat")?;
     let (x11, _) = x11rb::connect(None)?;
     let x11 = Rc::new(x11);
     let window = gtk::Window::new(gtk::WindowType::Popup);
@@ -79,7 +79,7 @@ fn worker(site: Site) -> anyhow::Result<()> {
     let native = window
         .window()
         .and_then(|window| window.downcast::<gdkx11::X11Window>().ok())
-        .context("missing web chat X11 window")?;
+        .context("could not find the web chat X11 window")?;
     let id = u32::try_from(native.xid())?;
     write_frame(&mut *events.borrow_mut(), &WorkerEvent::Window(id))?;
     let (send, mut layouts) = tokio::sync::watch::channel(None);
@@ -342,7 +342,7 @@ fn create(
         if !error.matches(NetworkError::Cancelled)
             && !error.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
         {
-            tracing::warn!(%error, "web chat Web load failed");
+            tracing::warn!(%error, "could not load the web chat page");
             if let Err(error) = write_frame(&mut *events.borrow_mut(), &WorkerEvent::LoadFailed) {
                 tracing::warn!(%error, "could not report web chat load failure");
             }
@@ -356,7 +356,7 @@ fn create(
             .map_err(anyhow::Error::from)
             .and_then(|cookie| cookie.check().map_err(Into::into))
         {
-            tracing::debug!(%error, "could not focus web chat webview");
+            tracing::debug!(%error, "could not focus the web chat view");
         }
         gtk::glib::Propagation::Proceed
     });

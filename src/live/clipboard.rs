@@ -71,7 +71,7 @@ impl ClipboardSync {
     /// Put the phone's text on this computer's clipboard. Blocks; call off the UI thread.
     pub(super) fn write_from_phone(&self, text: String) {
         if let Err(e) = self.phone_copied(text, |text| arboard::Clipboard::new()?.set_text(text)) {
-            tracing::warn!("cannot write phone clipboard: {e}");
+            tracing::warn!("cannot copy text from the phone to the clipboard: {e}");
         }
     }
 

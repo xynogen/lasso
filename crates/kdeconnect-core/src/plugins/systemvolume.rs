@@ -175,7 +175,7 @@ fn pa_thread(
         let mut mainloop = match Mainloop::new() {
             Some(m) => m,
             None => {
-                warn!("[systemvolume] PA mainloop create failed");
+                warn!("[systemvolume] could not create the PulseAudio main loop");
                 retry_count += 1;
                 continue;
             }
@@ -184,7 +184,7 @@ fn pa_thread(
         let mut context = match Context::new(&mainloop, "kdeconnect-systemvolume") {
             Some(c) => c,
             None => {
-                warn!("[systemvolume] PA context create failed");
+                warn!("[systemvolume] could not create the PulseAudio context");
                 retry_count += 1;
                 continue;
             }
@@ -199,14 +199,14 @@ fn pa_thread(
             .connect(server_ref, ContextFlagSet::NOFLAGS, None)
             .is_err()
         {
-            warn!("[systemvolume] PA context.connect() failed");
+            warn!("[systemvolume] could not connect to PulseAudio");
             mainloop.unlock();
             retry_count += 1;
             continue;
         }
 
         if mainloop.start().is_err() {
-            warn!("[systemvolume] PA mainloop start failed");
+            warn!("[systemvolume] could not start the PulseAudio main loop");
             mainloop.unlock();
             retry_count += 1;
             continue;
@@ -222,7 +222,7 @@ fn pa_thread(
                 ContextState::Failed | ContextState::Terminated => break false,
                 _ => {
                     if std::time::Instant::now() > deadline {
-                        warn!("[systemvolume] PA connect timed out after 5s");
+                        warn!("[systemvolume] connection to PulseAudio timed out after 5 seconds");
                         break false;
                     }
                     // Use timed wait instead of blocking wait
@@ -274,7 +274,7 @@ fn pa_thread(
                 ContextState::Ready => {}
                 _ => {
                     initialized.store(false, Ordering::Release);
-                    warn!("[systemvolume] PA context lost — reconnecting");
+                    warn!("[systemvolume] lost the PulseAudio connection; reconnecting");
                     context.disconnect();
                     mainloop.stop();
                     retry_count += 1;
