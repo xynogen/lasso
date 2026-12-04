@@ -83,8 +83,9 @@ export component ConnectDialog inherits Rectangle {
             if root.tab == 1: VerticalLayout {
                 vertical-stretch: 1;
                 spacing: 8px;
-                // Centred like the Scan tab's empty state, so the field sits mid-dialog.
-                alignment: center;
+                // One extra gap below the tabs, so the field is not pressed against them.
+                alignment: start;
+                padding-top: 12px;
                 Text { text: "Enter the other device's IP address."; color: Theme.fg2; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 6px;
