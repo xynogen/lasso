@@ -217,8 +217,8 @@ mod tests {
         }
     }
 
-    /// Criterion 2 of MEDIA_ARCHITECTURE.md: the phone is sent exactly the file the
-    /// window draws, also when the lookup finishes after the track started.
+    /// The phone is sent exactly the file the window draws, also when the lookup
+    /// finishes after the track started.
     #[test]
     fn the_phone_gets_the_cover_the_window_shows() {
         let dir = std::env::temp_dir().join(format!("lasso-test-{}-art", std::process::id()));
