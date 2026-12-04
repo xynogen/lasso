@@ -124,12 +124,12 @@ export component MessagesPane inherits HorizontalLayout {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         Heading { text: c.name; overflow: elide; horizontal-stretch: 1; }
-                                        Caption { text: c.time; horizontal-stretch: 0; }
+                                        Caption { text: c.time; width: 54px; overflow: elide; horizontal-alignment: right; }
                                     }
                                     HorizontalLayout {
                                         spacing: 6px;
                                         Caption { text: c.preview; overflow: elide; horizontal-stretch: 1; }
-                                        if c.unread > 0: Text { text: c.unread > 99 ? "99+" : c.unread; color: Theme.accent-fg; font-weight: 600; horizontal-stretch: 0; }
+                                        Text { visible: c.unread > 0; width: 30px; horizontal-alignment: right; text: c.unread > 99 ? "99+" : c.unread; color: Theme.accent-fg; font-weight: 600; }
                                     }
                                 }
                             }

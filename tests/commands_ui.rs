@@ -9,7 +9,7 @@ use slint::{
 };
 use support::{TestResult, headless_window};
 
-const COMMANDS_TAB: LogicalPosition = LogicalPosition::new(90.0, 288.0);
+const COMMANDS_TAB: LogicalPosition = LogicalPosition::new(90.0, 306.0);
 const RUN_BUTTON: LogicalPosition = LogicalPosition::new(940.0, 140.0);
 
 fn click(ui: &lasso::ui::MainWindow, position: LogicalPosition) {
@@ -32,10 +32,11 @@ fn click(ui: &lasso::ui::MainWindow, position: LogicalPosition) {
 #[test]
 fn sidebar_opens_commands_and_run_emits_id() -> TestResult {
     let ui = headless_window()?;
+    ui.set_whatsapp_enabled(true);
     ui.set_commands(ModelRc::from([CommandPreview {
         id: "test-command-42".into(),
-        name: "Sample action".into(),
-        detail: "Injected test data".into(),
+        name: "Sample action ".repeat(50).into(),
+        detail: "Injected test data ".repeat(50).into(),
     }]));
     ui.window().set_size(LogicalSize::new(1000.0, 680.0));
     let received = Rc::new(RefCell::new(Vec::<SharedString>::new()));
@@ -48,6 +49,7 @@ fn sidebar_opens_commands_and_run_emits_id() -> TestResult {
 
     click(&ui, LogicalPosition::new(39.0, 44.0));
     assert!(actions.borrow().is_empty());
+    click(&ui, LogicalPosition::new(39.0, 44.0));
     click(&ui, COMMANDS_TAB);
     click(&ui, RUN_BUTTON);
 
@@ -131,23 +133,94 @@ fn whatsapp_is_available_without_an_android_connection() -> TestResult {
 #[test]
 fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
     let ui = headless_window()?;
+    ui.set_devices(ModelRc::default());
     ui.set_whatsapp_enabled(true);
-    ui.set_whatsapp_disconnect_available(true);
     ui.window().set_size(LogicalSize::new(1000.0, 680.0));
     ui.show()?;
-    ui.invoke_open_whatsapp();
+    let whatsapp = LogicalPosition::new(90.0, 154.0);
+    click(&ui, whatsapp);
     click(&ui, LogicalPosition::new(700.0, 400.0));
     let height = ui.get_whatsapp_height();
     assert!(height > 0.0);
+    let top = ui.get_whatsapp_y();
+    ui.set_whatsapp_disconnect_available(true);
     let fired = Rc::new(RefCell::new(0));
     let count = fired.clone();
     ui.on_disconnect_whatsapp(move || *count.borrow_mut() += 1);
-    // The confirmation bar sits above the chat; the first click only asks.
-    click(&ui, LogicalPosition::new(940.0, 26.0));
+    // The caret reveals Disconnect without taking space from the chat.
+    let options = LogicalPosition::new(228.0, 154.0);
+    let disconnect = LogicalPosition::new(90.0, 202.0);
+    click(&ui, disconnect);
+    click(&ui, disconnect);
+    assert_eq!(*fired.borrow(), 0);
+    click(&ui, options);
+    click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
     assert_eq!(ui.get_whatsapp_height(), height);
-    click(&ui, LogicalPosition::new(940.0, 26.0));
+    assert_eq!(ui.get_whatsapp_y(), top);
+    // Leaving the tab closes the options and cancels confirmation.
+    click(&ui, LogicalPosition::new(90.0, 106.0));
+    click(&ui, whatsapp);
+    click(&ui, options);
+    click(&ui, disconnect);
+    assert_eq!(*fired.borrow(), 0);
+    click(&ui, LogicalPosition::new(32.0, 202.0)); // Cancel, on the same row as Confirm.
+    click(&ui, disconnect);
+    assert_eq!(*fired.borrow(), 0);
+    click(&ui, LogicalPosition::new(145.0, 202.0));
     assert_eq!(*fired.borrow(), 1);
+    Ok(())
+}
+
+#[test]
+fn sidebar_navigation_stays_put_when_phone_data_changes() -> TestResult {
+    let ui = headless_window()?;
+    let device = Device {
+        name: "Phone".into(),
+        connected: true,
+        battery: -1,
+        ..Default::default()
+    };
+    let devices = Rc::new(VecModel::from(vec![device.clone()]));
+    ui.set_devices(devices.clone().into());
+    ui.set_badges(ModelRc::from([ModelRc::from([0, 0, 0])]));
+    ui.set_whatsapp_enabled(true);
+    ui.show()?;
+
+    let home = LogicalPosition::new(90.0, 106.0);
+    let whatsapp = LogicalPosition::new(90.0, 154.0);
+    for width in [1000.0, 1400.0] {
+        ui.window().set_size(LogicalSize::new(width, 680.0));
+        for (connected, charging, battery, network, badge) in [
+            (true, false, -1, "", 0),
+            (true, false, 9, "LTE", 1),
+            (true, true, 100, "A very long mobile network name", 200),
+            (false, false, -1, "", 0),
+        ] {
+            devices.set_row_data(
+                0,
+                Device {
+                    name: if battery == 100 {
+                        "A very long phone name ".repeat(20).into()
+                    } else {
+                        device.name.clone()
+                    },
+                    network: network.into(),
+                    battery,
+                    charging,
+                    connected,
+                    ..device.clone()
+                },
+            );
+            ui.set_whatsapp_badge(badge);
+            click(&ui, home);
+            assert_eq!(ui.get_selected_section(), 0);
+            click(&ui, whatsapp);
+            assert_eq!(ui.get_selected_section(), 4);
+            assert_eq!(ui.get_whatsapp_x(), 260.0);
+            assert_eq!(ui.get_whatsapp_width(), width - 260.0);
+        }
+    }
     Ok(())
 }
 

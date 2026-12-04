@@ -133,7 +133,8 @@ export component NowPlaying inherits Card {
                 Text { text: root.track-title; color: Theme.fg; font-size: 20px; font-weight: 600; overflow: elide; wrap: no-wrap; }
                 // Same colour as the title, so it stays readable over the cover art.
                 Text { text: root.track-subtitle; color: Theme.fg.transparentize(25%); font-size: 14px; overflow: elide; wrap: no-wrap; }
-                if root.length-ms > 0: VerticalLayout {
+                VerticalLayout {
+                    visible: root.length-ms > 0;
                     spacing: 6px;
                     Rectangle { height: 18px; }
                     seek := AccentSlider {
@@ -141,7 +142,7 @@ export component NowPlaying inherits Card {
                         value <=> root.position-ms;
                         maximum: root.length-ms;
                         step: 5000;
-                        enabled: root.can-seek;
+                        enabled: root.length-ms > 0 && root.can-seek;
                         label: "Playback position";
                         value-text: root.clock(self.value) + " of " + root.clock(root.length-ms);
                         committed(v) => { root.seek(round(v)); }
@@ -164,7 +165,9 @@ export component NowPlaying inherits Card {
                 height: parent.height;
                 alignment: center;
                 spacing: 16px;
-                if root.can-shuffle: IconButton {
+                IconButton {
+                    visible: root.can-shuffle;
+                    enabled: root.can-shuffle;
                     label: root.shuffle ? "Shuffle on" : "Shuffle off";
                     icon: IconSet.Shuffle;
                     tint: root.shuffle ? Theme.accent-fg : Theme.fg2;
@@ -185,7 +188,9 @@ export component NowPlaying inherits Card {
                 }
                 IconButton { label: "Next"; icon: IconSet.SkipForward; size: 24px; y: (parent.height - self.height) / 2; clicked => { root.next(); } }
                 // Off -> all -> one, like YouTube Music.
-                if root.loop-status != "": IconButton {
+                IconButton {
+                    visible: root.loop-status != "";
+                    enabled: root.loop-status != "";
                     label: root.loop-status == "None" ? "Repeat off" : root.loop-status == "Track" ? "Repeat one" : "Repeat all";
                     icon: root.loop-status == "Track" ? IconSet.Repeat1 : IconSet.Repeat;
                     tint: root.loop-status == "None" ? Theme.fg2 : Theme.accent-fg;

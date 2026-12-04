@@ -124,10 +124,11 @@ export component NavRow inherits Pressable {
             overflow: elide;
             horizontal-stretch: 1;
         }
-        if !root.compact && root.badge > 0: Rectangle {
+        if !root.compact: Rectangle {
+            visible: root.badge > 0;
             y: (parent.height - self.height) / 2;
             height: 20px;
-            width: max(20px, count.preferred-width + 12px);
+            width: 34px;
             border-radius: 10px;
             background: Theme.accent;
             count := Text {
@@ -146,7 +147,7 @@ export component NavRow inherits Pressable {
         x: min(parent.width - self.width, parent.width / 2 + 4px);
         y: 4px;
         height: 16px;
-        width: max(16px, rail-count.preferred-width + 8px);
+        width: 28px;
         border-radius: 8px;
         border-width: 2px;
         border-color: Theme.sidebar;

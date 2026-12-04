@@ -18,6 +18,12 @@
 - No other lookup (contacts, phone art) goes online.
 - Ask before system changes (apt, sudo).
 
+## Layout decision ladder
+1. Reserve fixed slots for names, status, badges, timestamps, artwork, and actions. Data changes must not move neighboring controls. Fade or elide long labels; keep their full accessible names.
+2. Stretch only against available window space, with sensible bounds. A neighbor's content or visibility is not a resize signal; reserve its slot when needed.
+3. Reflow only for explicit navigation, expand/collapse, or content that must wrap or grow (such as messages and lists). Keep surrounding controls anchored and note why the exception is needed.
+4. For UI layout changes, run a regression test through `scripts/check.sh`: vary live values at a fixed window size, check that anchors stay put, then resize and check the intended responsive behavior.
+
 ## Scope limits
 - Do not extend Run Command until the owner decides whether to disable it by default per device or remove it.
 - Phone controls this computer (virtual input, presenter, system volume, this computer's media, ring this computer, screensaver inhibit, pause on call): parked by the owner. Do not start them unasked.

@@ -1,17 +1,17 @@
 import { IconSet, Icon as LucideIcon } from "@lucide";
 import { Theme } from "../theme.slint";
-import { Caption, Divider, FadeText, Icon } from "../components/primitives.slint";
+import { Divider, FadeText, Icon } from "../components/primitives.slint";
 import { ButtonTone, IconButton, NavRow, Pressable, TextButton } from "../components/buttons.slint";
 import { Device, DeviceAction, Section } from "../models.slint";
 
-// Icon plus text, for the device status line.
+// Status values fill reserved slots; the text never sizes the header.
 component Stat inherits HorizontalLayout {
     in property <LucideIcon> icon;
     in property <string> text;
     in property <color> tint: Theme.fg2;
     spacing: 4px;
     Icon { icon: root.icon; size: 14px; tint: root.tint; y: (parent.height - self.height) / 2; }
-    Text { text: root.text; color: root.tint; font-size: 12px; vertical-alignment: center; }
+    Text { text: root.text; color: root.tint; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
 }
 
 export component Sidebar inherits Rectangle {
@@ -22,6 +22,16 @@ export component Sidebar inherits Rectangle {
     in property <[Section]> pages;
     in property <bool> whatsapp-enabled;
     in property <int> whatsapp-badge;
+    in property <bool> whatsapp-disconnect-available;
+    in property <bool> whatsapp-disconnecting;
+    callback disconnect-whatsapp();
+    property <bool> confirm-whatsapp-disconnect;
+    property <bool> whatsapp-options-open;
+    property <bool> whatsapp-options-available: root.whatsapp-enabled && root.selected-section == 4 && root.whatsapp-disconnect-available && !root.compact;
+    changed whatsapp-options-available => {
+        root.whatsapp-options-open = false;
+        root.confirm-whatsapp-disconnect = false;
+    }
     in property <int> files-badge;
     in property <LucideIcon> phone;
     in property <LucideIcon> tablet;
@@ -48,6 +58,7 @@ export component Sidebar inherits Rectangle {
         root.compact = !root.compact;
         root.picking-device = false;
         root.confirm-unpair = false;
+        root.confirm-whatsapp-disconnect = false;
     }
     VerticalLayout {
         padding: 16px;
@@ -55,48 +66,15 @@ export component Sidebar inherits Rectangle {
         padding-right: root.compact ? 10px : 16px;
         padding-top: 24px;
         spacing: 4px;
-        // Device identity and connection status.
-        // With more than one device the name opens the device list.
-        header := GridLayout {
-            // The status row collapses when offline or in the icon rail.
-            spacing-vertical: !root.compact && root.device.connected ? 8px : 0;
-            // Puts the icon at 12px, in line with the status row.
-            padding-left: root.compact ? 7px : 4px;
-            padding-right: root.compact ? 0px : 40px;
-            padding-bottom: 12px;
-            Rectangle {
-                row: 0;
-                col: 0;
-                width: 36px; height: 36px;
-                border-radius: 12px;
-                visible: !root.compact;
-                background: root.device.connected ? Theme.accent.with-alpha(0.16) : Theme.raised;
-                Icon {
-                    icon: !root.device.connected ? IconSet.Monitor : root.device.tablet ? root.tablet : root.phone;
-                    size: 20px;
-                    tint: root.device.connected ? Theme.accent-fg : Theme.fg2;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                }
-                if root.device.connected: Rectangle {
-                    x: parent.width - self.width + 2px;
-                    y: parent.height - self.height + 2px;
-                    width: 12px;
-                    height: 12px;
-                    border-radius: 6px;
-                    border-width: 2px;
-                    border-color: Theme.sidebar;
-                    background: Theme.ok;
-                }
-            }
-            if !root.compact: Pressable {
-                row: 0;
-                col: 1;
-                height: 40px;
-                horizontal-stretch: 1;
+        if !root.compact: HorizontalLayout {
+            height: 40px;
+            padding-right: 36px;
+            spacing: 8px;
+            identity := Pressable {
+                width: 128px;
                 border-radius: 12px;
                 enabled: root.devices.length > 1;
-                background: self.hovered ? Theme.hover : transparent;
+                background: self.hovered ? Theme.hover : Theme.sidebar;
                 animate background { duration: Theme.quick; }
                 accessible-role: button;
                 accessible-label: root.device.connected ? root.header-name + ", Connected" : root.header-name;
@@ -104,31 +82,47 @@ export component Sidebar inherits Rectangle {
                 accessible-expanded: root.picking-device;
                 clicked => { root.picking-device = !root.picking-device; }
                 HorizontalLayout {
+                    // Match the navigation rows' icon centre and label start.
                     padding-left: 8px;
-                    padding-right: 8px;
                     spacing: 8px;
-                    FadeText { text: root.header-name; font-size: 18px; font-weight: 600; fade-to: Theme.sidebar; y: (parent.height - self.height) / 2; }
-                    if root.devices.length > 1: Icon {
-                        icon: IconSet.ChevronDown;
-                        transform-rotation: root.picking-device ? 180deg : 0deg;
-                        animate transform-rotation { duration: Theme.smooth; easing: ease-in-out; }
-                        size: 16px;
+                    Rectangle {
+                        width: 32px; height: 32px;
                         y: (parent.height - self.height) / 2;
+                        border-radius: 9px;
+                        background: root.device.connected ? Theme.accent.with-alpha(0.16) : Theme.raised;
+                        Icon {
+                            icon: !root.device.connected ? IconSet.Monitor : root.device.tablet ? root.tablet : root.phone;
+                            size: 20px;
+                            tint: root.device.connected ? Theme.accent-fg : Theme.fg2;
+                        }
+                        if root.devices.length > 1: Icon {
+                            x: parent.width - self.width;
+                            y: parent.height - self.height;
+                            size: 10px;
+                            icon: root.picking-device ? IconSet.ChevronUp : IconSet.ChevronDown;
+                        }
+                    }
+                    FadeText {
+                        width: 80px;
+                        text: root.header-name;
+                        font-size: 15px; font-weight: 600;
+                        fade-to: identity.background;
+                        y: (parent.height - self.height) / 2;
+                        accessible-role: none;
                     }
                 }
             }
-            if !root.compact: HorizontalLayout {
-                row: 1;
-                col: 0;
-                colspan: 2;
-                // Fixed, so the row neither stretches while the phone has sent no status yet
-                // nor jumps when it arrives. Collapsed when offline.
-                height: root.device.connected ? 16px : 0;
-                padding-left: 8px;
-                spacing: 12px;
-                alignment: start;
-                if root.device.connected && root.device.network != "": Stat { icon: IconSet.SignalHigh; text: root.device.network; }
-                if root.device.connected && root.device.battery >= 0: Stat {
+            VerticalLayout {
+                width: 56px;
+                alignment: center;
+                Stat {
+                    height: 18px;
+                    visible: root.device.connected && root.device.network != "";
+                    icon: IconSet.SignalHigh; text: root.device.network;
+                }
+                Stat {
+                    height: 18px;
+                    visible: root.device.connected && root.device.battery >= 0;
                     icon: root.device.charging ? IconSet.BatteryCharging : IconSet.BatteryMedium;
                     text: root.device.battery + "%";
                     accessible-role: text;
@@ -137,6 +131,8 @@ export component Sidebar inherits Rectangle {
                 }
             }
         }
+        if root.compact: Rectangle { height: 40px; }
+        Rectangle { height: 8px; }
         if root.picking-device: VerticalLayout {
             spacing: 2px;
             opacity: 0;
@@ -162,6 +158,58 @@ export component Sidebar inherits Rectangle {
                 selected: root.selected-section == 0;
                 clicked => { root.selected-section = 0; }
             }
+            if root.whatsapp-enabled: HorizontalLayout {
+                height: 44px;
+                spacing: 4px;
+                NavRow {
+                    horizontal-stretch: 1;
+                    compact: root.compact;
+                    title: "WhatsApp";
+                    icon-image: @image-url("../icons/whatsapp.svg");
+                    badge: root.whatsapp-badge;
+                    selected: root.selected-section == 4;
+                    clicked => { root.open-whatsapp(); }
+                }
+                if !root.compact && root.whatsapp-disconnect-available: IconButton {
+                    y: (parent.height - self.height) / 2;
+                    visible: root.whatsapp-options-available;
+                    enabled: root.whatsapp-options-available;
+                    label: "WhatsApp options";
+                    icon: root.whatsapp-options-open ? IconSet.ChevronUp : IconSet.ChevronDown;
+                    accessible-expandable: true;
+                    accessible-expanded: root.whatsapp-options-open;
+                    clicked => {
+                        root.whatsapp-options-open = !root.whatsapp-options-open;
+                        root.confirm-whatsapp-disconnect = false;
+                    }
+                }
+            }
+            if root.whatsapp-options-available && (root.whatsapp-options-open || root.whatsapp-disconnecting) && !root.confirm-whatsapp-disconnect: NavRow {
+                title: root.whatsapp-disconnecting ? "Clearing session…" : "Disconnect WhatsApp";
+                icon: IconSet.LogOut;
+                enabled: !root.whatsapp-disconnecting;
+                accessible-role: button;
+                clicked => { root.confirm-whatsapp-disconnect = true; }
+            }
+            if root.whatsapp-options-available && root.whatsapp-options-open && root.confirm-whatsapp-disconnect: HorizontalLayout {
+                height: 44px;
+                spacing: 8px;
+                IconButton { icon: IconSet.X; label: "Cancel WhatsApp disconnect"; y: (parent.height - self.height) / 2; clicked => { root.confirm-whatsapp-disconnect = false; } }
+                TextButton {
+                    height: self.preferred-height;
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 1;
+                    icon: IconSet.LogOut;
+                    text: "Disconnect";
+                    tone: ButtonTone.primary;
+                    accessible-label: "Confirm WhatsApp disconnect";
+                    clicked => {
+                        root.confirm-whatsapp-disconnect = false;
+                        root.disconnect-whatsapp();
+                    }
+                }
+            }
+            // PC pages stay in place when the phone connects or goes offline.
             if root.device.connected: VerticalLayout {
                 spacing: 4px;
                 for s[j] in root.pages: NavRow {
@@ -181,14 +229,6 @@ export component Sidebar inherits Rectangle {
                 selected: root.selected-section == 2;
                 clicked => { root.selected-section = 2; }
             }
-            if root.whatsapp-enabled: NavRow {
-                compact: root.compact;
-                title: "WhatsApp";
-                icon-image: @image-url("../icons/whatsapp.svg");
-                badge: root.whatsapp-badge;
-                selected: root.selected-section == 4;
-                clicked => { root.open-whatsapp(); }
-            }
         }
         Rectangle { vertical-stretch: 1; }
         if root.unpair-visible: NavRow {
@@ -199,25 +239,24 @@ export component Sidebar inherits Rectangle {
             accessible-label: "Unpair " + root.device.name;
             clicked => { root.compact = false; root.confirm-unpair = true; }
         }
-        if root.confirming-unpair: VerticalLayout {
+        if root.confirming-unpair: HorizontalLayout {
+            height: 44px;
             spacing: 8px;
             opacity: 0;
             init => { self.opacity = 1; }
             animate opacity { duration: Theme.smooth; easing: ease-out; }
-            Caption { text: "Unpair " + root.device.name + "? It must pair again to connect."; wrap: word-wrap; horizontal-alignment: center; }
-            HorizontalLayout {
-                spacing: 8px;
-                IconButton { icon: IconSet.X; label: "Cancel unpairing"; y: (parent.height - self.height) / 2; clicked => { root.confirm-unpair = false; } }
-                TextButton {
-                    horizontal-stretch: 1;
-                    icon: IconSet.Unlink;
-                    text: "Unpair";
-                    tone: ButtonTone.primary;
-                    accessible-label: "Confirm unpair " + root.device.name;
-                    clicked => {
-                        root.confirm-unpair = false;
-                        root.action(DeviceAction.unpair);
-                    }
+            IconButton { icon: IconSet.X; label: "Cancel unpairing"; y: (parent.height - self.height) / 2; clicked => { root.confirm-unpair = false; } }
+            TextButton {
+                height: self.preferred-height;
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                icon: IconSet.Unlink;
+                text: "Unpair";
+                tone: ButtonTone.primary;
+                accessible-label: "Confirm unpair " + root.device.name;
+                clicked => {
+                    root.confirm-unpair = false;
+                    root.action(DeviceAction.unpair);
                 }
             }
         }

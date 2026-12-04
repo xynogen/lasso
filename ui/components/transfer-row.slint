@@ -11,6 +11,7 @@ export component TransferRow inherits HorizontalLayout {
     callback clear(string);
     padding-left: 16px;
     padding-right: 16px;
+    height: 72px;
     padding-top: 12px;
     padding-bottom: 12px;
     spacing: 12px;
@@ -26,7 +27,8 @@ export component TransferRow inherits HorizontalLayout {
         spacing: 4px;
         alignment: center;
         Heading { text: item.name; overflow: elide; }
-        if item.running && item.progress-known: Rectangle {
+        Rectangle {
+            visible: item.running && item.progress-known;
             height: 4px;
             border-radius: 2px;
             background: Theme.line;
@@ -39,7 +41,9 @@ export component TransferRow inherits HorizontalLayout {
         }
         Text { text: item.detail; color: Theme.fg2; overflow: elide; }
     }
-    if item.path != "": IconButton {
+    IconButton {
+        visible: item.path != "";
+        enabled: item.path != "";
         label: "Show in folder";
         icon: IconSet.Folder;
         size: 22px;
@@ -48,20 +52,23 @@ export component TransferRow inherits HorizontalLayout {
     }
     // Trailing status: a check or the progress number, right-aligned so rows line up.
     // Icon or number with a spoken label, so status never relies on colour alone.
-    if item.done: Icon {
-        icon: IconSet.CircleCheck;
-        tint: Theme.ok;
-        size: 24px;
-        y: (parent.height - self.height) / 2;
-        accessible-role: image;
-        accessible-label: "Done";
-    }
-    if item.running && item.progress-known: Caption {
+    Rectangle {
         width: 36px;
-        text: round(item.progress * 100) + "%";
-        font-size: 12px;
-        horizontal-alignment: right;
-        vertical-alignment: center;
+        if item.done: Icon {
+            icon: IconSet.CircleCheck;
+            tint: Theme.ok;
+            size: 24px;
+            x: parent.width - self.width;
+            y: (parent.height - self.height) / 2;
+            accessible-role: image;
+            accessible-label: "Done";
+        }
+        if item.running && item.progress-known: Caption {
+            text: round(item.progress * 100) + "%";
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
     }
     IconButton {
         label: item.running ? "Cancel transfer" : "Clear from list";

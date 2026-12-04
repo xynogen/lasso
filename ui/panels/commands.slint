@@ -11,7 +11,7 @@ export component CommandsPane inherits Page {
     PageHeader { title: "Commands"; }
     if root.commands.length > 0: Caption {
         text: "Commands shared by " + root.device-name + ". Only run commands you trust.";
-        wrap: word-wrap;
+        overflow: elide;
     }
     if root.commands.length > 0: Card {
         VerticalLayout {
@@ -25,8 +25,8 @@ export component CommandsPane inherits Page {
                     }
                     VerticalLayout {
                         alignment: center; spacing: 4px; horizontal-stretch: 1;
-                        Heading { text: c.name; }
-                        Caption { text: c.detail; }
+                        Heading { text: c.name; overflow: elide; }
+                        Caption { text: c.detail; overflow: elide; }
                     }
                     TextButton { min-width: 72px; horizontal-stretch: 0; icon: IconSet.Play; text: "Run"; accessible-label: "Run " + c.name; clicked => { root.run-command(c.id); } }
                 }
@@ -40,7 +40,7 @@ export component CommandsPane inherits Page {
             VerticalLayout {
                 alignment: center; spacing: 4px; horizontal-stretch: 1;
                 Heading { text: "Ring phone"; }
-                Caption { text: "Play a sound on " + root.device-name + "."; }
+                Caption { text: "Play a sound on " + root.device-name + "."; overflow: elide; }
             }
             TextButton { min-width: 72px; horizontal-stretch: 0; icon: IconSet.Play; text: "Run"; accessible-label: "Run Ring phone"; clicked => { root.ring-phone(); } }
         }
