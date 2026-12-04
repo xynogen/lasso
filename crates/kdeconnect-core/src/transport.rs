@@ -289,7 +289,10 @@ impl TcpTransport {
 
         // SO_REUSEADDR prevents "address already in use" when the service
         // restarts before the OS has released the port from the previous instance.
+        // Unix only, like std's `TcpListener::bind`: on Windows it can let a socket
+        // bind a port another program is listening on, and restarts work without it.
         let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+        #[cfg(unix)]
         socket.set_reuse_address(true)?;
         socket.set_nonblocking(true)?;
         socket

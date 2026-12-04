@@ -36,6 +36,10 @@ Security:
 - `lib.rs`: packets from unpaired devices no longer reach plugins (as in KDE
   Connect). Before, any device on the network could send RunCommand requests.
 - Notification bodies are no longer logged.
+- `transport.rs`: the TCP listener sets `SO_REUSEADDR` on Unix only. On
+  Windows that option lets a socket bind a port another program already
+  listens on, unless that program set `SO_EXCLUSIVEADDRUSE`. Start now fails
+  with `AddrInUse` instead (`engine_start_fails_if_tcp_port_is_busy`).
 
 Features:
 
