@@ -155,15 +155,19 @@ fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
     let fired = Rc::new(RefCell::new(0));
     let count = fired.clone();
     ui.on_disconnect_whatsapp(move || *count.borrow_mut() += 1);
-    // The caret reveals Reload and Disconnect without taking space from the chat.
+    let closed = Rc::new(RefCell::new(0));
+    let count = closed.clone();
+    ui.on_close_whatsapp(move || *count.borrow_mut() += 1);
+    // The options do not take space from the chat.
     let options = LogicalPosition::new(228.0, 154.0);
     let reload = LogicalPosition::new(90.0, 202.0);
-    let disconnect = LogicalPosition::new(90.0, 250.0);
+    let close = LogicalPosition::new(90.0, 250.0);
+    let disconnect = LogicalPosition::new(90.0, 298.0);
     click(&ui, disconnect);
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
     click(&ui, options);
-    // Reload closes the menu and never disconnects.
+    // Refresh closes the menu and never disconnects.
     let reloads = ui.get_whatsapp_reloads();
     click(&ui, reload);
     assert_eq!(ui.get_whatsapp_reloads(), reloads + 1);
@@ -172,16 +176,29 @@ fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
     assert_eq!(*fired.borrow(), 0);
     assert_eq!(ui.get_whatsapp_height(), height);
     assert_eq!(ui.get_whatsapp_y(), top);
-    // Leaving the tab closes the options and cancels confirmation.
-    click(&ui, LogicalPosition::new(90.0, 106.0));
+    // Close returns to Home without reloading or disconnecting.
+    click(&ui, options);
+    click(&ui, close);
+    assert_eq!(*closed.borrow(), 1);
+    assert_eq!(ui.get_selected_section(), 0);
+    assert!(!ui.get_whatsapp_visible());
+    assert_eq!(ui.get_whatsapp_reloads(), reloads + 1);
+    assert_eq!(*fired.borrow(), 0);
+    ui.window().set_size(LogicalSize::new(1400.0, 740.0));
+    ui.set_whatsapp_badge(200);
     click(&ui, whatsapp);
+    assert!(ui.get_whatsapp_visible());
+    assert!(ui.get_whatsapp_height() > height);
+    click(&ui, close); // Reopening WhatsApp leaves its options collapsed.
+    assert!(ui.get_whatsapp_visible());
+    assert_eq!(*closed.borrow(), 1);
     click(&ui, options);
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
-    click(&ui, LogicalPosition::new(64.0, 250.0)); // Cancel, on the same row as Confirm.
+    click(&ui, LogicalPosition::new(64.0, 298.0)); // Cancel, on the same row as Confirm.
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
-    click(&ui, LogicalPosition::new(150.0, 250.0));
+    click(&ui, LogicalPosition::new(150.0, 298.0));
     assert_eq!(*fired.borrow(), 1);
     Ok(())
 }

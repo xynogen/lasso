@@ -25,6 +25,7 @@ export component Sidebar inherits Rectangle {
     in property <bool> whatsapp-disconnect-available;
     in property <bool> whatsapp-disconnecting;
     in-out property <int> whatsapp-reloads;
+    callback close-whatsapp();
     callback disconnect-whatsapp();
     property <bool> confirm-whatsapp-disconnect;
     property <bool> whatsapp-options-open;
@@ -187,7 +188,7 @@ export component Sidebar inherits Rectangle {
                     }
                 }
             }
-            // Both option rows sit under the WhatsApp entry, so they read as its children.
+            // Indent actions under the WhatsApp entry.
             if root.whatsapp-options-available && root.whatsapp-options-open && !root.whatsapp-disconnecting: NavRow {
                 title: "Refresh";
                 icon: IconSet.RefreshCw;
@@ -197,6 +198,17 @@ export component Sidebar inherits Rectangle {
                 clicked => {
                     root.whatsapp-options-open = false;
                     root.whatsapp-reloads += 1;
+                }
+            }
+            if root.whatsapp-options-available && root.whatsapp-options-open && !root.whatsapp-disconnecting: NavRow {
+                title: "Close";
+                icon: IconSet.X;
+                indent: 34px;
+                accessible-label: "Close WhatsApp tab";
+                accessible-role: button;
+                clicked => {
+                    root.selected-section = 0;
+                    root.close-whatsapp();
                 }
             }
             if root.whatsapp-options-available && (root.whatsapp-options-open || root.whatsapp-disconnecting) && !root.confirm-whatsapp-disconnect: NavRow {

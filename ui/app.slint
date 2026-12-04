@@ -96,6 +96,7 @@ export component MainWindow inherits Window {
     in property <bool> whatsapp-disconnect-available;
     in-out property <bool> whatsapp-disconnecting;
     in-out property <int> whatsapp-reloads;
+    callback close-whatsapp();
     callback disconnect-whatsapp();
     // WhatsApp Web notices in Home, shown on the sidebar entry.
     in property <int> whatsapp-badge;
@@ -203,6 +204,7 @@ export component MainWindow inherits Window {
             whatsapp-badge: root.whatsapp-badge;
             whatsapp-disconnect-available: root.whatsapp-disconnect-available;
             whatsapp-disconnecting: root.whatsapp-disconnecting;
+            close-whatsapp => { root.close-whatsapp(); }
             disconnect-whatsapp => { root.disconnect-whatsapp(); }
             whatsapp-reloads <=> root.whatsapp-reloads;
             files-badge: root.files-badge;

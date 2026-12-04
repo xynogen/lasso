@@ -283,7 +283,18 @@ fn bind_chat(
     let weak = ui.as_weak();
     let timer = Timer::default();
     let started = Instant::now();
-    let preloaded = Cell::new(false);
+    let preloaded = Rc::new(Cell::new(false));
+    let closing = Rc::new(RefCell::new(None::<std::thread::JoinHandle<()>>));
+    let close_browser = browser.clone();
+    let close_preload = preloaded.clone();
+    let close_task = closing.clone();
+    ui.on_close_whatsapp(move || {
+        close_preload.set(true);
+        if let Some(browser) = close_browser.borrow_mut().take() {
+            *close_task.borrow_mut() = Some(std::thread::spawn(move || drop(browser)));
+        }
+    });
+    let reset_task = closing.clone();
     let reset_browser = browser.clone();
     let reset_ui = ui.as_weak();
     ui.on_disconnect_whatsapp(move || {
@@ -291,9 +302,13 @@ fn bind_chat(
         if ui.get_whatsapp_disconnecting() { return; }
         ui.set_whatsapp_disconnecting(true);
         let browser = reset_browser.borrow_mut().take();
+        let closing = reset_task.borrow_mut().take();
         let reset_ui = reset_ui.clone();
         std::thread::spawn(move || {
             drop(browser);
+            if let Some(closing) = closing {
+                let _ = closing.join();
+            }
             let result = profile_path(chat.site).and_then(|path| clear_profile(&path));
             let _ = reset_ui.upgrade_in_event_loop(move |ui| {
                 ui.set_whatsapp_disconnecting(false);
@@ -313,6 +328,17 @@ fn bind_chat(
         let Some(ui) = weak.upgrade() else { return };
         if ui.get_whatsapp_disconnecting() {
             return;
+        }
+        // The old worker must release its profile lock before a new one can start.
+        if closing
+            .borrow()
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        if let Some(task) = closing.borrow_mut().take() {
+            let _ = task.join();
         }
         let mut panel = (chat.panel)(&ui);
         if browser
