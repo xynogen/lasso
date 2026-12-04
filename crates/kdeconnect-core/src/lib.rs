@@ -90,6 +90,9 @@ pub struct KdeConnectCore {
 }
 
 impl KdeConnectCore {
+    /// Bind both transports and spawn their listeners on the current Tokio runtime.
+    /// The caller must shut down that runtime to release the listeners.
+    ///
     /// `trust` is the app's `trusted_devices` store; engine and app share its cache.
     pub async fn new(
         trust: trust::TrustStore,
@@ -147,6 +150,8 @@ impl KdeConnectCore {
         ))
     }
 
+    /// Dispatch events until stopped. A stop signal requests transfer cancellation;
+    /// it does not wait for transfers or stop the transport listeners.
     pub async fn run_event_loop(&mut self, mut stop: oneshot::Receiver<()>) {
         let transfers = self.plugin_registry.transfers.clone();
         select! {
@@ -1218,7 +1223,7 @@ mod tests {
     }
 
     #[test]
-    fn stopping_the_engine_cancels_work_and_releases_ports() {
+    fn stop_signals_transfer_cancellation_before_runtime_releases_ports() {
         use super::{
             KdeConnectCore,
             event::ConnectionEvent,
@@ -1249,6 +1254,7 @@ mod tests {
                 core.conn_tx.clone(),
                 &core.plugin_registry.transfers,
             );
+            let cancel = transfer.cancel_signal();
             tokio::spawn(async move {
                 let _transfer = transfer;
                 std::future::pending::<()>().await;
@@ -1261,6 +1267,10 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+            assert!(
+                *cancel.borrow(),
+                "stop must signal cancellation before runtime teardown"
+            );
             events
         });
         runtime.shutdown_timeout(Duration::from_secs(1));

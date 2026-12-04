@@ -148,6 +148,7 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
                     () = forward => {},
                 }
             });
+            // The transport listeners belong to this runtime, not the dispatch loop.
             // ponytail: MPRIS iterators can block past quit; use cancellable D-Bus subscriptions if the engine needs to restart in-process.
             runtime.shutdown_timeout(Duration::from_secs(1));
         })?;
