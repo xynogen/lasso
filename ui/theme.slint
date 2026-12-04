@@ -1,22 +1,36 @@
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // `unknown` follows the system; the style's background then tells which scheme it picked.
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark
+        || (Palette.color-scheme == ColorScheme.unknown && Palette.background.to-hsv().value < 0.5);
     // `accent` fills (white text on it is 4.5:1); `accent-fg` is for icons and rings, 3:1+ on cards in both schemes.
     out property <color> accent: #2F6BFF;
     out property <color> accent-fg: dark ? #6E9BFF : #2F6BFF;
-    // `bg` is the window background; `panel` is the content area beside the sidebar.
-    out property <color> bg: dark ? #0B0E14 : #E6EAF1;
-    out property <color> panel: dark ? #121722 : #F5F7FA;
-    out property <color> sidebar: dark ? #161B25 : #FFFFFF;
-    out property <color> card: dark ? #1C2230 : #FFFFFF;
-    // Tiles on the background: toolbar buttons and the play button.
-    out property <color> raised: dark ? #252C3C : #E9EDF4;
-    out property <color> selected: dark ? #2B3650 : #E4EBFB;
-    out property <color> line: dark ? #2A3142 : #E2E6EE;
-    out property <color> hover: dark ? #FFFFFF0F : #0000000A;
-    out property <color> fg: dark ? #EEF1F6 : #161A22;
-    out property <color> fg2: dark ? #8E96A8 : #667085;
+    // Both schemes use the Radix Colors `slate` scale (radix-ui.com/colors), the grey Radix pairs
+    // with a blue accent. Step numbers in brackets follow Radix's documented roles.
+    // Depth: light mode lifts white surfaces off a grey canvas with a [6] hairline and a soft
+    // shadow. Dark mode (Material, Atlassian) makes a higher surface lighter and keeps a darker
+    // shadow, because shadows fade on dark grey; the same [6] edge outlines flat cards.
+    out property <color> bg: dark ? #111113 : #E8E8EC;             // [1] / [4]
+    out property <color> panel: dark ? #18191B : #F0F0F3;          // [2] / [3]
+    out property <color> sidebar: dark ? #18191B : #FFFFFF;        // [2] / white
+    out property <color> card: dark ? #212225 : #FFFFFF;           // [3] / white
+    out property <color> card-border: dark ? #363A3F : #D9D9E0;    // [6]
+    // Robinson, "A guide to dark mode design": ~15% black in light, ~50% in dark to stay visible.
+    out property <color> shadow: dark ? #00000080 : #00000026;
+    // Top layer (dialogs): lighter again in dark mode, because the light that casts the
+    // shadow also lights its surface.
+    out property <color> overlay: dark ? #272A2D : #FFFFFF;        // [4] / white
+    // Tiles on cards: toolbar buttons and the play button.
+    out property <color> raised: dark ? #272A2D : #F0F0F3;         // [4] / [3]
+    // Light uses [4], not the documented [5]: `fg2` must stay 4.5:1 on a selected row.
+    out property <color> selected: dark ? #2E3135 : #E8E8EC;       // [5] / [4]
+    out property <color> line: dark ? #363A3F : #D9D9E0;           // [6]
+    out property <color> hover: dark ? #FFFFFF0F : #0000000F;
+    // Text [12] and [11]: 11.2:1+ and 4.8:1+ on every surface in both schemes.
+    out property <color> fg: dark ? #EDEEF0 : #1C2024;
+    out property <color> fg2: dark ? #B0B4BA : #60646C;
     // 3:1+ against card and bg in both schemes (non-text contrast).
     out property <color> ok: dark ? #32D74B : #1E8E3E;
     out property <color> danger: #E5484D;
@@ -26,11 +40,12 @@ export global Theme {
     out property <length> page-spacing: 16px;
     out property <length> button-radius: 8px;
     out property <color> button-primary: #265FE4;
-    out property <color> button-secondary: dark ? #252C3C : #F0F2F6;
-    out property <color> button-outline: dark ? #85858D : #85858C;
-    out property <color> button-muted-text: dark ? #B0B0B7 : #636369;
-    // Input hints: clearly dimmer than typed text.
-    out property <color> placeholder: dark ? #6E6E73 : #A1A1A6;
+    out property <color> button-secondary: dark ? #272A2D : #F0F0F3;  // [4] / [3]
+    // 3:1+ on every surface it sits on, dialogs included (non-text contrast): [10] dark, [9] light.
+    out property <color> button-outline: dark ? #777B84 : #8B8D98;
+    out property <color> button-muted-text: dark ? #B0B4BA : #60646C;  // [11]
+    // Input hints: clearly dimmer than typed text, same steps as the outline.
+    out property <color> placeholder: dark ? #777B84 : #8B8D98;
     // Motion: `quick` for hover and press feedback, `smooth` for things that appear, move or
     // resize. Slint skips every `animate` when the OS asks for reduced motion.
     out property <duration> quick: 120ms;

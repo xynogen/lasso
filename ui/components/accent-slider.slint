@@ -31,7 +31,7 @@ export component AccentSlider inherits Rectangle {
     }
 
     // A see-through track, so it stays visible over album art.
-    Rectangle { height: 4px; border-radius: 2px; background: Theme.fg.transparentize(78%); }
+    Rectangle { height: 4px; border-radius: 2px; background: Theme.fg.transparentize(Theme.dark ? 78% : 68%); }
     Rectangle {
         x: 0;
         width: root.width * ratio;

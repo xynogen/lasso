@@ -182,7 +182,11 @@ export component NowPlaying inherits Card {
                     width: 56px;
                     height: 56px;
                     border-radius: 28px;
-                    background: self.pressed ? Theme.line : self.hovered ? Theme.selected : Theme.raised;
+                    // Light mode: a white button lifted by the card shadow, so it stands out over the art.
+                    background: self.pressed ? Theme.line : self.hovered ? Theme.selected : Theme.dark ? Theme.raised : Theme.card;
+                    drop-shadow-offset-y: 2px;
+                    drop-shadow-blur: 8px;
+                    drop-shadow-color: Theme.shadow;
                     animate background { duration: Theme.quick; }
                     clicked => { root.playing = !root.playing; root.play-pause(); }
                 }

@@ -28,10 +28,13 @@ export component ConnectDialog inherits Rectangle {
         height: 380px;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        background: Theme.bg;
+        background: Theme.overlay;
         border-radius: 12px;
         border-width: 1px;
-        border-color: Theme.line;
+        border-color: Theme.card-border;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.shadow;
         accessible-role: groupbox;
         accessible-label: "Connect a device";
         TouchArea { }

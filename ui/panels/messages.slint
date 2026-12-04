@@ -70,6 +70,8 @@ export component MessagesPane inherits HorizontalLayout {
     Rectangle {
         min-width: 220px; preferred-width: 280px; max-width: 320px;
         background: Theme.sidebar;
+        // Light mode: a hairline separates the white list from the grey conversation.
+        Rectangle { x: parent.width - 1px; width: 1px; background: Theme.card-border; }
         VerticalLayout {
             padding: 12px;
             spacing: 8px;
@@ -219,6 +221,8 @@ export component MessagesPane inherits HorizontalLayout {
                                 message-size := Text { text: m.body; visible: false; }
                                 border-radius: 12px;
                                 background: m.sent ? Theme.accent : Theme.card;
+                                border-width: m.sent ? 0px : 1px;
+                                border-color: Theme.card-border;
                                 VerticalLayout {
                                     padding: 10px; spacing: 6px;
                                     // Read-only input, not Text: the body can be selected and copied (Ctrl+C).

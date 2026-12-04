@@ -323,4 +323,6 @@ export component Sidebar inherits Rectangle {
         accessible-expanded: !root.compact;
         clicked => { root.toggle(); }
     }
+    // Light mode: a hairline separates the white sidebar from the grey canvas.
+    Rectangle { x: root.width - 1px; width: 1px; background: Theme.card-border; }
 }

@@ -12,6 +12,11 @@ export component Icon inherits IconDisplay {
 export component Card inherits Rectangle {
     background: Theme.card;
     border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-blur: 10px;
+    drop-shadow-color: Theme.shadow;
 }
 
 export component Divider inherits Rectangle {
