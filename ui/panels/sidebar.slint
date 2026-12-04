@@ -188,54 +188,67 @@ export component Sidebar inherits Rectangle {
                     }
                 }
             }
-            // Indent actions under the WhatsApp entry.
-            if root.whatsapp-options-available && root.whatsapp-options-open && !root.whatsapp-disconnecting: NavRow {
-                title: "Refresh";
-                icon: IconSet.RefreshCw;
-                indent: 34px;
-                accessible-label: "Refresh WhatsApp";
-                accessible-role: button;
-                clicked => {
-                    root.whatsapp-options-open = false;
-                    root.whatsapp-reloads += 1;
-                }
-            }
-            if root.whatsapp-options-available && root.whatsapp-options-open && !root.whatsapp-disconnecting: NavRow {
-                title: "Close";
-                icon: IconSet.X;
-                indent: 34px;
-                accessible-label: "Close WhatsApp tab";
-                accessible-role: button;
-                clicked => {
-                    root.selected-section = 0;
-                    root.close-whatsapp();
-                }
-            }
-            if root.whatsapp-options-available && (root.whatsapp-options-open || root.whatsapp-disconnecting) && !root.confirm-whatsapp-disconnect: NavRow {
-                title: root.whatsapp-disconnecting ? "Clearing session…" : "Disconnect";
-                icon: IconSet.LogOut;
-                indent: 34px;
-                enabled: !root.whatsapp-disconnecting;
-                accessible-label: root.whatsapp-disconnecting ? "Clearing the WhatsApp session" : "Disconnect WhatsApp";
-                accessible-role: button;
-                clicked => { root.confirm-whatsapp-disconnect = true; }
-            }
-            if root.whatsapp-options-available && root.whatsapp-options-open && root.confirm-whatsapp-disconnect: HorizontalLayout {
-                height: 44px;
-                padding-left: 34px;
-                spacing: 8px;
-                IconButton { icon: IconSet.X; label: "Cancel WhatsApp disconnect"; y: (parent.height - self.height) / 2; clicked => { root.confirm-whatsapp-disconnect = false; } }
-                TextButton {
-                    height: self.preferred-height;
-                    y: (parent.height - self.height) / 2;
-                    horizontal-stretch: 1;
-                    icon: IconSet.LogOut;
-                    text: "Disconnect";
-                    tone: ButtonTone.primary;
-                    accessible-label: "Confirm WhatsApp disconnect";
-                    clicked => {
-                        root.confirm-whatsapp-disconnect = false;
-                        root.disconnect-whatsapp();
+            // Indent actions under the WhatsApp entry. The group folds instead of popping.
+            Rectangle {
+                property <int> rows: !root.whatsapp-options-available ? 0
+                    : root.whatsapp-disconnecting ? 1
+                    : !root.whatsapp-options-open ? 0
+                    : root.confirm-whatsapp-disconnect ? 4 : 3;
+                height: self.rows == 0 ? 0px : self.rows * 44px + (self.rows - 1) * 4px;
+                clip: true;
+                background: transparent;
+                animate height { duration: Theme.smooth; easing: ease-in-out; }
+                VerticalLayout {
+                    spacing: 4px;
+                    if root.whatsapp-options-available && root.whatsapp-options-open && !root.whatsapp-disconnecting: NavRow {
+                        title: "Refresh";
+                        icon: IconSet.RefreshCw;
+                        indent: 34px;
+                        accessible-label: "Refresh WhatsApp";
+                        accessible-role: button;
+                        clicked => {
+                            root.whatsapp-options-open = false;
+                            root.whatsapp-reloads += 1;
+                        }
+                    }
+                    if root.whatsapp-options-available && root.whatsapp-options-open && !root.whatsapp-disconnecting: NavRow {
+                        title: "Close";
+                        icon: IconSet.X;
+                        indent: 34px;
+                        accessible-label: "Close WhatsApp tab";
+                        accessible-role: button;
+                        clicked => {
+                            root.selected-section = 0;
+                            root.close-whatsapp();
+                        }
+                    }
+                    if root.whatsapp-options-available && (root.whatsapp-options-open || root.whatsapp-disconnecting) && !root.confirm-whatsapp-disconnect: NavRow {
+                        title: root.whatsapp-disconnecting ? "Clearing session…" : "Disconnect";
+                        icon: IconSet.LogOut;
+                        indent: 34px;
+                        enabled: !root.whatsapp-disconnecting;
+                        accessible-label: root.whatsapp-disconnecting ? "Clearing the WhatsApp session" : "Disconnect WhatsApp";
+                        accessible-role: button;
+                        clicked => { root.confirm-whatsapp-disconnect = true; }
+                    }
+                    if root.whatsapp-options-available && root.whatsapp-options-open && root.confirm-whatsapp-disconnect: HorizontalLayout {
+                        height: 44px;
+                        padding-left: 34px;
+                        spacing: 8px;
+                        IconButton { icon: IconSet.X; label: "Cancel WhatsApp disconnect"; y: (parent.height - self.height) / 2; clicked => { root.confirm-whatsapp-disconnect = false; } }
+                        TextButton {
+                            height: self.preferred-height;
+                            y: (parent.height - self.height) / 2;
+                            horizontal-stretch: 1;
+                            icon: IconSet.LogOut;
+                            text: "Disconnect";
+                            tone: ButtonTone.primary;
+                            accessible-label: "Confirm WhatsApp disconnect";
+                            clicked => {
+                                root.confirm-whatsapp-disconnect = false;
+                                root.disconnect-whatsapp();
+                            }
+                        }
                     }
                 }
             }

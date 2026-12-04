@@ -186,13 +186,16 @@ export component MainWindow inherits Window {
     // A paired phone is connected now.
     property <bool> phone-up: root.devices.length > 0 && root.device.connected;
     property <bool> home-empty: root.notices.length == 0 && !root.bar-has-media;
+    property <bool> notch-shown: root.selected-section == 0 && !root.bar-has-media;
     // Home works without the phone: this computer's media and notifications need none. Its top
     // card holds the player, so the bottom bar stays out while Home is up.
     property <bool> home-pane: root.selected-section == 0 && (root.phone-up || !root.home-empty);
     property <bool> show-player-bar: !root.home-pane && root.bar-has-media;
     property <bool> player-bar-collapsed;
     property <length> footer-height: 77px;
+    // Animated so the bar folds to its compact height instead of jumping.
     property <length> player-bar-height: root.player-bar-collapsed ? 36px : root.footer-height;
+    animate player-bar-height { duration: Theme.smooth; easing: ease-in-out; }
     property <LucideIcon> phone: IconSet.Smartphone;
     property <LucideIcon> tablet: IconSet.Tablet;
 
@@ -226,9 +229,14 @@ export component MainWindow inherits Window {
         Rectangle {
             background: Theme.panel;
             VerticalLayout {
-                if root.selected-section == 0 && !root.bar-has-media: HorizontalLayout {
-                    alignment: center;
+                // The idle notch folds away instead of vanishing, so the card below does not jump.
+                Rectangle {
+                    height: root.notch-shown ? 40px : 0px;
+                    clip: true;
+                    background: transparent;
+                    animate height { duration: Theme.smooth; easing: ease-in-out; }
                     Rectangle {
+                        x: (parent.width - self.width) / 2;
                         width: 280px;
                         height: 40px;
                         background: black;
@@ -400,6 +408,8 @@ export component MainWindow inherits Window {
                 whatsapp-slot := Rectangle {
                     visible: root.selected-section == 4;
                     vertical-stretch: root.selected-section == 4 ? 1 : 0;
+                    opacity: root.selected-section == 4 ? 1 : 0;
+                    animate opacity { duration: Theme.quick; }
                     max-height: root.selected-section == 4 ? 10000px : 0px;
                     download-toast := Toast {
                         visible: root.selected-section == 4 && !root.whatsapp-disconnecting && root.web-download-status != "";

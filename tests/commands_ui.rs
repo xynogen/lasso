@@ -41,6 +41,7 @@ fn audio_bar_chevron_resizes_the_panel_without_changing_playback() -> TestResult
         ui.window().set_size(LogicalSize::new(width, 680.0));
         let expanded = ui.get_whatsapp_height();
         click(&ui, LogicalPosition::new(width - 48.0, 642.0));
+        advance_animations(300);
         let collapsed = ui.get_whatsapp_height();
         assert!(collapsed > expanded);
         ui.set_bar_title("A long title ".repeat(20).into());
@@ -48,6 +49,7 @@ fn audio_bar_chevron_resizes_the_panel_without_changing_playback() -> TestResult
         assert_eq!(ui.get_whatsapp_height(), collapsed);
         assert!(ui.get_bar_playing());
         click(&ui, LogicalPosition::new(width - 48.0, 662.0));
+        advance_animations(300);
         assert_eq!(ui.get_whatsapp_height(), expanded);
     }
     Ok(())
@@ -191,9 +193,11 @@ fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
     click(&ui, options);
+    advance_animations(300);
     // Refresh closes the menu and never disconnects.
     let reloads = ui.get_whatsapp_reloads();
     click(&ui, reload);
+    advance_animations(300);
     assert_eq!(ui.get_whatsapp_reloads(), reloads + 1);
     assert_eq!(*fired.borrow(), 0);
     click(&ui, disconnect);
@@ -202,6 +206,7 @@ fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
     assert_eq!(ui.get_whatsapp_y(), top);
     // Close returns to Home without reloading or disconnecting.
     click(&ui, options);
+    advance_animations(300);
     click(&ui, close);
     assert_eq!(*closed.borrow(), 1);
     assert_eq!(ui.get_selected_section(), 0);
@@ -217,9 +222,11 @@ fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
     assert!(ui.get_whatsapp_visible());
     assert_eq!(*closed.borrow(), 1);
     click(&ui, options);
+    advance_animations(300);
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
     click(&ui, LogicalPosition::new(64.0, 298.0)); // Cancel, on the same row as Confirm.
+    advance_animations(300);
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
     click(&ui, LogicalPosition::new(150.0, 298.0));
