@@ -360,8 +360,67 @@ fn create(
         }
         gtk::glib::Propagation::Proceed
     });
+    widget.connect_key_press_event(|view, event| {
+        if is_paste_key(event) && paste_image(view) {
+            gtk::glib::Propagation::Stop
+        } else {
+            gtk::glib::Propagation::Proceed
+        }
+    });
     web.load_url(site.url)?;
     Ok(web)
+}
+
+fn is_paste_key(event: &gtk::gdk::EventKey) -> bool {
+    use gtk::gdk::{ModifierType, keys::constants as key};
+    let mods = event.state()
+        & (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK | ModifierType::MOD1_MASK);
+    let ctrl = mods.contains(ModifierType::CONTROL_MASK) && !mods.contains(ModifierType::MOD1_MASK);
+    let keyval = event.keyval().to_lower();
+    (ctrl && keyval == key::v) || (mods == ModifierType::SHIFT_MASK && keyval == key::Insert)
+}
+
+/// WebKitGTK pastes a clipboard image as an inline `<img>` but leaves `clipboardData.files`
+/// empty, and WhatsApp only reads files. Hand it the image as a pasted PNG file instead.
+/// Text keeps WebKit's own paste.
+fn paste_image(view: &webkit2gtk::WebView) -> bool {
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    if clipboard.wait_is_text_available() || !clipboard.wait_is_image_available() {
+        return false;
+    }
+    let png = match clipboard
+        .wait_for_image()
+        .map(|image| image.save_to_bufferv("png", &[]))
+    {
+        Some(Ok(png)) => png,
+        Some(Err(error)) => {
+            tracing::warn!(%error, "could not encode the pasted image");
+            return false;
+        }
+        None => return false,
+    };
+    view.run_javascript(
+        &paste_script(&gtk::glib::base64_encode(&png)),
+        None::<&gtk::gio::Cancellable>,
+        |result| {
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not paste the image into the web chat");
+            }
+        },
+    );
+    true
+}
+
+fn paste_script(png_base64: &str) -> String {
+    format!(
+        r#"(() => {{
+  const bytes = Uint8Array.from(atob("{png_base64}"), (c) => c.charCodeAt(0));
+  const data = new DataTransfer();
+  data.items.add(new File([bytes], "image.png", {{ type: "image/png" }}));
+  const target = document.activeElement ?? document.body;
+  target.dispatchEvent(new ClipboardEvent("paste", {{ clipboardData: data, bubbles: true, cancelable: true }}));
+}})();"#
+    )
 }
 
 fn external_link(site: Site, url: &str) -> bool {
