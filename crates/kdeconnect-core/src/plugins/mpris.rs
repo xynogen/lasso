@@ -1,13 +1,12 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use tracing::debug;
 
+use crate::{device::Device, protocol::PacketPayloadTransferInfo, transport::receive_payload};
 #[cfg(target_os = "linux")]
-use crate::protocol::{DeviceFile, DevicePayload};
 use crate::{
-    device::Device,
     plugins::local_art::LocalArt,
-    protocol::{PacketPayloadTransferInfo, PacketType, ProtocolPacket},
-    transport::receive_payload,
+    protocol::{DeviceFile, DevicePayload, PacketType, ProtocolPacket},
 };
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(untagged)]
