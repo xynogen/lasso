@@ -33,6 +33,7 @@ export component MainWindow inherits Window {
 
     callback action(DeviceAction);
     // Show a transferred file in the file manager.
+    callback open-file(string);
     callback open-folder(string);
     callback cancel-transfer(string);
     callback clear-transfer(string);
@@ -228,12 +229,14 @@ export component MainWindow inherits Window {
                 if root.selected-section == 0 && !root.bar-has-media: HorizontalLayout {
                     alignment: center;
                     Rectangle {
-                        width: 96px;
-                        height: 12px;
+                        width: 280px;
+                        height: 40px;
                         background: black;
-                        border-bottom-left-radius: 8px;
-                        border-bottom-right-radius: 8px;
+                        border-bottom-left-radius: 16px;
+                        border-bottom-right-radius: 16px;
                         accessible-role: none;
+                        Path { x: -16px; y: 0; width: 16px; height: 16px; fill: black; commands: "M 0 0 H 16 V 16 A 16 16 0 0 0 0 0 Z"; }
+                        Path { x: parent.width; y: 0; width: 16px; height: 16px; fill: black; commands: "M 0 0 H 16 A 16 16 0 0 0 0 16 Z"; }
                     }
                 }
                 for r in root.pair-requests: HorizontalLayout {
@@ -300,6 +303,10 @@ export component MainWindow inherits Window {
                     }
                     phone-folder-back-to(depth) => { root.phone-folder-back-to(depth); }
                     hovered-files: root.hovered-files;
+                    open-file(id) => {
+                        root.open-file(id);
+                        if !root.live { root.preview-feedback = "Opening files is not connected in this preview."; }
+                    }
                     open-folder(path) => {
                         root.open-folder(path);
                         if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
