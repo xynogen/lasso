@@ -1,10 +1,16 @@
 import { ComboBox, Switch } from "std-widgets.slint";
 import { Caption, Card, Divider, Heading, Page, PageHeader } from "../components/primitives.slint";
+import { Theme } from "../theme.slint";
 
 component SettingRow inherits HorizontalLayout {
     in property <string> title;
     in property <string> detail;
+    in property <image> icon;
     padding: 12px; spacing: 8px;
+    if root.icon != @image-url(""): VerticalLayout {
+        alignment: center; padding-right: 4px;
+        Image { source: root.icon; width: 20px; height: 20px; colorize: Theme.fg; }
+    }
     VerticalLayout {
         alignment: center; spacing: 4px; horizontal-stretch: 1;
         Heading { text: root.title; overflow: elide; }
@@ -20,7 +26,7 @@ export component SettingsPane inherits Page {
     in-out property <bool> whatsapp;
     callback changed-settings();
     PageHeader { title: "Settings"; }
-    Heading { text: "App"; }
+    Heading { text: "General"; }
     Card {
         VerticalLayout {
             SettingRow {
@@ -46,11 +52,12 @@ export component SettingsPane inherits Page {
             }
         }
     }
-    Heading { text: "Apps"; }
+    Heading { text: "Integrations"; }
     Card {
         VerticalLayout {
             SettingRow {
                 title: "WhatsApp Web";
+                icon: @image-url("../icons/whatsapp.svg");
                 detail: "Show the WhatsApp tab and its notifications.";
                 Switch {
                     checked <=> root.whatsapp;
