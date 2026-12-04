@@ -43,6 +43,7 @@ impl Browser {
         navigate: fn(&str, bool, bool) -> Navigation,
         message: impl Fn(&str, &str) + 'static,
         failed: impl Fn() + 'static,
+        downloaded: impl Fn(Option<PathBuf>, bool) + 'static,
     ) -> anyhow::Result<Self> {
         let mut context = WebContext::new(Some(profile));
         let view = window
@@ -53,7 +54,12 @@ impl Browser {
                     .with_default_context_menus(false)
                     .with_browser_accelerator_keys(false)
                     .with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI")
-                    .with_download_started_handler(|_, _| false)
+                    // Only URLs the page may embed (its origin and its own blobs) download.
+                    // WebView2 picks a free name in the Downloads folder.
+                    .with_download_started_handler(move |uri, _| {
+                        navigate(&uri, false, false) == Navigation::Embed
+                    })
+                    .with_download_completed_handler(move |_, path, ok| downloaded(path, ok))
                     .with_permission_handler(|kind| match kind {
                         PermissionKind::Notifications => PermissionResponse::Allow,
                         _ => PermissionResponse::Deny,
@@ -113,7 +119,9 @@ impl Browser {
                         args.SetCancel(true)?;
                         let mut uri = PWSTR::null();
                         args.Uri(&mut uri)?;
-                        if decide(&take_pwstr(uri), false, false) == Navigation::Embed {
+                        let uri = take_pwstr(uri);
+                        // WhatsApp's viewer frames start blank, then load the page's blob.
+                        if uri == "about:blank" || decide(&uri, false, false) == Navigation::Embed {
                             args.SetCancel(false)?;
                         }
                     }
@@ -122,15 +130,29 @@ impl Browser {
                 &mut 0,
             )?;
             web.add_NewWindowRequested(
-                &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
                     if let Some(args) = args {
                         args.SetHandled(true)?;
                         let (mut clicked, mut uri) = (BOOL(0), PWSTR::null());
                         args.IsUserInitiated(&mut clicked)?;
                         args.Uri(&mut uri)?;
                         let uri = take_pwstr(uri);
-                        if decide(&uri, clicked.as_bool(), true) == Navigation::External {
-                            open(uri);
+                        match decide(&uri, clicked.as_bool(), true) {
+                            Navigation::External => open(uri),
+                            // A blob only works in the page that made it, so the page opens it.
+                            Navigation::Embed => {
+                                if let Some(view) = sender {
+                                    let script = format!(
+                                        "window.open({}, '_self')",
+                                        serde_json::to_string(&uri).unwrap_or_default()
+                                    );
+                                    view.ExecuteScript(
+                                        &windows::core::HSTRING::from(script),
+                                        None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                                    )?;
+                                }
+                            }
+                            Navigation::Block => (),
                         }
                     }
                     Ok(())

@@ -299,7 +299,7 @@ pub fn bind_whatsapp(ui: &MainWindow) -> Vec<slint::Timer> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn show_local_transfer(
     ui: &MainWindow,
     transfer: kdeconnect_core::filetransfer::TransferInfo,

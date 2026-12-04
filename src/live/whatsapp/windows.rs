@@ -5,7 +5,10 @@ use std::{
 };
 
 use anyhow::Context;
-use kdeconnect_core::plugins::notification::Notification;
+use kdeconnect_core::{
+    filetransfer::{TransferDirection, TransferInfo, TransferState},
+    plugins::notification::Notification,
+};
 use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 
 use crate::{
@@ -16,6 +19,10 @@ use crate::{
 use super::{MainWindow, NOTIFICATION_BRIDGE, URL, WHATSAPP_WEB_NOTICE, page_notice};
 
 fn navigation(url: &str, clicked: bool, popup: bool) -> Navigation {
+    // A blob the page made itself keeps the page's origin (PDF preview, attachments).
+    if url.strip_prefix("blob:").is_some_and(|origin| origin.starts_with(URL)) {
+        return Navigation::Embed;
+    }
     if url.starts_with(URL) {
         return if popup {
             Navigation::Block
@@ -80,8 +87,6 @@ pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
             close_loaded.set(None);
         }
     });
-    let hide_browser = browser.clone();
-    let hide_loaded = loaded.clone();
     let hide_ui = ui.as_weak();
     ui.window().on_close_requested(move || {
         let Some(ui) = hide_ui.upgrade() else {
@@ -90,10 +95,7 @@ pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
         if ui.get_whatsapp_disconnecting() {
             return CloseRequestResponse::KeepWindowShown;
         }
-        if let Ok(mut browser) = hide_browser.try_borrow_mut() {
-            browser.take();
-            hide_loaded.set(None);
-        }
+        // The browser stays loaded in the tray, so WhatsApp notifications keep arriving.
         crate::settings::close_window(&ui)
     });
 
@@ -101,6 +103,7 @@ pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
     let notices = Rc::new(Cell::new(0_u64));
     let weak = ui.as_weak();
     let load_failed = Rc::new(Cell::new(false));
+    let downloads = Rc::new(Cell::new(0_u64));
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -140,6 +143,15 @@ pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
                     }
                 }, move || {
                     failed.set(true);
+                }, {
+                    let weak = weak.clone();
+                    let downloads = downloads.clone();
+                    move |path, ok| {
+                        let id = downloads.get();
+                        downloads.set(id.wrapping_add(1));
+                        let Some(ui) = weak.upgrade() else { return };
+                        super::super::show_local_transfer(&ui, attachment(id, path, ok), None);
+                    }
                 })?;
                 view.load(URL)?;
                 *browser = Some(view);
@@ -161,6 +173,29 @@ pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
         ui.set_whatsapp_disconnect_available(browser.is_some());
     });
     vec![timer]
+}
+
+fn attachment(id: u64, path: Option<std::path::PathBuf>, ok: bool) -> TransferInfo {
+    let filename = path
+        .as_deref()
+        .and_then(|path| path.file_name())
+        .map_or_else(|| "WhatsApp attachment".into(), |name| name.to_string_lossy().into_owned());
+    let bytes = path.as_deref().and_then(|path| path.metadata().ok()).map_or(0, |meta| meta.len());
+    TransferInfo {
+        transfer_id: format!("{WHATSAPP_WEB_NOTICE}attachment-{}-{id}", now_ms()),
+        device_id: String::new(),
+        filename,
+        direction: TransferDirection::Download,
+        bytes_transferred: bytes,
+        total_bytes: bytes,
+        path: path.filter(|_| ok).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        phone_source_path: None,
+        state: if ok {
+            TransferState::Completed
+        } else {
+            TransferState::Failed("The download did not finish".into())
+        },
+    }
 }
 
 #[cfg(test)]
@@ -188,6 +223,10 @@ mod tests {
             ("https://example.org/", false, false, Navigation::Block),
             ("file:///C:/secret", true, false, Navigation::Block),
             ("javascript:alert(1)", true, true, Navigation::Block),
+            ("blob:https://web.whatsapp.com/2f9c", true, true, Navigation::Embed),
+            ("blob:https://web.whatsapp.com.evil.test/x", true, false, Navigation::Block),
+            ("blob:https://evil.test/x", false, false, Navigation::Block),
+            ("about:blank", false, false, Navigation::Block),
         ] {
             assert!(navigation(url, clicked, popup) == expected, "{url}");
         }
