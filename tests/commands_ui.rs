@@ -155,13 +155,19 @@ fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
     let fired = Rc::new(RefCell::new(0));
     let count = fired.clone();
     ui.on_disconnect_whatsapp(move || *count.borrow_mut() += 1);
-    // The caret reveals Disconnect without taking space from the chat.
+    // The caret reveals Reload and Disconnect without taking space from the chat.
     let options = LogicalPosition::new(228.0, 154.0);
-    let disconnect = LogicalPosition::new(90.0, 202.0);
+    let reload = LogicalPosition::new(90.0, 202.0);
+    let disconnect = LogicalPosition::new(90.0, 250.0);
     click(&ui, disconnect);
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
     click(&ui, options);
+    // Reload closes the menu and never disconnects.
+    let reloads = ui.get_whatsapp_reloads();
+    click(&ui, reload);
+    assert_eq!(ui.get_whatsapp_reloads(), reloads + 1);
+    assert_eq!(*fired.borrow(), 0);
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
     assert_eq!(ui.get_whatsapp_height(), height);
@@ -172,10 +178,10 @@ fn whatsapp_disconnect_asks_before_clearing_the_session() -> TestResult {
     click(&ui, options);
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
-    click(&ui, LogicalPosition::new(32.0, 202.0)); // Cancel, on the same row as Confirm.
+    click(&ui, LogicalPosition::new(64.0, 250.0)); // Cancel, on the same row as Confirm.
     click(&ui, disconnect);
     assert_eq!(*fired.borrow(), 0);
-    click(&ui, LogicalPosition::new(145.0, 202.0));
+    click(&ui, LogicalPosition::new(150.0, 250.0));
     assert_eq!(*fired.borrow(), 1);
     Ok(())
 }

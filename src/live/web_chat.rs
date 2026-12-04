@@ -72,6 +72,8 @@ pub(super) struct Panel {
     visible: bool,
     dark: bool,
     toast: [u16; 4],
+    /// Bumped by the Refresh button; the worker reloads the page when it changes.
+    reloads: u32,
 }
 
 impl Panel {
@@ -91,6 +93,7 @@ impl Panel {
             visible: ui.window().is_visible() && visible && width > 0.0 && height > 0.0,
             dark,
             toast: toast.map(|value| (value * scale).round() as u16),
+            reloads: ui.get_whatsapp_reloads().max(0) as u32,
         }
     }
 }

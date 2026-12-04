@@ -24,6 +24,7 @@ export component Sidebar inherits Rectangle {
     in property <int> whatsapp-badge;
     in property <bool> whatsapp-disconnect-available;
     in property <bool> whatsapp-disconnecting;
+    in-out property <int> whatsapp-reloads;
     callback disconnect-whatsapp();
     property <bool> confirm-whatsapp-disconnect;
     property <bool> whatsapp-options-open;
@@ -186,15 +187,30 @@ export component Sidebar inherits Rectangle {
                     }
                 }
             }
+            // Both option rows sit under the WhatsApp entry, so they read as its children.
+            if root.whatsapp-options-available && root.whatsapp-options-open && !root.whatsapp-disconnecting: NavRow {
+                title: "Refresh";
+                icon: IconSet.RefreshCw;
+                indent: 34px;
+                accessible-label: "Refresh WhatsApp";
+                accessible-role: button;
+                clicked => {
+                    root.whatsapp-options-open = false;
+                    root.whatsapp-reloads += 1;
+                }
+            }
             if root.whatsapp-options-available && (root.whatsapp-options-open || root.whatsapp-disconnecting) && !root.confirm-whatsapp-disconnect: NavRow {
-                title: root.whatsapp-disconnecting ? "Clearing session…" : "Disconnect WhatsApp";
+                title: root.whatsapp-disconnecting ? "Clearing session…" : "Disconnect";
                 icon: IconSet.LogOut;
+                indent: 34px;
                 enabled: !root.whatsapp-disconnecting;
+                accessible-label: root.whatsapp-disconnecting ? "Clearing the WhatsApp session" : "Disconnect WhatsApp";
                 accessible-role: button;
                 clicked => { root.confirm-whatsapp-disconnect = true; }
             }
             if root.whatsapp-options-available && root.whatsapp-options-open && root.confirm-whatsapp-disconnect: HorizontalLayout {
                 height: 44px;
+                padding-left: 34px;
                 spacing: 8px;
                 IconButton { icon: IconSet.X; label: "Cancel WhatsApp disconnect"; y: (parent.height - self.height) / 2; clicked => { root.confirm-whatsapp-disconnect = false; } }
                 TextButton {

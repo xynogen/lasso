@@ -94,14 +94,21 @@ fn worker(site: Site) -> anyhow::Result<()> {
             }
         })?;
     gtk::glib::MainContext::default().block_on(async move {
-        let mut web = None;
+        let mut web: Option<WebView> = None;
         let mut size = PRELOAD_SIZE;
         let mut placed = None;
+        let mut reloads = 0;
         while layouts.changed().await.is_ok() {
             let Some(panel) = *layouts.borrow_and_update() else {
                 continue;
             };
             sync_theme(panel.dark);
+            if panel.reloads != reloads {
+                reloads = panel.reloads;
+                if let Some(web) = &web {
+                    web.reload()?;
+                }
+            }
             if panel.visible {
                 ensure!(
                     panel.width > 0 && panel.height > 0,
@@ -380,9 +387,9 @@ fn is_paste_key(event: &gtk::gdk::EventKey) -> bool {
     (ctrl && keyval == key::v) || (mods == ModifierType::SHIFT_MASK && keyval == key::Insert)
 }
 
-/// WebKitGTK pastes a clipboard image as an inline `<img>` but leaves `clipboardData.files`
-/// empty, and WhatsApp only reads files. Hand it the image as a pasted PNG file instead.
-/// Text keeps WebKit's own paste.
+/// WebKitGTK pastes a clipboard image as an inline `<img>` and leaves `clipboardData.files`
+/// empty, which WhatsApp ignores. A synthetic paste event is ignored too. Hand the image to
+/// the page's own file input, which starts WhatsApp's upload. Text keeps WebKit's paste.
 fn paste_image(view: &webkit2gtk::WebView) -> bool {
     let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
     if clipboard.wait_is_text_available() || !clipboard.wait_is_image_available() {
@@ -415,10 +422,12 @@ fn paste_script(png_base64: &str) -> String {
     format!(
         r#"(() => {{
   const bytes = Uint8Array.from(atob("{png_base64}"), (c) => c.charCodeAt(0));
+  const input = [...document.querySelectorAll("input[type=file]")].find((input) => !input.accept || input.accept.includes("image"));
+  if (!input) return;
   const data = new DataTransfer();
   data.items.add(new File([bytes], "image.png", {{ type: "image/png" }}));
-  const target = document.activeElement ?? document.body;
-  target.dispatchEvent(new ClipboardEvent("paste", {{ clipboardData: data, bubbles: true, cancelable: true }}));
+  input.files = data.files;
+  input.dispatchEvent(new Event("change", {{ bubbles: true }}));
 }})();"#
     )
 }

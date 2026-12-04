@@ -94,6 +94,8 @@ export component NavRow inherits Pressable {
     in property <int> badge;
     in property <bool> selected;
     in property <bool> compact;
+    /// Extra left padding, to show a row as a child of the row above it.
+    in property <length> indent: 0px;
     height: 44px;
     border-radius: 10px;
     background: selected ? Theme.selected : self.pressed ? Theme.line : self.hovered ? Theme.hover : transparent;
@@ -103,7 +105,7 @@ export component NavRow inherits Pressable {
     accessible-item-selected: selected;
     HorizontalLayout {
         alignment: root.compact ? center : stretch;
-        padding-left: root.compact ? 0px : 14px;
+        padding-left: root.compact ? 0px : 14px + root.indent;
         padding-right: root.compact ? 0px : 12px;
         spacing: root.compact ? 0px : 14px;
         if root.icon-image == @image-url(""): Icon { icon: root.icon; size: 20px; tint: root.selected ? Theme.accent-fg : Theme.fg; y: (parent.height - self.height) / 2; animate tint { duration: Theme.quick; } }
