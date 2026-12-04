@@ -257,7 +257,7 @@ impl MediaSource for PhoneSource {
             // The phone reports the position only on changes, so add the time played since.
             position_ms: m.position_at(state::now_ms()) as f32,
             can_seek: m.can_seek && m.length_ms > 0,
-            volume: Some(m.volume as f32),
+            volume: m.volume.map(|value| value as f32),
             // The stock Android app reports neither, so the buttons stay hidden for it.
             shuffle: m.shuffle,
             repeat: m.loop_status.map(Repeat::from),

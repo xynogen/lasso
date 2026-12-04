@@ -365,6 +365,19 @@ impl MprisRequest {
 
                 if let Some(vol) = self.set_volume {
                     let _ = player.set_volume(vol.clamp(0, 100) as f64 / 100.0);
+                    // Reply with the actual level even if the player emits no signal.
+                    if let Some(volume) = player_volume(&player) {
+                        let _ = core_tx.send(crate::event::CoreEvent::SendPacket {
+                            device: device.device_id.clone(),
+                            packet: ProtocolPacket::from_body(
+                                PacketType::Mpris,
+                                &PlayerVolume {
+                                    player: player_name,
+                                    volume,
+                                },
+                            ),
+                        });
+                    }
                 }
 
                 if let Some(loop_status) = self.set_loop_status {

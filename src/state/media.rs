@@ -17,7 +17,7 @@ pub struct Media {
     /// `now_ms()` when the phone reported `position_ms`.
     pub position_at_ms: i64,
     pub length_ms: i64,
-    pub volume: i32,
+    pub volume: Option<i32>,
     /// `None` when the player does not report shuffle.
     pub shuffle: Option<bool>,
     /// `None` when the player does not report repeat.
@@ -62,7 +62,27 @@ impl AppState {
         player: MprisPlayer,
         cached_art: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) {
+        let volume = player.volume.map(|value| value.clamp(0, 100));
+        if volume.is_some()
+            && player.title.is_none()
+            && player.pos.is_none()
+            && player.is_playing.is_none()
+            && player.album_art_url.is_none()
+        {
+            // A volume-only packet can arrive before the track, or for a different player.
+            let media = self.media.entry(id.0).or_insert_with(|| Media {
+                player: player.player.clone(),
+                ..Media::default()
+            });
+            if media.player == player.player {
+                media.volume = volume;
+            }
+            return;
+        }
         let media = self.media.entry(id.0.clone()).or_default();
+        if media.player != player.player {
+            *media = Media::default();
+        }
         media.player = player.player;
         media.title = player.title.unwrap_or_default();
         media.artist = player.artist.unwrap_or_default();
@@ -72,7 +92,7 @@ impl AppState {
         media.position_ms = player.pos.map_or(0, i64::from);
         media.position_at_ms = now_ms();
         media.length_ms = player.length.map_or(0, i64::from);
-        media.volume = player.volume.unwrap_or(media.volume);
+        media.volume = volume.or(media.volume);
         media.shuffle = player.shuffle.or(media.shuffle);
         media.loop_status = player.loop_status.or(media.loop_status);
         if let Some(url) = player.album_art_url
@@ -110,6 +130,36 @@ mod tests {
     use super::*;
 
     const PHONE: &str = "p";
+
+    #[test]
+    fn volume_updates_preserve_the_current_track_and_seek() {
+        let mut state = AppState::default();
+        let id = DeviceId(PHONE.into());
+        let volume = |player: &str, level| MprisPlayer {
+            player: player.into(),
+            volume: Some(level),
+            ..Default::default()
+        };
+        state.update_player(id.clone(), volume("Music", 65));
+        state.update_player_with_cache(
+            id.clone(),
+            MprisPlayer {
+                player: "Music".into(),
+                title: Some("Track".into()),
+                pos: Some(4200),
+                album_art_url: Some("content://cover".into()),
+                ..Default::default()
+            },
+            |_, _, _| Some("cover.png".into()),
+        );
+        let mut expected = state.media[PHONE].clone();
+        assert_eq!(expected.volume, Some(65));
+        state.update_player(id.clone(), volume("Other", 90));
+        assert_eq!(state.media[PHONE], expected);
+        state.update_player(id, volume("Music", 0));
+        expected.volume = Some(0);
+        assert_eq!(state.media[PHONE], expected);
+    }
 
     #[test]
     fn track_uses_cached_art_only_for_the_current_url() {

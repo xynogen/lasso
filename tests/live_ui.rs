@@ -541,6 +541,11 @@ fn engine() -> live::Engine {
 #[test]
 fn the_phone_track_reaches_the_bar_and_late_art_is_ignored() -> TestResult {
     let ui = headless_window()?;
+    ui.set_live(true);
+    assert!(!ui.get_bar_has_media());
+    assert_eq!(ui.get_bar_length_ms(), 0.0);
+    assert_eq!(ui.get_bar_position_ms(), 0.0);
+    assert!(!ui.get_bar_has_volume());
     let mut state = phone_state();
     let track = |title: &str, url: &str| {
         ConnectionEvent::Mpris((
@@ -548,6 +553,8 @@ fn the_phone_track_reaches_the_bar_and_late_art_is_ignored() -> TestResult {
             Mpris::Info(MprisPlayer {
                 player: "Spotify".into(),
                 title: Some(title.into()),
+                length: Some(313_000),
+                pos: Some(93_000),
                 album_art_url: Some(url.into()),
                 ..Default::default()
             }),
@@ -587,6 +594,8 @@ fn the_phone_track_reaches_the_bar_and_late_art_is_ignored() -> TestResult {
     assert!(ui.get_bar_has_media());
     assert_eq!(ui.get_bar_title(), "One");
     assert!(ui.get_bar_on_phone());
+    assert_eq!(ui.get_bar_length_ms(), 313_000.0);
+    assert_eq!(ui.get_bar_position_ms(), 93_000.0);
     assert_eq!(
         ui.get_bar_art().size().width,
         0,

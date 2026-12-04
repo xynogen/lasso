@@ -48,30 +48,30 @@ export component MainWindow inherits Window {
     callback reject-pairing(string);
     // The bottom media bar. Rust picks the source (the phone first, else this computer) and
     // fills these; the preview shows the phone's sample track.
-    in property <bool> bar-has-media: true;
-    in property <bool> bar-on-phone: true;
-    in property <string> bar-title: "Midnight City";
-    in property <string> bar-subtitle: "M83 — Hurry Up, We're Dreaming";
-    in-out property <bool> bar-playing: true;
+    in property <bool> bar-has-media: !live;
+    in property <bool> bar-on-phone: !live;
+    in property <string> bar-title: live ? "" : "Midnight City";
+    in property <string> bar-subtitle: live ? "" : "M83 — Hurry Up, We're Dreaming";
+    in-out property <bool> bar-playing: !live;
     in property <image> bar-art;
     // Pastel colour from the title, for the stand-in tile while there is no cover.
     in property <color> bar-fallback: #A8C8F0;
     in property <color> bar-tint: black;
     callback bar-previous();
     callback bar-play-pause();
-    in property <float> bar-length-ms: 243000;
-    in-out property <float> bar-position-ms: 84000;
-    in property <bool> bar-can-seek: true;
+    in property <float> bar-length-ms: live ? 0 : 243000;
+    in-out property <float> bar-position-ms: live ? 0 : 84000;
+    in property <bool> bar-can-seek: !live;
     callback bar-next();
     callback bar-seek(int);
     // What the player can do; a control it cannot do is hidden.
-    in property <bool> bar-has-volume: true;
-    in-out property <float> bar-volume: 60;
+    in property <bool> bar-has-volume: !live;
+    in-out property <float> bar-volume: live ? 0 : 60;
     callback bar-set-volume(int);
-    in property <bool> bar-can-shuffle: true;
+    in property <bool> bar-can-shuffle: !live;
     in-out property <bool> bar-shuffle;
     // "None", "Track", "Playlist", or "" when the player has no repeat.
-    in-out property <string> bar-loop-status: "Playlist";
+    in-out property <string> bar-loop-status: live ? "" : "Playlist";
     callback bar-set-shuffle(bool);
     callback bar-set-loop(string);
     // Fired when another device is selected, so live data for it can load.
