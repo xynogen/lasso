@@ -3,7 +3,7 @@ import { Theme } from "../theme.slint";
 import { Caption, Card, Heading, Icon } from "../components/primitives.slint";
 import { IconButton, Pressable } from "../components/buttons.slint";
 import { NoticeGroup } from "../models.slint";
-import { AppMark } from "app-mark.slint";
+import { AppMark, AppMarks } from "app-mark.slint";
 import { NotificationRow } from "notification-row.slint";
 
 export component NotificationsPane inherits VerticalLayout {
@@ -89,8 +89,11 @@ export component NotificationsPane inherits VerticalLayout {
                                 clicked => { g.expanded = !g.expanded; }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    // The picture is drawn at the rows' 28 px; the 36 px box aligns the title.
-                                    if g.artwork.width > 0: Rectangle {
+                                    // The group is the app, so a known brand mark wins over the first
+                                    // notice's picture (a Gmail sender's photo, say). The picture is
+                                    // drawn at the rows' 28 px; the 36 px box aligns the title.
+                                    property <bool> branded: AppMarks.brand(g.app) != @image-url("");
+                                    if g.artwork.width > 0 && !branded: Rectangle {
                                         width: 36px; height: 36px;
                                         Rectangle {
                                             x: (parent.width - self.width) / 2;
@@ -99,7 +102,7 @@ export component NotificationsPane inherits VerticalLayout {
                                             Image { source: g.artwork; width: parent.width; height: parent.height; image-fit: cover; accessible-role: none; }
                                         }
                                     }
-                                    if g.artwork.width == 0: AppMark { app: g.app; glyph: 20px; width: 36px; height: 36px; border-radius: 8px; }
+                                    if g.artwork.width == 0 || branded: AppMark { app: g.app; glyph: 20px; width: 36px; height: 36px; border-radius: 8px; }
                                     Heading { text: g.app; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
                                     if g.time != "": Caption { text: "·"; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
                                     if g.time != "": Caption { text: g.time; vertical-alignment: center; horizontal-stretch: 0; }
