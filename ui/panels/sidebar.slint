@@ -297,7 +297,8 @@ export component Sidebar inherits Rectangle {
             animate opacity { duration: Theme.smooth; easing: ease-out; }
             IconButton { icon: IconSet.X; label: "Cancel unpairing"; y: (parent.height - self.height) / 2; clicked => { root.confirm-unpair = false; } }
             TextButton {
-                height: self.preferred-height;
+                // Fixed: its preferred height collapses inside this row, squashing the button.
+                height: 36px;
                 y: (parent.height - self.height) / 2;
                 horizontal-stretch: 1;
                 icon: IconSet.Unlink;
