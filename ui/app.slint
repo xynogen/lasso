@@ -246,6 +246,12 @@ export component MainWindow inherits Window {
 
         Rectangle {
             background: Theme.panel;
+            // Explicit limits replace the ones Slint derives from the page, so switching pages
+            // or showing longer data never resizes the window. Pages fit the window, not
+            // the other way round; the window's own min-width/min-height keep them usable.
+            min-width: 0px; max-width: 100000px; preferred-width: 0px; horizontal-stretch: 1;
+            min-height: 0px; max-height: 100000px; preferred-height: 0px;
+            clip: true;
             VerticalLayout {
                 // The idle notch folds away instead of vanishing, so the card below does not jump.
                 Rectangle {

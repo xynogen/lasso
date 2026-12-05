@@ -159,10 +159,11 @@ export component MessagesPane inherits HorizontalLayout {
                 label: "Recipient phone number";
                 text <=> root.recipient;
             }
+            // Elided: a long name must not widen the pane, and with it the window.
             if !root.composing: VerticalLayout {
-                alignment: center; spacing: 4px;
-                Heading { text: root.conversation.name; }
-                Caption { text: root.conversation.number; }
+                alignment: center; spacing: 4px; horizontal-stretch: 1;
+                Heading { text: root.conversation.name; overflow: elide; }
+                Caption { text: root.conversation.number; overflow: elide; }
             }
             if root.sims.length > 1: ComboBox { model: root.sims; current-index <=> root.selected-sim; width: 104px; accessible-label: "Send using SIM"; }
         }
