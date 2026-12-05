@@ -8,21 +8,21 @@ export global Preview {
     ];
 
     out property <[Device]> devices: [
-        { name: "Pixel 9 Pro", connected: true, battery: 82, charging: true, network: "5G" },
-        { name: "Galaxy Tab S9", tablet: true, connected: true, battery: 47 },
-        { name: "OnePlus 12", last-seen: "Last seen 5 hours ago" },
+        { name: "Orbit 7 Pro", connected: true, battery: 82, charging: true, network: "5G" },
+        { name: "Orbit Tab", tablet: true, connected: true, battery: 47 },
+        { name: "Nova 3", last-seen: "Last seen 5 hours ago" },
     ];
 
     out property <[[int]]> badges: [[1, 1, 0], [0, 0, 0], []];
-    out property <[Nearby]> nearby: [{ id: "preview-nearby", name: "Nothing Phone (2)" }];
+    out property <[Nearby]> nearby: [{ id: "preview-nearby", name: "Kite Phone" }];
     out property <[Transfer]> transfers: [
-        { id: "p1", name: "IMG_2041.HEIC", detail: "From Pixel 9 Pro · 2.1 MB of 3.4 MB", progress: 0.61, progress-known: true, running: true },
-        { id: "p2", name: "Quarterly Report.pdf", detail: "To Pixel 9 Pro · 15.4 MB · 15 minutes ago", progress: 1, done: true, path: "/home/me/Documents/Quarterly Report.pdf" },
-        { id: "p3", name: "Boarding Pass.pdf", detail: "From Pixel 9 Pro · 820 KB · 1 hour ago", progress: 1, done: true, path: "/home/me/Downloads/Boarding Pass.pdf" },
+        { id: "p1", name: "IMG_2041.HEIC", detail: "From Orbit 7 Pro · 2.1 MB of 3.4 MB", progress: 0.61, progress-known: true, running: true },
+        { id: "p2", name: "Quarterly Report.pdf", detail: "To Orbit 7 Pro · 15.4 MB · 15 minutes ago", progress: 1, done: true, path: "/home/me/Documents/Quarterly Report.pdf" },
+        { id: "p3", name: "Boarding Pass.pdf", detail: "From Orbit 7 Pro · 820 KB · 1 hour ago", progress: 1, done: true, path: "/home/me/Downloads/Boarding Pass.pdf" },
     ];
 
     out property <PhoneFolder> phone-folder: {
-        open: true, crumbs: ["Pixel 9 Pro", "Internal storage", "DCIM"],
+        open: true, crumbs: ["Orbit 7 Pro", "Internal storage", "DCIM"],
         files: [
             { name: "Camera", path: "/storage/emulated/0/DCIM/Camera", kind: FileKind.folder, detail: "5 min ago", progress: -1 },
             { name: "Screenshots", path: "/storage/emulated/0/DCIM/Screenshots", kind: FileKind.folder, detail: "2 d ago", progress: -1 },
@@ -42,16 +42,16 @@ export global Preview {
             ] },
         { thread: "2", name: "+1 202 555 0102", avatar: "person", number: "+1 202 555 0102", time: "2:18 PM",
             preview: "Call me when you land", messages: [{ day: "Today", body: "Call me when you land." }] },
-        { thread: "3", name: "PermataBank", avatar: "sender", number: "PermataBank", time: "Yesterday", history: ConversationHistory.loading,
+        { thread: "3", name: "Lumen Bank", avatar: "sender", number: "Lumen Bank", time: "Yesterday", history: ConversationHistory.loading,
             preview: "Selamat, rekening kamu telah aktif.", messages: [] },
     ];
 
     out property <[NoticeGroup]> phone-notices: [
-        { app: "WhatsApp", time: "Now", clearable: true, expanded: true, artwork: @image-url("notification-avatar.svg"), notices: [
-            { id: "chat", app: "WhatsApp", title: "Alex Rivera", body: "Are we still on for 4?", time: "Now", reply-id: "alex", action: "Mark as read", clearable: true,
+        { app: "Chats", time: "Now", clearable: true, expanded: true, artwork: @image-url("notification-avatar.svg"), notices: [
+            { id: "chat", app: "Chats", title: "Alex Rivera", body: "Are we still on for 4?", time: "Now", reply-id: "alex", action: "Mark as read", clearable: true,
                 artwork: @image-url("notification-avatar.svg") },
-            { id: "chat-2", app: "WhatsApp", title: "Mom", body: "Call me when you land.", time: "2 min ago", reply-id: "mom", clearable: true },
-            { id: "chat-3", app: "WhatsApp", title: "Sam Chen", body: "Photos from Saturday are in the group.", time: "1 h ago", reply-id: "sam", clearable: true,
+            { id: "chat-2", app: "Chats", title: "Mom", body: "Call me when you land.", time: "2 min ago", reply-id: "mom", clearable: true },
+            { id: "chat-3", app: "Chats", title: "Sam Chen", body: "Photos from Saturday are in the group.", time: "1 h ago", reply-id: "sam", clearable: true,
                 lines: [
                     { text: "Did you get the photos?" },
                     { image: true },
@@ -62,8 +62,8 @@ export global Preview {
         { app: "Calendar", time: "15 min ago", clearable: true, notices: [
             { id: "design-review", app: "Calendar", title: "Design review", body: "Starts in 15 minutes.", time: "15 min ago", clearable: true },
         ] },
-        { app: "Gmail", time: "20 min ago", clearable: true, notices: [
-            { id: "mail-1", app: "Gmail", title: "Priya Nair", body: "Quarterly report draft\nHi team, the draft is in the shared folder. Please review sections 2 and 3 before Friday. I added the new sales numbers, the updated forecast and a short summary of the open risks. Comments in the document are fine; I will merge them on Thursday evening. Thanks!", time: "20 min ago", clearable: true },
+        { app: "Mail", time: "20 min ago", clearable: true, notices: [
+            { id: "mail-1", app: "Mail", title: "Priya Nair", body: "Quarterly report draft\nHi team, the draft is in the shared folder. Please review sections 2 and 3 before Friday. I added the new sales numbers, the updated forecast and a short summary of the open risks. Comments in the document are fine; I will merge them on Thursday evening. Thanks!", time: "20 min ago", clearable: true },
         ] },
     ];
     out property <[NoticeGroup]> tablet-notices: [
