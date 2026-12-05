@@ -378,10 +378,6 @@ export component MainWindow inherits Window {
                     whatsapp <=> root.whatsapp-setting;
                     changed-settings => { root.settings-changed(); }
                 }
-                if root.preview-feedback != "": Toast {
-                    message: root.preview-feedback;
-                    dismiss => { root.preview-feedback = ""; }
-                }
 
                 if root.selected-section == 0 && root.devices.length == 0 && root.home-empty: EmptyState {
                     icon: root.phone;
@@ -499,6 +495,15 @@ export component MainWindow inherits Window {
                     play-pause => { root.bar-play-pause(); }
                     next => { root.bar-next(); }
                 }
+            }
+            // Floats over the page, above the player bar, so it never pushes content down.
+            if root.preview-feedback != "": Toast {
+                width: min(480px, max(0px, parent.width - 24px));
+                height: self.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 16px - (root.show-player-bar ? root.player-bar-height : 0px);
+                message: root.preview-feedback;
+                dismiss => { root.preview-feedback = ""; }
             }
         }
     }
