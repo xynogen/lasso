@@ -249,12 +249,14 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 // The idle notch folds away instead of vanishing, so the card below does not jump.
                 Rectangle {
-                    height: root.notch-shown ? 40px : 0px;
+                    // 8px below the 40px notch keeps the first card off its edge.
+                    height: root.notch-shown ? 48px : 0px;
                     clip: true;
                     background: transparent;
                     animate height { duration: Theme.smooth; easing: ease-in-out; }
                     Rectangle {
                         x: (parent.width - self.width) / 2;
+                        y: (parent.height - 48px) / 2;
                         width: 280px;
                         height: 40px;
                         background: black;
