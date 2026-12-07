@@ -22,6 +22,8 @@ if [ "$(uname -s)" = Linux ]; then
         cargo test --locked --lib native_child_passes_toast_clicks_to_slint -- --ignored
     timeout 30s env -u WAYLAND_DISPLAY LASSO_TEST_XVFB=1 xvfb-run -a \
         cargo test --locked --lib clipboard_text_and_image_are_read_separately -- --ignored
+    timeout 30s env -u WAYLAND_DISPLAY LASSO_TEST_XVFB=1 xvfb-run -a \
+        cargo test --locked --lib pasted_image_reaches_the_file_input_or_reports_why_not -- --ignored
 fi
 
 raw=$(mktemp)

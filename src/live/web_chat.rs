@@ -162,8 +162,16 @@ impl Site {
     }
 
     fn allows(self, url: &str) -> bool {
-        // The validated origin ends in '/', so lookalike hosts and userinfo cannot match.
-        url.starts_with(self.url)
+        super::whatsapp::in_origin(self.url, url)
+    }
+
+    /// A blob the page made itself, when this site keeps attachments in the tab.
+    fn own_blob(self, url: &str) -> bool {
+        self.attachments && super::whatsapp::own_blob(self.url, url)
+    }
+
+    fn external_link(self, url: &str) -> bool {
+        super::whatsapp::external_link(self.url, url)
     }
 }
 

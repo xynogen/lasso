@@ -302,12 +302,12 @@ fn create(
         {
             let from_chat = view
                 .uri()
-                .is_some_and(|current| site.allows(&current) || attachment_blob(site, &current));
+                .is_some_and(|current| site.allows(&current) || site.own_blob(&current));
             let clicked = from_chat
                 && action.is_user_gesture()
                 && (action.navigation_type() == NavigationType::LinkClicked
                     || kind == PolicyDecisionType::NewWindowAction);
-            if clicked && external_link(site, &uri) {
+            if clicked && site.external_link(&uri) {
                 gtk::gio::AppInfo::launch_default_for_uri_async(
                     &uri,
                     None::<&gtk::gio::AppLaunchContext>,
@@ -318,12 +318,12 @@ fn create(
                         }
                     },
                 );
-            } else if clicked && attachment_blob(site, &uri) {
+            } else if clicked && site.own_blob(&uri) {
                 decision.download();
                 return true;
             } else if kind == PolicyDecisionType::NavigationAction
                 && from_chat
-                && (site.allows(&uri) || attachment_blob(site, &uri))
+                && (site.allows(&uri) || site.own_blob(&uri))
             {
                 // The page's own viewer loads its blob in a frame; the blob stays on this origin.
                 decision.use_();
@@ -375,7 +375,7 @@ fn bind_attachment_preview(view: &webkit2gtk::WebView, site: Site) {
             .request()
             .and_then(|request| request.uri())
             .unwrap_or_default();
-        if attachment_blob(site, &uri) {
+        if site.own_blob(&uri) {
             // The blob is only valid in the page that made it, so the page opens it.
             let source = format!("blob:{}", site.url);
             view.call_async_javascript_function(
@@ -395,14 +395,6 @@ fn bind_attachment_preview(view: &webkit2gtk::WebView, site: Site) {
     });
 }
 
-/// A blob the page made itself. It keeps the page's origin and never leaves it.
-fn attachment_blob(site: Site, uri: &str) -> bool {
-    site.attachments
-        && uri
-            .strip_prefix("blob:")
-            .is_some_and(|origin| site.allows(origin))
-}
-
 fn is_paste_key(event: &gtk::gdk::EventKey) -> bool {
     use gtk::gdk::{ModifierType, keys::constants as key};
     let mods = event.state()
@@ -415,6 +407,8 @@ fn is_paste_key(event: &gtk::gdk::EventKey) -> bool {
 /// WebKitGTK pastes a clipboard image as an inline `<img>` and leaves `clipboardData.files`
 /// empty, which WhatsApp ignores. A synthetic paste event is ignored too. Hand the image to
 /// the page's own file input, which starts WhatsApp's upload. Text keeps WebKit's paste.
+/// WebKit's own image paste does nothing in WhatsApp, so it is stopped either way; a page
+/// with no image input (no chat open) is logged instead of failing silently.
 fn paste_image(view: &webkit2gtk::WebView) -> bool {
     let Some(image) = crate::platform::clipboard_image() else {
         return false;
@@ -445,7 +439,7 @@ fn paste_script(png_base64: &str) -> String {
         r#"(() => {{
   const bytes = Uint8Array.from(atob("{png_base64}"), (c) => c.charCodeAt(0));
   const input = [...document.querySelectorAll("input[type=file]")].find((input) => !input.accept || input.accept.includes("image"));
-  if (!input) return;
+  if (!input) throw new Error("no image input on the page; open a chat first");
   const data = new DataTransfer();
   data.items.add(new File([bytes], "image.png", {{ type: "image/png" }}));
   input.files = data.files;
@@ -454,17 +448,60 @@ fn paste_script(png_base64: &str) -> String {
     )
 }
 
-fn external_link(site: Site, url: &str) -> bool {
-    !site.allows(url)
-        && url.parse::<wry::http::Uri>().is_ok_and(|uri| {
-            matches!(uri.scheme_str(), Some("http" | "https"))
-                && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Xvfb; run by scripts/check.sh"]
+    fn pasted_image_reaches_the_file_input_or_reports_why_not() -> anyhow::Result<()> {
+        use webkit2gtk::LoadEvent;
+
+        ensure!(
+            std::env::var_os("LASSO_TEST_XVFB").is_some(),
+            "run under scripts/check.sh"
+        );
+        gtk::init()?;
+        let context = gtk::glib::MainContext::default();
+        let view = webkit2gtk::WebView::new();
+        let load = |html: &str| {
+            let loaded = Rc::new(Cell::new(false));
+            let ready = loaded.clone();
+            let handler =
+                view.connect_load_changed(move |_, event| ready.set(event == LoadEvent::Finished));
+            view.load_html(html, Some(super::super::super::whatsapp::SITE.url));
+            while !loaded.get() {
+                context.iteration(true);
+            }
+            gtk::glib::signal::signal_handler_disconnect(&view, handler);
+        };
+        let paste = || {
+            context.block_on(view.evaluate_javascript_future(
+                &paste_script("iVBORw0KGgo="),
+                None,
+                None,
+            ))
+        };
+
+        load(
+            r#"<input type="file" accept="image/*" onchange="window.pasted = this.files[0].type">"#,
+        );
+        paste()?;
+        context.block_on(view.evaluate_javascript_future(
+            "if (window.pasted !== 'image/png') throw new Error('no PNG attached'); true",
+            None,
+            None,
+        ))?;
+
+        load("<p>No chat is open.</p>");
+        let error = paste()
+            .err()
+            .context("a page with no image input must report it")?;
+        ensure!(error.to_string().contains("open a chat first"), "{error}");
+        drop(view);
+        while context.iteration(false) {}
+        Ok(())
+    }
 
     #[test]
     fn the_toast_cutout_preserves_the_rest_of_the_webview() {
@@ -476,38 +513,6 @@ mod tests {
                 });
                 assert_eq!(covered, !((10..30).contains(&x) && (5..20).contains(&y)));
             }
-        }
-    }
-
-    #[test]
-    fn browser_handoff_is_only_for_external_http_links() {
-        let site = super::super::super::whatsapp::SITE;
-        assert!(external_link(site, "https://nlnet.nl/project/"));
-        assert!(external_link(site, "http://example.org/"));
-        for url in [
-            site.url,
-            "file:///tmp/test",
-            "javascript:alert(1)",
-            "blob:https://web.whatsapp.com/id",
-            "https://user@host.test/",
-            "https:///missing",
-        ] {
-            assert!(!external_link(site, url), "{url}");
-        }
-    }
-
-    #[test]
-    fn only_whatsapp_attachment_blobs_preview_in_the_tab() {
-        let site = super::super::super::whatsapp::SITE;
-        let preview = |uri: &str| attachment_blob(site, uri);
-        assert!(preview("blob:https://web.whatsapp.com/2f9c-4b1e"));
-        for uri in [
-            "blob:https://evil.test/2f9c-4b1e",
-            "https://web.whatsapp.com/report.pdf",
-            "blob:https://web.whatsapp.com.evil.test/x",
-            "data:application/pdf;base64,AAAA",
-        ] {
-            assert!(!preview(uri), "{uri}");
         }
     }
 

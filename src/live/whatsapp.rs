@@ -97,6 +97,30 @@ pub(super) fn page_notice(message: &str) -> Option<(String, String)> {
     (!(title.is_empty() && text.is_empty())).then_some((title, text))
 }
 
+// Navigation rules for an embedded chat page, shared by the Linux and Windows hosts.
+// `origin` is an HTTPS origin ending in '/', so a lookalike host or userinfo cannot match.
+
+pub(super) fn in_origin(origin: &str, url: &str) -> bool {
+    url.starts_with(origin)
+}
+
+/// A blob the page made itself (PDF preview, attachment). It keeps the page's origin.
+pub(super) fn own_blob(origin: &str, url: &str) -> bool {
+    url.strip_prefix("blob:")
+        .is_some_and(|url| in_origin(origin, url))
+}
+
+/// A plain http(s) link to another site, which opens in the default browser.
+pub(super) fn external_link(origin: &str, url: &str) -> bool {
+    !in_origin(origin, url)
+        && url.parse::<wry::http::Uri>().is_ok_and(|uri| {
+            matches!(uri.scheme_str(), Some("http" | "https"))
+                && uri
+                    .authority()
+                    .is_some_and(|a| !a.host().is_empty() && !a.as_str().contains('@'))
+        })
+}
+
 #[cfg(windows)]
 #[path = "whatsapp/windows.rs"]
 mod windows;
@@ -138,3 +162,45 @@ const NOTIFICATION_BRIDGE: &str = r#"(() => {
       : query(descriptor);
   }
 })();"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_rules_keep_the_page_on_its_origin() {
+        let origin = URL;
+        assert!(in_origin(origin, URL));
+        assert!(in_origin(origin, "https://web.whatsapp.com/?test"));
+        assert!(own_blob(origin, "blob:https://web.whatsapp.com/2f9c-4b1e"));
+        assert!(external_link(origin, "https://nlnet.nl/project/"));
+        assert!(external_link(origin, "http://example.org/"));
+        for url in [
+            "http://web.whatsapp.com/",
+            "https://web.whatsapp.com.evil.test/",
+            "https://web.whatsapp.com@evil.test/",
+        ] {
+            assert!(!in_origin(origin, url), "{url}");
+        }
+        for url in [
+            "blob:https://evil.test/x",
+            "blob:https://web.whatsapp.com.evil.test/x",
+            "https://web.whatsapp.com/report.pdf",
+            "data:application/pdf;base64,AAAA",
+        ] {
+            assert!(!own_blob(origin, url), "{url}");
+        }
+        for url in [
+            URL,
+            "file:///tmp/test",
+            "javascript:alert(1)",
+            "blob:https://web.whatsapp.com/id",
+            "https://user@host.test/",
+            "https://web.whatsapp.com@evil.test/",
+            "https:///missing",
+            "about:blank",
+        ] {
+            assert!(!external_link(origin, url), "{url}");
+        }
+    }
+}

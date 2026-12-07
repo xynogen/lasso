@@ -3730,7 +3730,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
- "url",
  "webbrowser",
  "webkit2gtk",
  "webview2-com",

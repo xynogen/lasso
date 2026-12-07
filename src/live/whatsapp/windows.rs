@@ -16,31 +16,21 @@ use crate::{
     state::now_ms,
 };
 
-use super::{MainWindow, NOTIFICATION_BRIDGE, URL, WHATSAPP_WEB_NOTICE, page_notice};
+use super::{
+    MainWindow, NOTIFICATION_BRIDGE, URL, WHATSAPP_WEB_NOTICE, external_link, in_origin, own_blob,
+    page_notice,
+};
 
+/// Same rules as the Linux worker (`Site` in `web_chat.rs`): the origin and its own blobs
+/// embed, a user click on an http(s) link opens the browser, and pop-ups stay closed.
 fn navigation(url: &str, clicked: bool, popup: bool) -> Navigation {
-    // A blob the page made itself keeps the page's origin (PDF preview, attachments).
-    if url.strip_prefix("blob:").is_some_and(|origin| origin.starts_with(URL)) {
-        return Navigation::Embed;
+    if own_blob(URL, url) || (in_origin(URL, url) && !popup) {
+        Navigation::Embed
+    } else if clicked && external_link(URL, url) {
+        Navigation::External
+    } else {
+        Navigation::Block
     }
-    if url.starts_with(URL) {
-        return if popup {
-            Navigation::Block
-        } else {
-            Navigation::Embed
-        };
-    }
-    if clicked
-        && !url.contains('\\')
-        && let Ok(uri) = url::Url::parse(url)
-        && matches!(uri.scheme(), "http" | "https")
-        && uri.host().is_some()
-        && uri.username().is_empty()
-        && uri.password().is_none()
-    {
-        return Navigation::External;
-    }
-    Navigation::Block
 }
 
 pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
@@ -179,8 +169,14 @@ fn attachment(id: u64, path: Option<std::path::PathBuf>, ok: bool) -> TransferIn
     let filename = path
         .as_deref()
         .and_then(|path| path.file_name())
-        .map_or_else(|| "WhatsApp attachment".into(), |name| name.to_string_lossy().into_owned());
-    let bytes = path.as_deref().and_then(|path| path.metadata().ok()).map_or(0, |meta| meta.len());
+        .map_or_else(
+            || "WhatsApp attachment".into(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let bytes = path
+        .as_deref()
+        .and_then(|path| path.metadata().ok())
+        .map_or(0, |meta| meta.len());
     TransferInfo {
         transfer_id: format!("{WHATSAPP_WEB_NOTICE}attachment-{}-{id}", now_ms()),
         device_id: String::new(),
@@ -188,7 +184,10 @@ fn attachment(id: u64, path: Option<std::path::PathBuf>, ok: bool) -> TransferIn
         direction: TransferDirection::Download,
         bytes_transferred: bytes,
         total_bytes: bytes,
-        path: path.filter(|_| ok).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: path
+            .filter(|_| ok)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         phone_source_path: None,
         state: if ok {
             TransferState::Completed
@@ -223,8 +222,18 @@ mod tests {
             ("https://example.org/", false, false, Navigation::Block),
             ("file:///C:/secret", true, false, Navigation::Block),
             ("javascript:alert(1)", true, true, Navigation::Block),
-            ("blob:https://web.whatsapp.com/2f9c", true, true, Navigation::Embed),
-            ("blob:https://web.whatsapp.com.evil.test/x", true, false, Navigation::Block),
+            (
+                "blob:https://web.whatsapp.com/2f9c",
+                true,
+                true,
+                Navigation::Embed,
+            ),
+            (
+                "blob:https://web.whatsapp.com.evil.test/x",
+                true,
+                false,
+                Navigation::Block,
+            ),
             ("blob:https://evil.test/x", false, false, Navigation::Block),
             ("about:blank", false, false, Navigation::Block),
         ] {

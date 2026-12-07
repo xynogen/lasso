@@ -17,7 +17,7 @@ use super::{Site, WorkerEvent, write_frame};
 const MAX_ATTACHMENT: u64 = 256 * 1024 * 1024;
 
 fn allowed(site: Site, uri: &str) -> bool {
-    site.attachments && site.allows(uri.strip_prefix("blob:").unwrap_or(uri))
+    site.attachments && (site.allows(uri) || site.own_blob(uri))
 }
 
 pub(super) fn hide_menu_items(view: &webkit2gtk::WebView) {
