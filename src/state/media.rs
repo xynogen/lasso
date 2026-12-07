@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{num::NonZeroU64, path::PathBuf};
 
 use kdeconnect_core::{
     device::DeviceId,
@@ -21,7 +21,7 @@ pub struct Media {
     /// `now_ms()` when the phone reported `position_ms`.
     pub position_at_ms: i64,
     /// `None` when the phone does not say.
-    pub length_ms: Option<u64>,
+    pub length_ms: Option<NonZeroU64>,
     pub volume: Option<Percent>,
     /// `None` when the player does not report shuffle.
     pub shuffle: Option<bool>,
@@ -44,11 +44,11 @@ impl Media {
         };
         let position = self.position_ms.saturating_add(played);
         self.length_ms
-            .map_or(position, |length| position.min(length))
+            .map_or(position, |length| position.min(length.get()))
     }
 
     pub fn can_seek(&self) -> bool {
-        self.seekable && self.length_ms.is_some()
+        crate::platform::can_seek(self.seekable, self.length_ms)
     }
 }
 
@@ -57,8 +57,8 @@ const MIN_MEDIA_MS: u64 = 5_000;
 
 /// A track worth showing in the media bar: it has a title and is not a short clip.
 /// An unknown length counts as long enough, as for a live stream.
-pub fn shows_in_bar(title: &str, length_ms: Option<u64>) -> bool {
-    !title.is_empty() && length_ms.is_none_or(|ms| ms >= MIN_MEDIA_MS)
+pub fn shows_in_bar(title: &str, length_ms: Option<NonZeroU64>) -> bool {
+    !title.is_empty() && length_ms.is_none_or(|ms| ms.get() >= MIN_MEDIA_MS)
 }
 
 pub(crate) fn media_cache_dir() -> std::path::PathBuf {
@@ -94,7 +94,7 @@ impl AppState {
             && player.album_art_url.is_none()
         {
             // A volume-only packet can arrive before the track, or for a different player.
-            let media = self.media.entry(id.0).or_insert_with(|| Media {
+            let media = self.media.entry(id).or_insert_with(|| Media {
                 player: player.player.clone(),
                 ..Media::default()
             });
@@ -103,7 +103,7 @@ impl AppState {
             }
             return;
         }
-        let media = self.media.entry(id.0.clone()).or_default();
+        let media = self.media.entry(id.clone()).or_default();
         if media.player != player.player {
             *media = Media::default();
         }
@@ -121,7 +121,7 @@ impl AppState {
         media.length_ms = player
             .length
             .and_then(|ms| u64::try_from(ms).ok())
-            .filter(|&ms| ms > 0);
+            .and_then(NonZeroU64::new);
         media.volume = volume.or(media.volume);
         media.shuffle = player.shuffle.or(media.shuffle);
         media.loop_status = player.loop_status.or(media.loop_status);
@@ -139,7 +139,7 @@ impl AppState {
         player: String,
         album_art_url: String,
     ) -> bool {
-        if let Some(media) = self.media.get_mut(&id.0)
+        if let Some(media) = self.media.get_mut(&id)
             && media.player == player
             && let Some(art_url) = &media.art_url
             // A slow download for a track already skipped must not win.
@@ -218,7 +218,7 @@ mod tests {
             playing: true,
             position_ms: 10_000,
             position_at_ms: 1_000,
-            length_ms: Some(60_000),
+            length_ms: NonZeroU64::new(60_000),
             ..Default::default()
         };
         assert_eq!(media.position_at(4_500), 13_500);

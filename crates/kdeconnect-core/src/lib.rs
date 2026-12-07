@@ -408,10 +408,22 @@ impl KdeConnectCore {
                     self.send_or_log(device, packet.clone());
                 }
             }
-            AppEvent::ListPhoneFolder { device, path } => {
-                let Some((phone, ask)) = self.phone_storage(&device) else {
-                    return;
+            AppEvent::ListPhoneFolder {
+                device,
+                path,
+                request_id,
+            } => {
+                let phone = match self.phone_storage(&device) {
+                    Ok(phone) => phone,
+                    Err(error) => {
+                        self.broadcast_conn_event(ConnectionEvent::PhoneFolder {
+                            request_id,
+                            entries: Err(error.into()),
+                        });
+                        return;
+                    }
                 };
+                let (phone, ask) = phone;
                 let storage = self.plugin_registry.storage.clone();
                 let events = self.conn_tx.clone();
                 tokio::spawn(async move {
@@ -420,16 +432,13 @@ impl KdeConnectCore {
                         .await
                         .map_err(|e| format!("{e:#}"));
                     let _ = events.send(ConnectionEvent::PhoneFolder {
-                        device,
-                        path,
+                        request_id,
                         entries,
                     });
                 });
             }
             AppEvent::DownloadPhoneFile { device, path } => {
-                let Some((phone, ask)) = self.phone_storage(&device) else {
-                    return;
-                };
+                let phone = self.phone_storage(&device);
                 let name = path.rsplit('/').next().unwrap_or_default();
                 let mut progress = FileTransfer::new(
                     &device.0,
@@ -440,6 +449,13 @@ impl KdeConnectCore {
                     self.conn_tx.clone(),
                     &self.plugin_registry.transfers,
                 );
+                let (phone, ask) = match phone {
+                    Ok(phone) => phone,
+                    Err(error) => {
+                        progress.finish(&Err::<(), _>(anyhow::anyhow!(error)));
+                        return;
+                    }
+                };
                 let storage = self.plugin_registry.storage.clone();
                 let downloads = self.plugin_registry.paths.downloads.clone();
                 tokio::spawn(async move {
@@ -783,7 +799,7 @@ impl KdeConnectCore {
     fn phone_storage(
         &self,
         device: &DeviceId,
-    ) -> Option<(plugins::sftp::Phone, impl FnOnce() + Send + 'static)> {
+    ) -> Result<(plugins::sftp::Phone, impl FnOnce() + Send + 'static), &'static str> {
         let found = self.device_manager.get_device(device);
         let usable = found.is_some_and(|_| {
             self.links.contains_key(device)
@@ -793,12 +809,7 @@ impl KdeConnectCore {
                     .is_plugin_enabled(device, plugin_config::PluginId::Sftp)
         });
         let Some(found) = found.filter(|_| usable) else {
-            let _ = self.conn_tx.send(ConnectionEvent::PhoneFolder {
-                device: device.clone(),
-                path: String::new(),
-                entries: Err("The phone is not connected, or file access is off.".into()),
-            });
-            return None;
+            return Err("The phone is not connected, or file access is off.");
         };
         let phone = plugins::sftp::Phone {
             id: device.clone(),
@@ -816,7 +827,7 @@ impl KdeConnectCore {
         let ask = move || {
             let _ = events.send(CoreEvent::SendPacket { device: id, packet });
         };
-        Some((phone, ask))
+        Ok((phone, ask))
     }
 
     fn broadcast_conn_event(&self, event: ConnectionEvent) {
@@ -835,8 +846,6 @@ impl KdeConnectCore {
                 },
             ),
             ProtocolPacket::empty(PacketType::ContactsRequestAllUidsTimestamps),
-            // The phone sends new messages only after this request.
-            ProtocolPacket::empty(PacketType::SmsRequestConversations),
             ProtocolPacket::from_body(
                 PacketType::NotificationRequest,
                 &NotificationRequest::All(true),
@@ -845,6 +854,15 @@ impl KdeConnectCore {
         for packet in requests {
             self.send_or_log(device, packet);
         }
+        // The phone sends new messages only after this request.
+        let sms = ProtocolPacket::empty(PacketType::SmsRequestConversations);
+        let deadline = self
+            .send(device, sms)
+            .map(|()| std::time::Instant::now() + std::time::Duration::from_secs(10));
+        self.broadcast_conn_event(ConnectionEvent::SmsConversationsRequested(
+            device.clone(),
+            deadline,
+        ));
     }
 
     /// Sends `kdeconnect.pair` (request, accept, reject or unpair).

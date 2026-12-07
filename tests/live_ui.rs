@@ -190,7 +190,7 @@ fn the_phone_folder_reaches_the_window() -> TestResult {
     let mut state = phone_state();
     live::refresh(&ui, &state, &Changed::all());
     ui.set_selected_device(0);
-    let changed = state.open_folder("p", Vec::new());
+    let (changed, request_id) = state.open_folder("p", Vec::new());
     live::refresh(&ui, &state, &changed);
     assert!(ui.get_phone_folder().open, "opening shows the browser");
     assert!(ui.get_phone_folder().loading);
@@ -198,8 +198,7 @@ fn the_phone_folder_reaches_the_window() -> TestResult {
         &ui,
         &mut state,
         ConnectionEvent::PhoneFolder {
-            device: DeviceId("p".into()),
-            path: String::new(),
+            request_id,
             entries: Ok(vec![
                 kdeconnect_core::plugins::sftp::Entry {
                     name: "Internal storage".into(),
@@ -346,6 +345,33 @@ fn sms(device: &str, thread_id: i64, id: i64, date: i64) -> ConnectionEvent {
             version: Some(2),
         },
     ))
+}
+
+#[test]
+fn conversation_loading_tracks_the_request_and_accepts_a_late_reply() -> TestResult {
+    use std::time::{Duration, Instant};
+    let ui = headless_window()?;
+    let mut state = phone_state();
+    live::refresh(&ui, &state, &Changed::all());
+    assert!(!ui.get_conversations_loading());
+    let device = DeviceId("p".into());
+    for (deadline, loading) in [
+        (Instant::now() + Duration::from_secs(60), true),
+        (Instant::now(), false),
+    ] {
+        apply_and_refresh(
+            &ui,
+            &mut state,
+            ConnectionEvent::SmsConversationsRequested(device.clone(), Ok(deadline)),
+        );
+        assert_eq!(ui.get_conversations_loading(), loading);
+        assert_eq!(ui.get_conversations_error().is_empty(), loading);
+    }
+    apply_and_refresh(&ui, &mut state, sms("p", 1, 1, 1000));
+    assert!(!ui.get_conversations_loading());
+    assert!(ui.get_conversations_error().is_empty());
+    assert_eq!(ui.get_conversations().row_count(), 1);
+    Ok(())
 }
 
 fn selected_thread(ui: &MainWindow) -> Option<i64> {

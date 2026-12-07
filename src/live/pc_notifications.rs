@@ -58,7 +58,7 @@ mod tests {
     fn call(app: &str, key: u32, summary: &str, body: &str) -> Notify {
         Notify {
             app_name: app.into(),
-            key,
+            key: key.to_string(),
             summary: summary.into(),
             body: body.into(),
         }

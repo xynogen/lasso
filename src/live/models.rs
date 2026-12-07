@@ -18,7 +18,7 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
     }
 
     let selected = selected_id(ui);
-    let device = selected.as_ref().and_then(|id| state.devices.get(&id.0));
+    let device = selected.as_ref().and_then(|id| state.devices.get(id));
     if changed.devices || changed.media {
         super::bar::show(ui, state);
         let commands: Vec<CommandPreview> = device
@@ -81,7 +81,7 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
         .storage
         .as_ref()
         .zip(device)
-        .filter(|(open, device)| open.device == device.id)
+        .filter(|(open, device)| open.device.0 == device.id)
     else {
         return PhoneFolder::default();
     };
@@ -92,7 +92,7 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
     let at_roots = open.trail.is_empty();
     let now = state::now_ms();
     let (loading, error) = match &open.listing {
-        state::Listing::Loading => (true, ""),
+        state::Listing::Loading(_) => (true, ""),
         state::Listing::Ready(_) => (false, ""),
         state::Listing::Failed(error) => (false, error.as_str()),
     };
@@ -212,7 +212,7 @@ fn refresh_devices(ui: &MainWindow, state: &AppState) {
         .pair_requests
         .iter()
         .map(|(id, name)| Nearby {
-            id: id.as_str().into(),
+            id: id.0.as_str().into(),
             name: name.as_str().into(),
         })
         .collect();

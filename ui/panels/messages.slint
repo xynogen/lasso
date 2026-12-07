@@ -33,8 +33,9 @@ component Avatar inherits Rectangle {
 
 export component MessagesPane inherits HorizontalLayout {
     in property <[Conversation]> conversations;
-    // True until the phone sent its conversation list.
+    // True while a conversation list request is pending.
     in property <bool> loading;
+    in property <string> load-error;
     in property <[string]> sims;
     callback send-message(string, string, int);
     callback open-attachment(string);
@@ -138,7 +139,9 @@ export component MessagesPane inherits HorizontalLayout {
                     }
                     }
                     }
-                    if !root.loading && root.conversations.length == 0: Caption { text: "No conversations yet"; }
+                    if !root.loading && root.conversations.length == 0: Caption {
+                        text: root.load-error == "" ? "No conversations yet" : "Messages unavailable";
+                    }
                 }
             }
         }
@@ -147,8 +150,8 @@ export component MessagesPane inherits HorizontalLayout {
 
     if !root.composing && !root.loading && root.conversations.length == 0: EmptyState {
         icon: IconSet.MessageCircle;
-        title: "No messages yet";
-        hint: "Conversations from your connected phone will appear here.";
+        title: root.load-error == "" ? "No messages yet" : "Messages unavailable";
+        hint: root.load-error == "" ? "Conversations from your connected phone will appear here." : root.load-error;
     }
     if root.composing || root.conversations.length > 0: VerticalLayout {
         horizontal-stretch: 1;

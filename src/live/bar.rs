@@ -237,7 +237,7 @@ impl PhoneSource {
 
 impl MediaSource for PhoneSource {
     fn now(&self, cx: &Context) -> Option<Now> {
-        let id = &cx.device.as_ref()?.0;
+        let id = cx.device.as_ref()?;
         if !cx.state.devices.get(id)?.connected {
             return None;
         }
@@ -261,7 +261,7 @@ impl MediaSource for PhoneSource {
             on_phone: true,
             art,
             tint,
-            length_ms: m.length_ms.unwrap_or(0) as f32,
+            length_ms: m.length_ms.map_or(0, std::num::NonZeroU64::get) as f32,
             // The phone reports the position only on changes, so add the time played since.
             position_ms: m.position_at(state::now_ms()) as f32,
             can_seek: m.can_seek(),

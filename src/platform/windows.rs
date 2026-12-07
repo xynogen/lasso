@@ -32,7 +32,16 @@ use super::{
     Desktop, Notices, Notify, Percent, PlayerCommand, Players, Repeat, Track, Unsupported,
 };
 
-pub struct Windows;
+#[derive(Default)]
+pub struct Windows {
+    sessions: std::sync::Mutex<SessionIds>,
+}
+
+#[derive(Default)]
+struct SessionIds {
+    next: u64,
+    active: Vec<(Session, String)>,
+}
 
 // These calls run on the background threads used by ComputerSource.
 #[allow(unsafe_code)]
@@ -57,11 +66,11 @@ fn with_sessions<T>(run: impl FnOnce(Vec<Session>) -> WinResult<T>) -> WinResult
 const TICKS_PER_MS: i64 = 10_000;
 
 /// Track length and position in ms. Length is `None` when the session gives no timeline.
-fn timeline_ms(start: i64, end: i64, position: i64) -> (Option<u64>, u64) {
+fn timeline_ms(start: i64, end: i64, position: i64) -> (Option<std::num::NonZeroU64>, u64) {
     let length = end.saturating_sub(start).max(0);
     let position = position.saturating_sub(start).clamp(0, length);
     (
-        (length > 0).then_some((length / TICKS_PER_MS) as u64),
+        std::num::NonZeroU64::new((length / TICKS_PER_MS) as u64),
         (position / TICKS_PER_MS) as u64,
     )
 }
@@ -180,8 +189,8 @@ fn set_browser_volume(id: &str, percent: Percent) -> WinResult<bool> {
     Ok(updated)
 }
 
-fn track(session: &Session) -> WinResult<Track> {
-    let id = session.SourceAppUserModelId()?.to_string();
+fn track(session: &Session, id: String) -> WinResult<Track> {
+    let player = session.SourceAppUserModelId()?.to_string();
     let metadata = session.TryGetMediaPropertiesAsync()?.join()?;
     let playback = session.GetPlaybackInfo()?;
     let controls = playback.Controls()?;
@@ -195,9 +204,9 @@ fn track(session: &Session) -> WinResult<Track> {
             ))
         })
         .unwrap_or((None, 0));
-    let volume = browser_volume(&id);
+    let volume = browser_volume(&player);
     Ok(Track {
-        player: id.clone(),
+        player,
         id,
         title: metadata.Title()?.to_string(),
         artist: metadata.Artist()?.to_string(),
@@ -228,9 +237,33 @@ fn track(session: &Session) -> WinResult<Track> {
 impl Players for Windows {
     fn list(&self) -> Vec<Track> {
         with_sessions(|sessions| {
-            Ok(sessions
-                .iter()
-                .filter_map(|session| track(session).ok())
+            let mut registry = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let SessionIds { next, active } = &mut *registry;
+            active.retain(|(session, _)| sessions.contains(session));
+            let mut listed = Vec::new();
+            for session in sessions {
+                if listed.iter().any(|(known, _)| *known == session) {
+                    continue;
+                }
+                // COM object identity distinguishes sessions from the same app.
+                let id = match active.iter().find(|(known, _)| *known == session) {
+                    Some((_, id)) => id.clone(),
+                    None => {
+                        *next += 1;
+                        let id = next.to_string();
+                        active.push((session.clone(), id.clone()));
+                        id
+                    }
+                };
+                listed.push((session, id));
+            }
+            drop(registry);
+            Ok(listed
+                .into_iter()
+                .filter_map(|(session, id)| track(&session, id).ok())
                 .collect())
         })
         .inspect_err(|e| tracing::debug!("cannot list Windows media sessions: {e}"))
@@ -238,19 +271,21 @@ impl Players for Windows {
     }
 
     fn control(&self, id: &str, command: PlayerCommand) -> Result<(), String> {
+        let session = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .iter()
+            .find_map(|(session, key)| (key == id).then(|| session.clone()))
+            .ok_or_else(|| format!("Media session {id} is no longer available"))?;
         let result = with_sessions(|sessions| {
-            if let PlayerCommand::Volume(percent) = command {
-                return set_browser_volume(id, percent);
+            if !sessions.contains(&session) {
+                return Ok(false);
             }
-            let mut matching = sessions
-                .into_iter()
-                .filter(|session| session.SourceAppUserModelId().is_ok_and(|name| name == id));
-            let Some(session) = matching.next() else {
-                return Ok(false);
-            };
-            // ponytail: app IDs can be shared by multiple sessions; don’t guess which to control.
-            if matching.next().is_some() {
-                return Ok(false);
+            if let PlayerCommand::Volume(percent) = command {
+                let app = session.SourceAppUserModelId()?.to_string();
+                return set_browser_volume(&app, percent);
             }
             match command {
                 PlayerCommand::Previous => session.TrySkipPreviousAsync(),
@@ -366,9 +401,11 @@ mod tests {
 
     #[test]
     fn windows_timeline_uses_offsets_and_clamps_to_track() {
-        assert_eq!(timeline_ms(10_000, 50_000, 30_000), (Some(4), 2));
-        assert_eq!(timeline_ms(10_000, 50_000, 70_000), (Some(4), 4));
-        assert_eq!(timeline_ms(10_000, 50_000, 0), (Some(4), 0));
+        let length = std::num::NonZeroU64::new(4);
+        assert_eq!(timeline_ms(10_000, 50_000, 30_000), (length, 2));
+        assert_eq!(timeline_ms(10_000, 50_000, 70_000), (length, 4));
+        assert_eq!(timeline_ms(10_000, 50_000, 0), (length, 0));
+        assert_eq!(timeline_ms(0, 9_999, 5_000), (None, 0));
         assert_eq!(timeline_ms(50_000, 10_000, 30_000), (None, 0));
     }
 }

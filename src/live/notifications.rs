@@ -171,9 +171,7 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
             let count = pc.len();
             pc.retain(|n| !matches(n));
             let removed = if pc.len() == count
-                && let Some(list) = device
-                    .as_ref()
-                    .and_then(|d| state.notifications.get_mut(&d.0))
+                && let Some(list) = device.as_ref().and_then(|d| state.notifications.get_mut(d))
             {
                 let count = list.len();
                 list.retain(|n| !matches(n));
@@ -206,20 +204,18 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         // Removed now, like a single dismiss, so the animated card does not flash back.
         let ids = update(Some(&ui), |state| {
             state.pc_notifications.retain(|n| !clears(n));
-            let ids = if let Some(list) = device
-                .as_ref()
-                .and_then(|d| state.notifications.get_mut(&d.0))
-            {
-                let ids: Vec<_> = list
-                    .iter()
-                    .filter(|n| clears(n))
-                    .filter_map(|n| n.id.clone())
-                    .collect();
-                list.retain(|n| !clears(n));
-                ids
-            } else {
-                Vec::new()
-            };
+            let ids =
+                if let Some(list) = device.as_ref().and_then(|d| state.notifications.get_mut(d)) {
+                    let ids: Vec<_> = list
+                        .iter()
+                        .filter(|n| clears(n))
+                        .filter_map(|n| n.id.clone())
+                        .collect();
+                    list.retain(|n| !clears(n));
+                    ids
+                } else {
+                    Vec::new()
+                };
             let changed = state::Changed {
                 notifications: true,
                 ..state::Changed::default()
@@ -304,7 +300,7 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
         };
         if is_sms_notice(id.as_str()) {
             let current = with_shared(|s| {
-                s.state.notifications.get(&device.0).is_some_and(|notices| {
+                s.state.notifications.get(&device).is_some_and(|notices| {
                     notices.iter().any(|n| n.id.as_deref() == Some(id.as_str()))
                 })
             }) == Some(true);

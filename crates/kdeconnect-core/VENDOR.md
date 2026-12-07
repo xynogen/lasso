@@ -267,6 +267,12 @@ Engine rework (see `.pi/plans/engine-rework.md`):
   per file. Before, `share_files` silently skipped a missing file or a name that is not
   UTF-8. Now every picked file ends as a transfer: sent, or failed with the reason
   (`a_shared_file_needs_a_utf8_name_and_is_never_dropped_silently`).
+- Folder listings return the request ID on success and failure, so a late reply
+  cannot change a newer request for the same folder. A refused download reports a
+  failed transfer instead of changing the open folder.
+- The initial SMS list request reports whether the engine queued it and when the
+  wait ends. No reply is not treated as an empty conversation list.
+- `DeviceId` supports ordered maps and string lookups without changing the wire format.
 
 Robustness: no `unwrap`/`expect` outside tests; a busy UDP port is an error
 instead of `process::exit`; `StateUpdated` carries the device ID.

@@ -1,5 +1,5 @@
 use kdeconnect_core::{
-    device::{DeviceState, PairState},
+    device::{DeviceId, DeviceState, PairState},
     event::ConnectionEvent,
     filetransfer::{TransferDirection, TransferState},
     plugins::{mpris::Mpris, notification::Notification},
@@ -49,16 +49,21 @@ impl AppState {
 
     /// Open the phone folder at the end of `trail` (the roots when empty). Shows loading
     /// until the engine answers with the entries.
-    pub fn open_folder(&mut self, device: &str, trail: Vec<super::Place>) -> Changed {
+    pub fn open_folder(&mut self, device: &str, trail: Vec<super::Place>) -> (Changed, u64) {
+        self.folder_request_id += 1;
+        let request_id = self.folder_request_id;
         self.storage = Some(super::Storage {
-            device: device.to_owned(),
+            device: DeviceId(device.to_owned()),
             trail,
-            listing: super::Listing::Loading,
+            listing: super::Listing::Loading(request_id),
         });
-        Changed {
-            storage: true,
-            ..Changed::default()
-        }
+        (
+            Changed {
+                storage: true,
+                ..Changed::default()
+            },
+            request_id,
+        )
     }
 
     pub fn apply(&mut self, event: ConnectionEvent) -> Changed {
@@ -66,7 +71,7 @@ impl AppState {
         match event {
             ConnectionEvent::Connected((id, device))
             | ConnectionEvent::DevicePaired((id, device)) => {
-                let view = self.devices.entry(id.0.clone()).or_default();
+                let view = self.devices.entry(id.clone()).or_default();
                 view.id = id.0;
                 view.name = device.name;
                 view.device_type = device.device_type;
@@ -75,46 +80,48 @@ impl AppState {
                 changed.devices = true;
             }
             ConnectionEvent::Disconnected(id) => {
-                let paired = self.devices.get(&id.0).is_some_and(|d| d.paired);
+                let paired = self.devices.get(&id).is_some_and(|d| d.paired);
                 if paired {
-                    if let Some(view) = self.devices.get_mut(&id.0) {
+                    if let Some(view) = self.devices.get_mut(&id) {
                         view.connected = false;
                         view.battery = None;
                         view.network.clear();
                     }
                 } else {
-                    self.devices.remove(&id.0);
+                    self.devices.remove(&id);
                 }
-                self.pair_requests.remove(&id.0);
-                if self.storage.as_ref().is_some_and(|s| s.device == id.0) {
+                self.pair_requests.remove(&id);
+                if self.storage.as_ref().is_some_and(|s| s.device == id) {
                     self.storage = None;
                     changed.storage = true;
                 }
-                changed.media = self.media.remove(&id.0).is_some();
+                changed.media = self.media.remove(&id).is_some();
                 // The phone resends its notifications on reconnect.
-                changed.notifications = self.notifications.remove(&id.0).is_some();
+                changed.notifications = self.notifications.remove(&id).is_some();
                 // A request in flight dies with the connection; ask again after reconnect.
-                self.history.retain(|(device, _), _| *device != id.0);
+                self.history.retain(|(device, _), _| *device != id);
+                self.sms_requests.remove(&id);
                 changed.devices = true;
             }
             ConnectionEvent::PairStateChanged((id, state)) => {
-                if let Some(view) = self.devices.get_mut(&id.0) {
+                if let Some(view) = self.devices.get_mut(&id) {
                     view.paired = state == PairState::Paired;
                 }
                 if state != PairState::Requested {
-                    self.pair_requests.remove(&id.0);
+                    self.pair_requests.remove(&id);
                 }
                 if state == PairState::NotPaired {
-                    changed.notifications = self.notifications.remove(&id.0).is_some();
+                    self.sms_requests.remove(&id);
+                    changed.notifications = self.notifications.remove(&id).is_some();
                 }
                 changed.devices = true;
             }
             ConnectionEvent::PairingRequested((id, name)) => {
-                self.pair_requests.insert(id.0, name);
+                self.pair_requests.insert(id, name);
                 changed.devices = true;
             }
             ConnectionEvent::StateUpdated((id, state)) => {
-                if let Some(view) = self.devices.get_mut(&id.0) {
+                if let Some(view) = self.devices.get_mut(&id) {
                     match state {
                         DeviceState::Battery { level, charging } => {
                             view.battery = Some(level.min(100));
@@ -126,7 +133,7 @@ impl AppState {
                 }
             }
             ConnectionEvent::RunCommandListReceived((id, commands)) => {
-                if let Some(view) = self.devices.get_mut(&id.0) {
+                if let Some(view) = self.devices.get_mut(&id) {
                     view.commands = commands;
                     changed.devices = true;
                 }
@@ -135,10 +142,10 @@ impl AppState {
                 // The phone reports which players are still open, including paused ones.
                 if self
                     .media
-                    .get(&id.0)
+                    .get(&id)
                     .is_some_and(|media| !player_list.contains(&media.player))
                 {
-                    self.media.remove(&id.0);
+                    self.media.remove(&id);
                     changed.media = true;
                 }
             }
@@ -223,7 +230,7 @@ impl AppState {
             ConnectionEvent::Notification((id, notification)) => {
                 if !self
                     .devices
-                    .get(&id.0)
+                    .get(&id)
                     .is_some_and(|d| d.connected && d.paired)
                 {
                     return changed;
@@ -231,7 +238,7 @@ impl AppState {
                 let Some(key) = notification.id.clone() else {
                     return changed;
                 };
-                let list = self.notifications.entry(id.0).or_default();
+                let list = self.notifications.entry(id).or_default();
                 list.retain(|n| n.id.as_deref() != Some(key.as_str()));
                 if notification.is_cancel != Some(true) {
                     list.insert(0, notification);
@@ -239,26 +246,17 @@ impl AppState {
                 }
                 changed.notifications = true;
             }
-            // Only the folder still on screen; an answer for one the user left is dropped.
-            // An error with an empty path is the engine refusing before it tried.
             ConnectionEvent::PhoneFolder {
-                device,
-                path,
+                request_id,
                 entries,
             } => {
-                if let Some(open) = self
-                    .storage
-                    .as_mut()
-                    .filter(|s| s.device == device.0 && (s.path() == path || path.is_empty()))
+                if let Some(open) = self.storage.as_mut()
+                    && open.listing == super::Listing::Loading(request_id)
                 {
-                    // A late answer for a parent folder is dropped; an error always shows.
-                    match entries {
-                        Ok(entries) if open.path() == path => {
-                            open.listing = super::Listing::Ready(entries);
-                        }
-                        Ok(_) => {}
-                        Err(error) => open.listing = super::Listing::Failed(error),
-                    }
+                    open.listing = match entries {
+                        Ok(entries) => super::Listing::Ready(entries),
+                        Err(error) => super::Listing::Failed(error),
+                    };
                     changed.storage = true;
                 }
             }
@@ -266,14 +264,19 @@ impl AppState {
                 // Only rows still on the phone; a removed one must not come back.
                 if let Some(n) = self
                     .notifications
-                    .get_mut(&id.0)
+                    .get_mut(&id)
                     .and_then(|l| l.iter_mut().find(|n| n.id.as_deref() == Some(key.as_str())))
                 {
                     n.icon_path = Some(path);
                     changed.notifications = true;
                 }
             }
+            ConnectionEvent::SmsConversationsRequested(id, request) => {
+                self.sms_requests.insert(id, request);
+                changed.messages = true;
+            }
             ConnectionEvent::SmsMessages((id, sms)) => {
+                self.sms_requests.remove(&id);
                 self.merge_messages(id, sms);
                 changed.messages = true;
             }
@@ -422,7 +425,7 @@ mod tests {
     fn the_panel_lists_phone_and_computer_notifications_together() {
         let mut state = AppState::default();
         state.notifications.insert(
-            PHONE.into(),
+            DeviceId(PHONE.into()),
             vec![Notification {
                 id: Some("phone-1".into()),
                 ..Notification::default()
@@ -465,7 +468,7 @@ mod tests {
         };
         state
             .notifications
-            .insert(PHONE.into(), vec![phone.clone()]);
+            .insert(DeviceId(PHONE.into()), vec![phone.clone()]);
         state.add_pc_notification(web.clone());
         assert_eq!(state.panel_notifications(Some(PHONE)), [phone]);
         assert_eq!(state.panel_notifications(None), [web.clone()]);
@@ -491,17 +494,16 @@ mod tests {
         assert_eq!(state.pc_notifications[0].id.as_deref(), Some("n59"));
     }
 
-    fn folder(path: &str, entries: Result<Vec<&str>, &str>) -> ConnectionEvent {
+    fn folder(request_id: u64, entries: Result<Vec<&str>, &str>) -> ConnectionEvent {
         ConnectionEvent::PhoneFolder {
-            device: DeviceId(PHONE.into()),
-            path: path.into(),
+            request_id,
             entries: entries
                 .map(|names| {
                     names
                         .into_iter()
                         .map(|name| kdeconnect_core::plugins::sftp::Entry {
                             name: name.into(),
-                            path: format!("{path}/{name}"),
+                            path: format!("/sdcard/{name}"),
                             is_dir: true,
                             size: 0,
                             modified: None,
@@ -520,22 +522,24 @@ mod tests {
             name: path.into(),
             path: path.into(),
         };
-        state.open_folder(PHONE, vec![place("/sdcard")]);
-        assert_eq!(state.storage.as_ref().unwrap().listing, Listing::Loading);
+        let (_, old) = state.open_folder(PHONE, vec![place("/sdcard")]);
+        let (_, current) = state.open_folder(PHONE, vec![place("/sdcard")]);
+        // Neither success nor failure from the first request can change the second.
+        assert!(!state.apply(folder(old, Ok(vec!["stale"]))).storage);
+        assert!(!state.apply(folder(old, Err("stale"))).storage);
+        assert_eq!(
+            state.storage.as_ref().unwrap().listing,
+            Listing::Loading(current)
+        );
 
-        // A slow answer for a folder the user already left is dropped.
-        state.apply(folder("/old", Ok(vec!["stale"])));
-        assert_eq!(state.storage.as_ref().unwrap().listing, Listing::Loading);
-
-        state.apply(folder("/sdcard", Ok(vec!["DCIM"])));
+        state.apply(folder(current, Ok(vec!["DCIM"])));
         let Listing::Ready(entries) = &state.storage.as_ref().unwrap().listing else {
             panic!("the folder is listed");
         };
         assert_eq!(entries[0].name, "DCIM");
 
-        // The engine refusing (not connected, plugin off) comes with an empty path.
-        state.open_folder(PHONE, vec![place("/sdcard"), place("/sdcard/DCIM")]);
-        state.apply(folder("", Err("file access is off")));
+        let (_, current) = state.open_folder(PHONE, vec![place("/sdcard"), place("/sdcard/DCIM")]);
+        state.apply(folder(current, Err("file access is off")));
         assert_eq!(
             state.storage.as_ref().unwrap().listing,
             Listing::Failed("file access is off".into())

@@ -22,7 +22,7 @@ impl AppState {
         let mut state = Self::default();
         for t in trusted {
             state.devices.insert(
-                t.id.clone(),
+                DeviceId(t.id.clone()),
                 DeviceView {
                     id: t.id,
                     name: t.name,
@@ -56,8 +56,6 @@ impl AppState {
     }
 
     pub fn device_id(&self, id: &str) -> Option<DeviceId> {
-        self.devices
-            .contains_key(id)
-            .then(|| DeviceId(id.to_owned()))
+        self.devices.get_key_value(id).map(|(id, _)| id.clone())
     }
 }

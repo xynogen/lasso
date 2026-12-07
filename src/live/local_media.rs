@@ -50,7 +50,7 @@ fn changed(tracks: &[Track], shown: &mut Option<Track>) -> Option<Option<Track>>
         && now.title == before.title
     {
         let next = before.position_ms + POLL.as_millis() as u64;
-        now.position_ms = now.length_ms.map_or(next, |length| next.min(length));
+        now.position_ms = now.length_ms.map_or(next, |length| next.min(length.get()));
     }
     (now != *shown).then(|| {
         shown.clone_from(&now);
@@ -193,7 +193,7 @@ impl MediaSource for ComputerSource {
             on_phone: false,
             art,
             tint,
-            length_ms: track.length_ms.unwrap_or(0) as f32,
+            length_ms: track.length_ms.map_or(0, std::num::NonZeroU64::get) as f32,
             position_ms: track.position_ms as f32,
             volume: track.volume.map(|v| f32::from(v.get())),
             shuffle: track.shuffle,
@@ -235,9 +235,9 @@ mod tests {
     #[test]
     fn short_clips_do_not_steal_the_audio_bar() {
         let mut clip = t("whatsapp", "Voice clip", true);
-        clip.length_ms = Some(4_999);
+        clip.length_ms = std::num::NonZeroU64::new(4_999);
         let mut song = t("player", "Song", false);
-        song.length_ms = Some(5_000);
+        song.length_ms = std::num::NonZeroU64::new(5_000);
         assert_eq!(pick(std::slice::from_ref(&clip)), None);
         assert_eq!(pick(&[clip, song]), Some(1));
         assert_eq!(pick(&[t("radio", "Live stream", true)]), Some(0));
@@ -381,7 +381,7 @@ mod tests {
         let at = |ms| {
             [Track {
                 position_ms: ms,
-                length_ms: Some(100_000),
+                length_ms: std::num::NonZeroU64::new(100_000),
                 ..t("ff", "A", true)
             }]
         };

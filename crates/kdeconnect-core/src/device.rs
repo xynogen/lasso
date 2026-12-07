@@ -9,8 +9,14 @@ use tracing::{info, warn};
 
 use crate::{event::CoreEvent, transport::DEFAULT_LISTEN_PORT, trust::TrustStore};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub String);
+
+impl std::borrow::Borrow<str> for DeviceId {
+    fn borrow(&self) -> &str {
+        self.0.as_str()
+    }
+}
 
 impl Display for DeviceId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

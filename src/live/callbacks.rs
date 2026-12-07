@@ -1,7 +1,7 @@
 use kdeconnect_core::{
     PacketType, ProtocolPacket,
     device::DeviceId,
-    event::AppEvent,
+    event::{AppEvent, ConnectionEvent},
     filetransfer::TransferState,
     plugins::{
         mpris::{MprisAction, MprisLoopStatus, MprisRequest},
@@ -79,14 +79,27 @@ fn open_phone_folder(
     trail: Vec<state::Place>,
 ) {
     let path = trail.last().map(|p| p.path.clone()).unwrap_or_default();
-    update(Some(ui), |state| (state.open_folder(&device.0, trail), ()));
-    send(
-        engine,
-        AppEvent::ListPhoneFolder {
+    let Some(request_id) = update(Some(ui), |state| state.open_folder(&device.0, trail)) else {
+        return;
+    };
+    if engine
+        .send(AppEvent::ListPhoneFolder {
             device: device.clone(),
             path,
-        },
-    );
+            request_id,
+        })
+        .is_err()
+    {
+        update(Some(ui), |state| {
+            (
+                state.apply(ConnectionEvent::PhoneFolder {
+                    request_id,
+                    entries: Err("The KDE Connect engine stopped.".into()),
+                }),
+                (),
+            )
+        });
+    }
 }
 
 /// The Files page's storage browser: open a folder, jump back along the path, download.
@@ -173,7 +186,7 @@ pub(super) fn player_control(engine: &Engine, device: DeviceId, command: PlayerC
     let player = with_shared(|s| {
         s.state
             .media
-            .get(&device.0)
+            .get(&device)
             .map(|m| &m.player)
             .filter(|p| !p.is_empty())
             .cloned()
@@ -417,7 +430,7 @@ mod tests {
 
         let mut state = state::AppState::default();
         state.media.insert(
-            device.0.clone(),
+            device.clone(),
             state::Media {
                 player: "Music".into(),
                 ..Default::default()

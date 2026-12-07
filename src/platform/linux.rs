@@ -116,8 +116,7 @@ fn track(player: &mpris::Player) -> Track {
         length_ms: meta
             .as_ref()
             .and_then(|m| m.length_in_microseconds())
-            .filter(|&us| us > 0)
-            .map(|us| us / 1000),
+            .and_then(|us| std::num::NonZeroU64::new(us / 1000)),
         position_ms: player
             .get_position_in_microseconds()
             .map_or(0, |us| us / 1000),
@@ -186,14 +185,8 @@ type NotifyArgs = (
     i32,
 );
 
-/// `replaces_id` 0 asks for a new notification, so the call's own D-Bus serial names it;
-/// otherwise the app updates the notification it names.
-fn notify_key(replaces_id: u32, serial: u32) -> u32 {
-    if replaces_id == 0 {
-        serial
-    } else {
-        replaces_id
-    }
+fn notify_key(server: &str, id: std::num::NonZeroU32) -> String {
+    format!("{server}/{id}")
 }
 
 /// Peek at `Notify` calls on the session bus (monitor mode). The desktop still shows them
@@ -206,35 +199,63 @@ fn monitor(on_notify: &(dyn Fn(Notify) -> bool + Send)) -> zbus::Result<()> {
         Some("org.freedesktop.DBus.Monitoring"),
         "BecomeMonitor",
         &(
-            vec!["type='method_call',interface='org.freedesktop.Notifications',member='Notify'"],
+            vec![
+                "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
+                "type='method_return',sender='org.freedesktop.Notifications'",
+            ],
             0_u32,
         ),
     )?;
+    let mut notices = NoticeReplies::default();
     for message in MessageIterator::from(&connection) {
-        let message = message?;
-        let header = message.header();
-        if header.message_type() != Type::MethodCall
-            || header.member().map(|m| m.as_str()) != Some("Notify")
-        {
-            continue;
-        }
-        let Ok(args) = message.body().deserialize::<NotifyArgs>() else {
-            continue;
-        };
-        if args.6.contains_key(LASSO_TOAST_HINT) {
-            continue;
-        }
-        let notify = Notify {
-            app_name: args.0,
-            key: notify_key(args.1, header.primary().serial_num().get()),
-            summary: args.3,
-            body: args.4,
-        };
-        if !on_notify(notify) {
+        if !notices.accept(&message?).is_none_or(on_notify) {
             break;
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct NoticeReplies {
+    pending: HashMap<(String, std::num::NonZeroU32), (std::time::Instant, NotifyArgs)>,
+}
+
+impl NoticeReplies {
+    fn accept(&mut self, message: &zbus::Message) -> Option<Notify> {
+        const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+        let header = message.header();
+        if header.message_type() == Type::MethodReturn {
+            // A call serial identifies a request only within its client connection.
+            let client = header.destination()?.as_str().to_owned();
+            let (sent, args) = self.pending.remove(&(client, header.reply_serial()?))?;
+            if sent.elapsed() >= REPLY_TIMEOUT {
+                return None;
+            }
+            let id = std::num::NonZeroU32::new(message.body().deserialize::<u32>().ok()?)?;
+            return Some(Notify {
+                app_name: args.0,
+                key: notify_key(header.sender()?.as_str(), id),
+                summary: args.3,
+                body: args.4,
+            });
+        }
+        if header.message_type() != Type::MethodCall
+            || header.member().map(|m| m.as_str()) != Some("Notify")
+        {
+            return None;
+        }
+        let args = message.body().deserialize::<NotifyArgs>().ok()?;
+        if !args.6.contains_key(LASSO_TOAST_HINT) {
+            let client = header.sender()?.as_str().to_owned();
+            self.pending
+                .retain(|_, (sent, _)| sent.elapsed() < REPLY_TIMEOUT);
+            self.pending.insert(
+                (client, header.primary().serial_num()),
+                (std::time::Instant::now(), args),
+            );
+        }
+        None
+    }
 }
 
 impl Notices for Linux {
@@ -261,8 +282,52 @@ mod tests {
     }
 
     #[test]
-    fn an_update_keeps_the_key_of_the_notification_it_replaces() {
-        assert_eq!(notify_key(0, 7), 7);
-        assert_eq!(notify_key(3, 7), 3);
+    fn notifications_use_the_server_reply_not_the_call_serial() {
+        let call = |client, app, replaces| {
+            zbus::Message::method_call("/org/freedesktop/Notifications", "Notify")
+                .unwrap()
+                .sender(client)
+                .unwrap()
+                .serial(std::num::NonZeroU32::new(7).unwrap())
+                .build(&(
+                    app,
+                    replaces,
+                    "",
+                    "Title",
+                    "",
+                    Vec::<String>::new(),
+                    HashMap::<String, OwnedValue>::new(),
+                    0_i32,
+                ))
+                .unwrap()
+        };
+        let reply = |call: &zbus::Message, server, id: u32| {
+            zbus::Message::method_return(&call.header())
+                .unwrap()
+                .sender(server)
+                .unwrap()
+                .build(&id)
+                .unwrap()
+        };
+        let mut monitor = NoticeReplies::default();
+        let a = call(":1.4", "A", 0_u32);
+        let b = call(":1.5", "B", 0_u32);
+        assert!(monitor.accept(&a).is_none());
+        assert!(monitor.accept(&b).is_none());
+        let b = monitor.accept(&reply(&b, ":1.3", 7)).unwrap();
+        let a = monitor.accept(&reply(&a, ":1.3", 8)).unwrap();
+        assert_eq!((&*a.app_name, &*b.app_name), ("A", "B"));
+        assert_ne!(a.key, b.key);
+        let update = call(":1.4", "A", 8_u32);
+        monitor.accept(&update);
+        assert_eq!(
+            monitor.accept(&reply(&update, ":1.3", 8)).unwrap().key,
+            a.key
+        );
+        monitor.accept(&update);
+        assert_ne!(
+            monitor.accept(&reply(&update, ":1.6", 8)).unwrap().key,
+            a.key
+        );
     }
 }

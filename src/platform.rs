@@ -39,7 +39,7 @@ pub struct Track {
     pub art_file: Option<std::path::PathBuf>,
     pub playing: bool,
     /// `None` when the player does not say.
-    pub length_ms: Option<u64>,
+    pub length_ms: Option<std::num::NonZeroU64>,
     pub position_ms: u64,
     /// The player accepts a seek. Use `can_seek()`, which also needs a known length.
     pub seekable: bool,
@@ -63,8 +63,12 @@ impl Track {
 
     /// A seek needs a track length to aim at.
     pub fn can_seek(&self) -> bool {
-        self.seekable && self.length_ms.is_some()
+        can_seek(self.seekable, self.length_ms)
     }
+}
+
+pub(crate) fn can_seek(seekable: bool, length_ms: Option<std::num::NonZeroU64>) -> bool {
+    seekable && length_ms.is_some()
 }
 
 /// A value in 0..=100. The bound is checked once, when the value is made.
@@ -120,9 +124,8 @@ pub trait Players: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Notify {
     pub app_name: String,
-    /// Names this notification. An app that updates a notification sends the same key, so
-    /// the update replaces the row instead of adding one.
-    pub key: u32,
+    /// The OS server's notification ID, scoped to the server instance.
+    pub key: String,
     pub summary: String,
     pub body: String,
 }
@@ -146,7 +149,7 @@ pub fn native() -> Arc<dyn Os> {
     #[cfg(target_os = "linux")]
     return Arc::new(linux::Linux);
     #[cfg(windows)]
-    return Arc::new(windows::Windows);
+    return Arc::new(windows::Windows::default());
     #[cfg(not(any(target_os = "linux", windows)))]
     return Arc::new(Unsupported);
 }
@@ -252,7 +255,7 @@ mod tests {
         assert_eq!(track.subtitle(), "VLC");
         assert!(!track.can_seek(), "no length, nothing to seek to");
         track.artist = "Kotoha".into();
-        track.length_ms = Some(194_000);
+        track.length_ms = std::num::NonZeroU64::new(194_000);
         assert_eq!(track.subtitle(), "Kotoha");
         assert!(track.can_seek());
     }

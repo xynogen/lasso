@@ -142,10 +142,34 @@ pub(super) fn refresh_messages(ui: &MainWindow, state: &AppState, device: Option
     ui.set_conversations_device(device_id.into());
     ui.set_conversations(ModelRc::new(VecModel::from(list)));
     ui.set_conversation_selection(selection);
-    // ponytail: a phone with no SMS at all may never answer, so its list keeps loading; add a timeout if that shows up.
-    ui.set_conversations_loading(
-        device.is_some_and(|d| d.connected && !state.messages.contains_key(&d.id)),
-    );
+    let request = device
+        .filter(|d| d.connected)
+        .and_then(|d| state.sms_requests.get(d.id.as_str()));
+    let (loading, error) = conversation_status(request, std::time::Instant::now());
+    ui.set_conversations_loading(loading);
+    ui.set_conversations_error(error.into());
+}
+
+fn conversation_status(
+    request: Option<&Result<std::time::Instant, String>>,
+    now: std::time::Instant,
+) -> (bool, &str) {
+    match request {
+        Some(Ok(deadline)) if now < *deadline => (true, ""),
+        Some(Ok(_)) => (false, "The phone did not send a conversation list."),
+        Some(Err(_)) => (false, "Could not request conversations from this phone."),
+        None => (false, ""),
+    }
+}
+
+#[test]
+fn an_unanswered_conversation_request_stops_loading_without_claiming_the_list_is_empty() {
+    let now = std::time::Instant::now();
+    let request = Ok(now + Duration::from_secs(1));
+    assert_eq!(conversation_status(Some(&request), now), (true, ""));
+    let (loading, error) = conversation_status(Some(&request), now + Duration::from_secs(1));
+    assert!(!loading && !error.is_empty());
+    assert_eq!(conversation_status(None, now), (false, ""));
 }
 
 /// One row per SMS thread, newest thread first; messages oldest first with a
@@ -189,7 +213,10 @@ pub fn conversations(
                     }
                 })
                 .collect();
-            let history = state.history.get(&(device.to_owned(), *thread));
+            let history = state.history.get(&(
+                kdeconnect_core::device::DeviceId(device.to_owned()),
+                *thread,
+            ));
             Some(ui::Conversation {
                 thread: thread.to_string().into(),
                 name: contact.unwrap_or(&number).into(),
@@ -295,7 +322,10 @@ mod tests {
             event: None,
         };
         let mut state = crate::state::AppState::default();
-        let threads = state.messages.entry("p".into()).or_default();
+        let threads = state
+            .messages
+            .entry(kdeconnect_core::device::DeviceId("p".into()))
+            .or_default();
         threads.insert(1, vec![sms(1, 1, at(1, 9), "0812 3456 7890", 1, "old")]);
         threads.insert(
             2,
@@ -305,10 +335,14 @@ mod tests {
                 sms(4, 2, at(30, 11), "+1 555", 1, ""),
             ],
         );
-        state.contacts.entry("p".into()).or_default().insert(
-            crate::state::phone_key("+62 812 3456 7890"),
-            "Ana Bell".into(),
-        );
+        state
+            .contacts
+            .entry(kdeconnect_core::device::DeviceId("p".into()))
+            .or_default()
+            .insert(
+                crate::state::phone_key("+62 812 3456 7890"),
+                "Ana Bell".into(),
+            );
         let now = chrono::Local
             .with_ymd_and_hms(2026, 11, 30, 12, 0, 0)
             .unwrap();

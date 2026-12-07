@@ -182,6 +182,27 @@ pub fn start(window: &MainWindow, tray: Option<&Tray>, os: Arc<dyn Os>) -> anyho
                         // only once the event loop starts, after `start` installed STATE.
                         let posted = slint::invoke_from_event_loop(move || {
                             let ui = ui.upgrade();
+                            if let ConnectionEvent::SmsConversationsRequested(_, Ok(deadline)) =
+                                &event
+                            {
+                                let weak = ui.as_ref().map(ComponentHandle::as_weak);
+                                slint::Timer::single_shot(
+                                    deadline.saturating_duration_since(std::time::Instant::now()),
+                                    move || {
+                                        if let Some(ui) = weak.and_then(|weak| weak.upgrade()) {
+                                            update(Some(&ui), |_| {
+                                                (
+                                                    state::Changed {
+                                                        messages: true,
+                                                        ..Default::default()
+                                                    },
+                                                    (),
+                                                )
+                                            });
+                                        }
+                                    },
+                                );
+                            }
                             update(ui.as_ref(), |state| (state.apply(event), ()));
                             if let Some(tray) = tray.as_ref().and_then(slint::Weak::upgrade) {
                                 with_shared(|shared| refresh_tray(&tray, &shared.state));

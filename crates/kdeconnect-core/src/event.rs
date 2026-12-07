@@ -110,6 +110,7 @@ pub enum AppEvent {
     ListPhoneFolder {
         device: DeviceId,
         path: String,
+        request_id: u64,
     },
     /// Copy a phone file to Downloads; progress arrives as file transfer events.
     DownloadPhoneFile {
@@ -131,6 +132,8 @@ pub enum ConnectionEvent {
     StateUpdated((DeviceId, DeviceState)),
     PairStateChanged((DeviceId, PairState)),
     Mpris((DeviceId, Mpris)),
+    /// Whether the initial SMS list request was sent, and when its wait ends.
+    SmsConversationsRequested(DeviceId, Result<std::time::Instant, String>),
     SmsMessages((DeviceId, SmsMessages)),
     /// Phone number (as written in the vcard) -> contact name.
     ContactsReceived((DeviceId, HashMap<String, String>)),
@@ -155,8 +158,7 @@ pub enum ConnectionEvent {
     LocalCommandRequested(crate::plugins::run_command::LocalCommand),
     /// A phone folder's entries, or the error that stopped the listing.
     PhoneFolder {
-        device: DeviceId,
-        path: String,
+        request_id: u64,
         entries: Result<Vec<crate::plugins::sftp::Entry>, String>,
     },
     /// A full-resolution MMS attachment finished downloading to local

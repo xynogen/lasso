@@ -16,6 +16,7 @@ pub use messages::{History, HistoryAction, HistoryRequest, SMS_INBOX, SMS_PAGE, 
 use std::collections::{BTreeMap, HashMap};
 
 use kdeconnect_core::{
+    device::DeviceId,
     filetransfer::TransferInfo,
     plugins::{notification::Notification, sms::SmsMessage},
 };
@@ -30,26 +31,28 @@ pub(crate) fn is_whatsapp_web_notice(id: Option<&str>) -> bool {
 #[derive(Debug, Default)]
 pub struct AppState {
     /// Paired devices first, then nearby ones; ordered by name within a group.
-    pub devices: BTreeMap<String, DeviceView>,
-    pub pair_requests: BTreeMap<String, String>,
-    pub media: BTreeMap<String, Media>,
+    pub devices: BTreeMap<DeviceId, DeviceView>,
+    pub pair_requests: BTreeMap<DeviceId, String>,
+    pub media: BTreeMap<DeviceId, Media>,
     pub transfers: Vec<TransferInfo>,
     /// Phone notifications per device, newest first.
-    pub notifications: BTreeMap<String, Vec<Notification>>,
+    pub notifications: BTreeMap<DeviceId, Vec<Notification>>,
     /// Notifications from this computer's apps, newest first. Not tied to a device.
     pub pc_notifications: Vec<Notification>,
     /// SMS/MMS per device, then per thread, oldest first.
-    pub messages: BTreeMap<String, BTreeMap<i64, Vec<SmsMessage>>>,
+    pub messages: BTreeMap<DeviceId, BTreeMap<i64, Vec<SmsMessage>>>,
+    pub(crate) sms_requests: HashMap<DeviceId, Result<std::time::Instant, String>>,
     /// Contact names per device, keyed by `phone_key`.
-    pub contacts: BTreeMap<String, HashMap<String, String>>,
+    pub contacts: BTreeMap<DeviceId, HashMap<String, String>>,
     /// (device, thread) -> date of the newest message opened in Lasso. Reads
     /// done here do not reach the phone, so its `read` flag stays 0.
-    pub seen: HashMap<(String, i64), i64>,
+    pub seen: HashMap<(DeviceId, i64), i64>,
     /// (device, thread) -> history page state, set when Lasso asks the phone for it.
-    pub history: HashMap<(String, i64), History>,
+    pub history: HashMap<(DeviceId, i64), History>,
     history_request_id: u64,
     /// The phone folder open on the Files page; `None` when not browsing.
     pub storage: Option<Storage>,
+    folder_request_id: u64,
 }
 
 /// What changed, so the adapter refreshes only what it must.
@@ -66,7 +69,7 @@ pub struct Changed {
 /// One device's phone storage, as the Files page shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Storage {
-    pub device: String,
+    pub device: DeviceId,
     /// Folders entered from the storage roots; the last is on screen. Empty at the roots.
     pub trail: Vec<Place>,
     pub listing: Listing,
@@ -76,7 +79,7 @@ pub struct Storage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listing {
     /// The first folder also waits for the phone's server to start.
-    Loading,
+    Loading(u64),
     Ready(Vec<kdeconnect_core::plugins::sftp::Entry>),
     Failed(String),
 }
@@ -86,7 +89,7 @@ impl Listing {
     pub fn entries(&self) -> &[kdeconnect_core::plugins::sftp::Entry] {
         match self {
             Self::Ready(entries) => entries,
-            Self::Loading | Self::Failed(_) => &[],
+            Self::Loading(_) | Self::Failed(_) => &[],
         }
     }
 }
@@ -96,13 +99,6 @@ impl Listing {
 pub struct Place {
     pub name: String,
     pub path: String,
-}
-
-impl Storage {
-    /// The folder on screen; empty for the list of storage roots.
-    pub fn path(&self) -> &str {
-        self.trail.last().map_or("", |p| p.path.as_str())
-    }
 }
 
 impl Changed {

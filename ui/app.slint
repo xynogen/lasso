@@ -151,8 +151,9 @@ export component MainWindow inherits Window {
     in property <[Conversation]> conversations: selected-device == 0 ? Preview.conversations : [];
     in-out property <int> conversation-selection;
     in property <string> conversations-device;
-    // True until the phone sent its conversation list.
+    // True while a conversation list request is pending.
     in property <bool> conversations-loading;
+    in property <string> conversations-error;
     in property <[string]> sims: selected-device == 0 ? ["SIM 1", "SIM 2"] : [];
     in property <bool> can-browse-storage: selected-device == 0;
     // The phone folder open on the Files page; `open` is false when not browsing.
@@ -307,6 +308,7 @@ export component MainWindow inherits Window {
                     animate opacity { duration: Theme.smooth; easing: ease-out; }
                     sims: root.sims;
                     loading: root.conversations-loading;
+                    load-error: root.conversations-error;
                     send-message(number, body, sim) => {
                         root.send-message(number, body, sim);
                         if !root.live { root.preview-feedback = "Sending texts is not connected in this preview."; }

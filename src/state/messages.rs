@@ -56,7 +56,7 @@ impl AppState {
     pub fn unread(&self, device: &str, thread: i64) -> usize {
         let seen = self
             .seen
-            .get(&(device.to_owned(), thread))
+            .get(&(DeviceId(device.to_owned()), thread))
             .copied()
             .unwrap_or(i64::MIN);
         self.messages
@@ -81,7 +81,7 @@ impl AppState {
         thread: i64,
         action: HistoryAction,
     ) -> Option<HistoryRequest> {
-        let key = (device.to_owned(), thread);
+        let key = (DeviceId(device.to_owned()), thread);
         let messages = self.messages.get(device)?.get(&thread)?;
         let older = match (action, self.history.get(&key)) {
             (HistoryAction::Open, None) => false,
@@ -105,7 +105,7 @@ impl AppState {
     }
 
     pub fn fail_history(&mut self, device: &str, thread: i64, request: HistoryRequest) -> bool {
-        let Some(history) = self.history.get_mut(&(device.to_owned(), thread)) else {
+        let Some(history) = self.history.get_mut(&(DeviceId(device.to_owned()), thread)) else {
             return false;
         };
         if *history != History::Loading(request) {
@@ -127,13 +127,14 @@ impl AppState {
             .and_then(|list| list.last())
             .map(|m| m.date);
         if let Some(newest) = newest {
-            self.seen.insert((device.to_owned(), thread), newest);
+            self.seen
+                .insert((DeviceId(device.to_owned()), thread), newest);
         }
         unread > 0
     }
 
     pub(super) fn merge_messages(&mut self, id: DeviceId, sms: SmsMessages) {
-        let threads = self.messages.entry(id.0.clone()).or_default();
+        let threads = self.messages.entry(id.clone()).or_default();
         let mut touched: Vec<(i64, usize)> = Vec::new();
         for message in sms.messages {
             let thread = threads.entry(message.thread_id).or_default();
@@ -155,7 +156,7 @@ impl AppState {
                 list.sort_by_key(|m| m.date);
             }
             // The phone does not identify which request produced a batch.
-            if let Some(h) = self.history.get_mut(&(id.0.clone(), thread))
+            if let Some(h) = self.history.get_mut(&(id.clone(), thread))
                 && matches!(h, History::Loading(_) | History::Failed { .. })
             {
                 *h = History::Loaded {
@@ -166,7 +167,7 @@ impl AppState {
     }
 
     pub(super) fn merge_contacts(&mut self, id: DeviceId, contacts: HashMap<String, String>) {
-        let book = self.contacts.entry(id.0).or_default();
+        let book = self.contacts.entry(id).or_default();
         for (number, name) in contacts {
             let key = phone_key(&number);
             if !key.is_empty() {
@@ -210,7 +211,7 @@ mod tests {
     }
 
     fn history(state: &AppState) -> History {
-        state.history[&(PHONE.into(), THREAD)]
+        state.history[&(DeviceId(PHONE.into()), THREAD)]
     }
 
     #[test]
