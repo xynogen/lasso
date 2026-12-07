@@ -28,7 +28,9 @@ use ::windows::{
     core::{Interface, PWSTR, Result as WinResult},
 };
 
-use super::{Desktop, Notices, Notify, PlayerCommand, Players, Repeat, Track, Unsupported};
+use super::{
+    Desktop, Notices, Notify, Percent, PlayerCommand, Players, Repeat, Track, Unsupported,
+};
 
 pub struct Windows;
 
@@ -54,11 +56,12 @@ fn with_sessions<T>(run: impl FnOnce(Vec<Session>) -> WinResult<T>) -> WinResult
 
 const TICKS_PER_MS: i64 = 10_000;
 
-fn timeline_ms(start: i64, end: i64, position: i64) -> (u64, u64) {
+/// Track length and position in ms. Length is `None` when the session gives no timeline.
+fn timeline_ms(start: i64, end: i64, position: i64) -> (Option<u64>, u64) {
     let length = end.saturating_sub(start).max(0);
     let position = position.saturating_sub(start).clamp(0, length);
     (
-        (length / TICKS_PER_MS) as u64,
+        (length > 0).then_some((length / TICKS_PER_MS) as u64),
         (position / TICKS_PER_MS) as u64,
     )
 }
@@ -151,7 +154,7 @@ fn browser_volumes(exe: &str) -> WinResult<Vec<ISimpleAudioVolume>> {
 }
 
 #[allow(unsafe_code)]
-fn browser_volume(id: &str) -> Option<u8> {
+fn browser_volume(id: &str) -> Option<Percent> {
     let sessions = browser_volumes(browser_exe(id)?).ok()?;
     // SAFETY: the COM apartment is active and the interfaces were obtained on this thread.
     sessions
@@ -159,15 +162,15 @@ fn browser_volume(id: &str) -> Option<u8> {
         .filter_map(|session| unsafe { session.GetMasterVolume().ok() })
         .filter(|level| level.is_finite())
         .reduce(f32::max)
-        .map(|level| (level.clamp(0.0, 1.0) * 100.0).round() as u8)
+        .map(|level| Percent::from_level(level.into()))
 }
 
 #[allow(unsafe_code)]
-fn set_browser_volume(id: &str, percent: u8) -> WinResult<bool> {
+fn set_browser_volume(id: &str, percent: Percent) -> WinResult<bool> {
     let Some(exe) = browser_exe(id) else {
         return Ok(false);
     };
-    let level = f32::from(percent.min(100)) / 100.0;
+    let level = percent.level() as f32;
     let mut updated = false;
     for session in browser_volumes(exe)? {
         // SAFETY: same COM thread; a null event context is allowed.
@@ -180,7 +183,6 @@ fn set_browser_volume(id: &str, percent: u8) -> WinResult<bool> {
 fn track(session: &Session) -> WinResult<Track> {
     let id = session.SourceAppUserModelId()?.to_string();
     let metadata = session.TryGetMediaPropertiesAsync()?.join()?;
-    let artist = metadata.Artist()?.to_string();
     let playback = session.GetPlaybackInfo()?;
     let controls = playback.Controls()?;
     let (length_ms, position_ms) = session
@@ -192,22 +194,17 @@ fn track(session: &Session) -> WinResult<Track> {
                 t.Position()?.Duration,
             ))
         })
-        .unwrap_or_default();
+        .unwrap_or((None, 0));
     let volume = browser_volume(&id);
     Ok(Track {
         player: id.clone(),
-        subtitle: if artist.is_empty() {
-            id.clone()
-        } else {
-            artist.clone()
-        },
         id,
         title: metadata.Title()?.to_string(),
-        artist,
+        artist: metadata.Artist()?.to_string(),
         playing: playback.PlaybackStatus()? == PlaybackStatus::Playing,
         length_ms,
         position_ms,
-        can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false),
+        seekable: controls.IsPlaybackPositionEnabled().unwrap_or(false),
         shuffle: controls
             .IsShuffleEnabled()
             .unwrap_or(false)
@@ -266,10 +263,11 @@ impl Players for Windows {
                     if min > max {
                         return Ok(false);
                     }
-                    let position = timeline
-                        .StartTime()?
-                        .Duration
-                        .saturating_add(ms.max(0).saturating_mul(TICKS_PER_MS));
+                    let position = timeline.StartTime()?.Duration.saturating_add(
+                        i64::try_from(ms)
+                            .unwrap_or(i64::MAX)
+                            .saturating_mul(TICKS_PER_MS),
+                    );
                     session.TryChangePlaybackPositionAsync(position.clamp(min, max))
                 }
                 PlayerCommand::Shuffle(on) => session.TryChangeShuffleActiveAsync(on),
@@ -368,9 +366,9 @@ mod tests {
 
     #[test]
     fn windows_timeline_uses_offsets_and_clamps_to_track() {
-        assert_eq!(timeline_ms(10_000, 50_000, 30_000), (4, 2));
-        assert_eq!(timeline_ms(10_000, 50_000, 70_000), (4, 4));
-        assert_eq!(timeline_ms(10_000, 50_000, 0), (4, 0));
-        assert_eq!(timeline_ms(50_000, 10_000, 30_000), (0, 0));
+        assert_eq!(timeline_ms(10_000, 50_000, 30_000), (Some(4), 2));
+        assert_eq!(timeline_ms(10_000, 50_000, 70_000), (Some(4), 4));
+        assert_eq!(timeline_ms(10_000, 50_000, 0), (Some(4), 0));
+        assert_eq!(timeline_ms(50_000, 10_000, 30_000), (None, 0));
     }
 }

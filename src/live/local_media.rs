@@ -30,7 +30,7 @@ fn pick(tracks: &[Track]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, t)| {
-            !t.title.is_empty() && (t.length_ms == 0 || t.length_ms >= super::bar::MIN_MEDIA_MS)
+            !t.title.is_empty() && t.length_ms.is_none_or(|ms| ms >= super::bar::MIN_MEDIA_MS)
         })
         .min_by_key(|(_, t)| !t.playing)
         .map(|(i, _)| i)
@@ -51,7 +51,8 @@ fn changed(tracks: &[Track], shown: &mut Option<Track>) -> Option<Option<Track>>
         && now.id == before.id
         && now.title == before.title
     {
-        now.position_ms = (before.position_ms + POLL.as_millis() as u64).min(now.length_ms);
+        let next = before.position_ms + POLL.as_millis() as u64;
+        now.position_ms = now.length_ms.map_or(next, |length| next.min(length));
     }
     (now != *shown).then(|| {
         shown.clone_from(&now);
@@ -183,16 +184,16 @@ impl MediaSource for ComputerSource {
             &track.title,
         );
         Some(Now {
+            subtitle: track.subtitle().to_owned(),
+            can_seek: track.can_seek(),
             title: track.title,
-            subtitle: track.subtitle,
             playing: track.playing,
             on_phone: false,
             art,
             tint,
-            length_ms: track.length_ms as f32,
+            length_ms: track.length_ms.unwrap_or(0) as f32,
             position_ms: track.position_ms as f32,
-            can_seek: track.can_seek && track.length_ms > 0,
-            volume: track.volume.map(f32::from),
+            volume: track.volume.map(|v| f32::from(v.get())),
             shuffle: track.shuffle,
             repeat: track.repeat,
         })
@@ -232,9 +233,9 @@ mod tests {
     #[test]
     fn short_clips_do_not_steal_the_audio_bar() {
         let mut clip = t("whatsapp", "Voice clip", true);
-        clip.length_ms = 4_999;
+        clip.length_ms = Some(4_999);
         let mut song = t("player", "Song", false);
-        song.length_ms = 5_000;
+        song.length_ms = Some(5_000);
         assert_eq!(pick(std::slice::from_ref(&clip)), None);
         assert_eq!(pick(&[clip, song]), Some(1));
         assert_eq!(pick(&[t("radio", "Live stream", true)]), Some(0));
@@ -377,7 +378,7 @@ mod tests {
         let at = |ms| {
             [Track {
                 position_ms: ms,
-                length_ms: 100_000,
+                length_ms: Some(100_000),
                 ..t("ff", "A", true)
             }]
         };

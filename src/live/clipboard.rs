@@ -81,17 +81,10 @@ impl ClipboardSync {
         let sync = self.clone();
         tokio::task::spawn_blocking(move || {
             // The first read only records what is there: an old copy is not sent.
-            let mut clipboard = None;
             let mut first = true;
             while !engine.is_closed() {
-                if clipboard.is_none() {
-                    clipboard = arboard::Clipboard::new()
-                        .inspect_err(|e| tracing::warn!("cannot open the clipboard: {e}"))
-                        .ok();
-                }
                 // ponytail: text only; arboard skips sources that offer other text types.
-                if let Some(text) =
-                    sync.here_copied(|| clipboard.as_mut().and_then(|c| c.get_text().ok()))
+                if let Some(text) = sync.here_copied(crate::platform::clipboard_text)
                     && !first
                     && engine.send(AppEvent::ShareClipboard(text)).is_err()
                 {

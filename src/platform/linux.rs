@@ -11,7 +11,7 @@ use zbus::{
     zvariant::OwnedValue,
 };
 
-use super::{Desktop, Notices, Notify, PlayerCommand, Players, Repeat, Track};
+use super::{Desktop, Notices, Notify, Percent, PlayerCommand, Players, Repeat, Track};
 use crate::state;
 
 pub struct Linux;
@@ -90,11 +90,6 @@ fn all_players() -> Vec<mpris::Player> {
 
 fn track(player: &mpris::Player) -> Track {
     let meta = player.get_metadata().ok();
-    let artist = meta
-        .as_ref()
-        .and_then(|m| m.artists())
-        .map(|a| a.join(", "))
-        .unwrap_or_default();
     Track {
         id: player.bus_name().into(),
         player: player.identity().into(),
@@ -103,12 +98,11 @@ fn track(player: &mpris::Player) -> Track {
             .and_then(|m| m.title())
             .unwrap_or_default()
             .into(),
-        subtitle: if artist.is_empty() {
-            player.identity().into()
-        } else {
-            artist.clone()
-        },
-        artist,
+        artist: meta
+            .as_ref()
+            .and_then(|m| m.artists())
+            .map(|a| a.join(", "))
+            .unwrap_or_default(),
         // Only a local file. A web address would be a download, which is not allowed here.
         art_file: meta
             .as_ref()
@@ -122,15 +116,13 @@ fn track(player: &mpris::Player) -> Track {
         length_ms: meta
             .as_ref()
             .and_then(|m| m.length_in_microseconds())
-            .map_or(0, |us| us / 1000),
+            .filter(|&us| us > 0)
+            .map(|us| us / 1000),
         position_ms: player
             .get_position_in_microseconds()
             .map_or(0, |us| us / 1000),
-        can_seek: player.can_seek().unwrap_or(false),
-        volume: player
-            .get_volume()
-            .ok()
-            .map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8),
+        seekable: player.can_seek().unwrap_or(false),
+        volume: player.get_volume().ok().map(Percent::from_level),
         shuffle: player.get_shuffle().ok(),
         repeat: player.get_loop_status().ok().map(|s| match s {
             mpris::LoopStatus::None => Repeat::Off,
@@ -163,18 +155,17 @@ impl Players for Linux {
                 Repeat::Track => mpris::LoopStatus::Track,
                 Repeat::All => mpris::LoopStatus::Playlist,
             }),
-            PlayerCommand::Volume(percent) => {
-                player.set_volume(f64::from(percent.min(100)) / 100.0)
-            }
+            PlayerCommand::Volume(percent) => player.set_volume(percent.level()),
             // Absolute, so the position that moved while the user dragged does not matter. A
             // player that gives no track id (rare) gets a relative seek instead.
             PlayerCommand::Seek(ms) => {
+                let target = ms.saturating_mul(1000);
                 match player.get_metadata().ok().and_then(|m| m.track_id()) {
-                    Some(track) => player
-                        .set_position_in_microseconds(track, u64::try_from(ms).unwrap_or(0) * 1000),
-                    None => player
-                        .get_position_in_microseconds()
-                        .and_then(|now| player.seek(ms * 1000 - i64::try_from(now).unwrap_or(0))),
+                    Some(track) => player.set_position_in_microseconds(track, target),
+                    None => player.get_position_in_microseconds().and_then(|now| {
+                        let offset = i128::from(target) - i128::from(now);
+                        player.seek(offset.clamp(i64::MIN.into(), i64::MAX.into()) as i64)
+                    }),
                 }
             }
         };

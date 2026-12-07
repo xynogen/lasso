@@ -416,20 +416,15 @@ fn is_paste_key(event: &gtk::gdk::EventKey) -> bool {
 /// empty, which WhatsApp ignores. A synthetic paste event is ignored too. Hand the image to
 /// the page's own file input, which starts WhatsApp's upload. Text keeps WebKit's paste.
 fn paste_image(view: &webkit2gtk::WebView) -> bool {
-    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
-    if clipboard.wait_is_text_available() || !clipboard.wait_is_image_available() {
+    let Some(image) = crate::platform::clipboard_image() else {
         return false;
-    }
-    let png = match clipboard
-        .wait_for_image()
-        .map(|image| image.save_to_bufferv("png", &[]))
-    {
-        Some(Ok(png)) => png,
-        Some(Err(error)) => {
+    };
+    let png = match image.to_png() {
+        Ok(png) => png,
+        Err(error) => {
             tracing::warn!(%error, "could not encode the pasted image");
             return false;
         }
-        None => return false,
     };
     view.evaluate_javascript(
         &paste_script(&gtk::glib::base64_encode(&png)),

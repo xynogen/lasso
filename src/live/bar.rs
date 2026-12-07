@@ -15,7 +15,7 @@ use kdeconnect_core::device::DeviceId;
 use slint::{Color, ComponentHandle, Image};
 
 use crate::{
-    platform::{PlayerCommand, Repeat},
+    platform::{Percent, PlayerCommand, Repeat},
     state::{self, AppState},
     ui::{MainWindow, Tray},
 };
@@ -183,8 +183,12 @@ pub(super) fn install(ui: &MainWindow, bar: MediaBar) {
     ui.on_bar_previous(|| with_bar(|b| b.control(PlayerCommand::Previous)));
     ui.on_bar_play_pause(|| with_bar(|b| b.control(PlayerCommand::PlayPause)));
     ui.on_bar_next(|| with_bar(|b| b.control(PlayerCommand::Next)));
-    ui.on_bar_seek(|ms| with_bar(|b| b.control(PlayerCommand::Seek(i64::from(ms)))));
-    ui.on_bar_set_volume(|v| with_bar(|b| b.control(PlayerCommand::Volume(v.clamp(0, 100) as u8))));
+    ui.on_bar_seek(|ms| {
+        with_bar(|b| b.control(PlayerCommand::Seek(u64::try_from(ms).unwrap_or(0))))
+    });
+    ui.on_bar_set_volume(|v| {
+        with_bar(|b| b.control(PlayerCommand::Volume(Percent::clamped(v.into()))))
+    });
     ui.on_bar_set_shuffle(|on| with_bar(|b| b.control(PlayerCommand::Shuffle(on))));
     ui.on_bar_set_loop(|mode| with_bar(|b| b.control(PlayerCommand::Repeat(repeat_from(&mode)))));
     redraw(ui);
@@ -379,7 +383,7 @@ mod tests {
             PlayerCommand::PlayPause,
             PlayerCommand::Next,
             PlayerCommand::Seek(5000),
-            PlayerCommand::Volume(40),
+            PlayerCommand::Volume(Percent::clamped(40)),
             PlayerCommand::Shuffle(true),
             PlayerCommand::Repeat(Repeat::Track),
         ];

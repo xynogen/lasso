@@ -187,8 +187,10 @@ pub(super) fn player_control(engine: &Engine, device: DeviceId, command: PlayerC
         PlayerCommand::Previous => request.action = Some(MprisAction::Previous),
         PlayerCommand::PlayPause => request.action = Some(MprisAction::PlayPause),
         PlayerCommand::Next => request.action = Some(MprisAction::Next),
-        PlayerCommand::Seek(ms) => request.set_position = Some(ms),
-        PlayerCommand::Volume(percent) => request.set_volume = Some(i64::from(percent.min(100))),
+        PlayerCommand::Seek(ms) => {
+            request.set_position = Some(i64::try_from(ms).unwrap_or(i64::MAX))
+        }
+        PlayerCommand::Volume(percent) => request.set_volume = Some(percent.get().into()),
         PlayerCommand::Shuffle(on) => request.set_shuffle = Some(on),
         PlayerCommand::Repeat(repeat) => request.set_loop_status = Some(repeat.into()),
     }
@@ -432,7 +434,11 @@ mod tests {
             (PlayerCommand::PlayPause, "action", json!("PlayPause")),
             (PlayerCommand::Next, "action", json!("Next")),
             (PlayerCommand::Seek(42), "SetPosition", json!(42)),
-            (PlayerCommand::Volume(120), "setVolume", json!(100)),
+            (
+                PlayerCommand::Volume(crate::platform::Percent::clamped(120)),
+                "setVolume",
+                json!(100),
+            ),
             (PlayerCommand::Shuffle(false), "setShuffle", json!(false)),
             (
                 PlayerCommand::Repeat(Repeat::All),

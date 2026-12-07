@@ -20,6 +20,8 @@ cargo build --locked --bin lasso
 if [ "$(uname -s)" = Linux ]; then
     timeout 30s env -u WAYLAND_DISPLAY LASSO_TEST_XVFB=1 xvfb-run -a \
         cargo test --locked --lib native_child_passes_toast_clicks_to_slint -- --ignored
+    timeout 30s env -u WAYLAND_DISPLAY LASSO_TEST_XVFB=1 xvfb-run -a \
+        cargo test --locked --lib clipboard_text_and_image_are_read_separately -- --ignored
 fi
 
 raw=$(mktemp)

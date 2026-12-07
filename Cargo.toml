@@ -31,7 +31,9 @@ notify-rust = "4.18.0"
 tempfile = "3.27.0"
 dirs = "6"
 serde_json = "1.0.150"
-arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
+# Already built for arboard; encodes a pasted clipboard image as PNG.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Already built for Slint; used for local SMS times.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # Cover art from iTunes (approved by the owner; see AGENTS.md). `rustls-no-provider`, because the
