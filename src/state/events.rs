@@ -53,8 +53,7 @@ impl AppState {
         self.storage = Some(super::Storage {
             device: device.to_owned(),
             trail,
-            loading: true,
-            ..Default::default()
+            listing: super::Listing::Loading,
         });
         Changed {
             storage: true,
@@ -252,16 +251,13 @@ impl AppState {
                     .as_mut()
                     .filter(|s| s.device == device.0 && (s.path() == path || path.is_empty()))
                 {
+                    // A late answer for a parent folder is dropped; an error always shows.
                     match entries {
                         Ok(entries) if open.path() == path => {
-                            open.entries = entries;
-                            open.loading = false;
+                            open.listing = super::Listing::Ready(entries);
                         }
                         Ok(_) => {}
-                        Err(error) => {
-                            open.error = error;
-                            open.loading = false;
-                        }
+                        Err(error) => open.listing = super::Listing::Failed(error),
                     }
                     changed.storage = true;
                 }
@@ -294,6 +290,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Listing;
     use kdeconnect_core::{
         device::{Device, DeviceId},
         plugins::notification::Notification,
@@ -524,23 +521,25 @@ mod tests {
             path: path.into(),
         };
         state.open_folder(PHONE, vec![place("/sdcard")]);
-        assert!(state.storage.as_ref().unwrap().loading);
+        assert_eq!(state.storage.as_ref().unwrap().listing, Listing::Loading);
 
         // A slow answer for a folder the user already left is dropped.
         state.apply(folder("/old", Ok(vec!["stale"])));
-        assert!(state.storage.as_ref().unwrap().entries.is_empty());
+        assert_eq!(state.storage.as_ref().unwrap().listing, Listing::Loading);
 
         state.apply(folder("/sdcard", Ok(vec!["DCIM"])));
-        let open = state.storage.as_ref().unwrap();
-        assert!(!open.loading);
-        assert_eq!(open.entries[0].name, "DCIM");
+        let Listing::Ready(entries) = &state.storage.as_ref().unwrap().listing else {
+            panic!("the folder is listed");
+        };
+        assert_eq!(entries[0].name, "DCIM");
 
         // The engine refusing (not connected, plugin off) comes with an empty path.
         state.open_folder(PHONE, vec![place("/sdcard"), place("/sdcard/DCIM")]);
         state.apply(folder("", Err("file access is off")));
-        let open = state.storage.as_ref().unwrap();
-        assert_eq!(open.error, "file access is off");
-        assert!(!open.loading);
+        assert_eq!(
+            state.storage.as_ref().unwrap().listing,
+            Listing::Failed("file access is off".into())
+        );
 
         // A disconnect closes the browser.
         let changed = state.apply(ConnectionEvent::Disconnected(DeviceId(PHONE.into())));

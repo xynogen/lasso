@@ -101,7 +101,8 @@ fn bind_phone_storage(ui: &MainWindow, engine: &Engine) {
         let trail = with_shared(|s| {
             let open = s.state.storage.as_ref()?;
             let name = open
-                .entries
+                .listing
+                .entries()
                 .iter()
                 .find(|e| e.path == path.as_str())
                 .map_or_else(|| path.to_string(), |e| e.name.clone());
@@ -319,7 +320,7 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
         let weak = weak.clone();
         let desktop = desktop.clone();
         std::thread::spawn(move || {
-            if let Err(err) = desktop.open_folder(&path) {
+            if let Err(err) = desktop.open_folder(std::path::Path::new(path.as_str())) {
                 let _ = weak.upgrade_in_event_loop(move |ui| ui.set_preview_feedback(err.into()));
             }
         });
@@ -338,7 +339,7 @@ fn bind_file_drop(ui: &MainWindow, engine: Engine) {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
-    let dropped = Rc::new(RefCell::new(Vec::<String>::new()));
+    let dropped = Rc::new(RefCell::new(Vec::<std::path::PathBuf>::new()));
     let flush = Rc::new(slint::Timer::default());
     let weak = ui.as_weak();
     ui.window().on_winit_window_event(move |_, event| {
@@ -355,12 +356,7 @@ fn bind_file_drop(ui: &MainWindow, engine: Engine) {
             WindowEvent::HoveredFileCancelled => ui.set_hovered_files(0),
             WindowEvent::DroppedFile(path) => {
                 ui.set_hovered_files(0);
-                match path.to_str() {
-                    Some(path) => dropped.borrow_mut().push(path.to_owned()),
-                    None => ui.set_preview_feedback(
-                        "Skipped a file because its name could not be read.".into(),
-                    ),
-                }
+                dropped.borrow_mut().push(path.clone());
                 let (dropped, weak, engine) = (dropped.clone(), weak.clone(), engine.clone());
                 flush.start(
                     slint::TimerMode::SingleShot,

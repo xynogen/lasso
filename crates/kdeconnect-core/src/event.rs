@@ -53,7 +53,7 @@ pub enum AppEvent {
     RejectPairing(DeviceId),
     Ping((DeviceId, String)),
     Unpair(DeviceId),
-    SendFiles((DeviceId, Vec<String>)),
+    SendFiles((DeviceId, Vec<std::path::PathBuf>)),
     /// Text copied on this computer: sent to every connected device that is paired and has
     /// the clipboard plugin on.
     ShareClipboard(String),

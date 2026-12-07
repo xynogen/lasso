@@ -26,14 +26,8 @@ pub(super) fn to_notification(n: &Notify, now_ms: i64) -> Option<Notification> {
     } else {
         n.app_name.as_str()
     };
-    // An app that updates a toast keeps its id, so the row is replaced instead of added.
-    let id = if n.replaces_id == 0 {
-        format!("pc-{}", n.serial)
-    } else {
-        format!("pc-{}", n.replaces_id)
-    };
     Some(Notification {
-        id: Some(id),
+        id: Some(format!("pc-{}", n.key)),
         title: Some(if n.summary.is_empty() {
             app.to_owned()
         } else {
@@ -61,11 +55,10 @@ pub(super) fn start(notices: &dyn Notices, publish: NotificationSink) {
 mod tests {
     use super::*;
 
-    fn call(app: &str, replaces: u32, summary: &str, body: &str) -> Notify {
+    fn call(app: &str, key: u32, summary: &str, body: &str) -> Notify {
         Notify {
             app_name: app.into(),
-            replaces_id: replaces,
-            serial: 7,
+            key,
             summary: summary.into(),
             body: body.into(),
         }
@@ -106,7 +99,7 @@ mod tests {
 
     #[test]
     fn a_call_becomes_a_clearable_row() {
-        let n = to_notification(&call("Firefox", 0, "Download done", "a.zip"), 1000);
+        let n = to_notification(&call("Firefox", 7, "Download done", "a.zip"), 1000);
         let n = n.unwrap_or_default();
         assert_eq!(n.id.as_deref(), Some("pc-7"));
         assert_eq!(n.title.as_deref(), Some("Download done"));

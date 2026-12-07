@@ -1,4 +1,5 @@
 use super::Engine;
+use crate::platform::Percent;
 use kdeconnect_core::{
     PacketType, ProtocolPacket,
     device::DeviceId,
@@ -90,12 +91,13 @@ fn get_mpris_players(name: Option<&str>) -> anyhow::Result<mpris::Player> {
     }
 }
 
+/// The player's volume as KDE Connect's 0..=100.
 fn player_volume(player: &mpris::Player) -> Option<i32> {
     player
         .get_volume()
         .ok()
         .filter(|v| v.is_finite())
-        .map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as i32)
+        .map(|v| Percent::from_level(v).get().into())
 }
 
 #[cfg(target_os = "linux")]
@@ -154,7 +156,7 @@ pub(super) fn handle_request(
             }
 
             if let Some(vol) = request.set_volume {
-                let _ = player.set_volume(vol.clamp(0, 100) as f64 / 100.0);
+                let _ = player.set_volume(Percent::clamped(vol).level());
                 // Reply with the actual level even if the player emits no signal.
                 if let Some(volume) = player_volume(&player) {
                     let packet = ProtocolPacket::from_body(
@@ -335,7 +337,7 @@ pub(super) fn monitor_mpris(core_tx: Engine, art: ArtUrls) -> CallSignal {
                                 // Push at once: the 2 s poll alone made the phone's slider
                                 // jump back while the user changed volume on this computer.
                                 Ok(mpris::Event::VolumeChanged(level)) if level.is_finite() => {
-                                    let volume = (level.clamp(0.0, 1.0) * 100.0).round() as i32;
+                                    let volume = i32::from(Percent::from_level(level).get());
                                     broadcast(ProtocolPacket::from_body(
                                         PacketType::Mpris,
                                         &PlayerVolume {
@@ -575,7 +577,7 @@ impl PhoneMprisPlayer {
     #[zbus(property)]
     async fn volume(&self) -> f64 {
         let state = self.player_state.read().await;
-        state.volume.unwrap_or(50) as f64 / 100.0
+        Percent::clamped(state.volume.unwrap_or(50).into()).level()
     }
 
     /// Required by MPRIS; playerctl refuses commands (volume too) without it.
@@ -587,11 +589,11 @@ impl PhoneMprisPlayer {
     /// MPRIS volume is 0.0-1.0; KDE Connect's `setVolume` is 0-100.
     #[zbus(property)]
     async fn set_volume(&self, volume: f64) {
-        let level = (volume.clamp(0.0, 1.0) * 100.0).round() as i32;
+        let level = Percent::from_level(volume);
         let player = self.player_state.read().await.player.clone();
         self.send_request(MprisRequest {
             player: Some(player),
-            set_volume: Some(i64::from(level)),
+            set_volume: Some(level.get().into()),
             ..Default::default()
         })
         .await;

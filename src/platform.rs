@@ -2,7 +2,10 @@
 //! `Notices`) are joined in one, `Os`. Each OS is one struct that implements it (`linux`,
 //! `windows`), and `native()` picks it. `live` and the UI see only `Os`.
 
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -13,16 +16,14 @@ mod windows;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::LASSO_TOAST_HINT;
 
-/// File dialog and file manager.
+/// File dialog and file manager. Errors are messages for the user.
 pub trait Desktop: Send + Sync {
     /// Native file dialog. Blocks; call off the UI thread. Empty when the user cancels.
-    fn pick_files(&self) -> Result<Vec<String>, String>;
+    fn pick_files(&self) -> Result<Vec<PathBuf>, String>;
     /// Show the folder that holds `path` in the file manager.
-    fn open_folder(&self, path: &str) -> Result<(), String>;
+    fn open_folder(&self, path: &Path) -> Result<(), String>;
     /// Open a saved file with a desktop application, off the UI thread.
-    fn open_file(&self, _: &std::path::Path) -> Result<(), String> {
-        Err("Opening files is not supported on this system.".into())
-    }
+    fn open_file(&self, path: &Path) -> Result<(), String>;
 }
 
 /// A track in a media player on this computer.
@@ -111,17 +112,17 @@ pub enum PlayerCommand {
 /// Media players on this computer. Players that mirror the phone must not be listed.
 pub trait Players: Send + Sync {
     fn list(&self) -> Vec<Track>;
-    fn control(&self, id: &str, command: PlayerCommand);
+    /// Fails with the reason when the player is gone or refuses the command.
+    fn control(&self, id: &str, command: PlayerCommand) -> Result<(), String>;
 }
 
 /// One notification from an app on this computer.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Notify {
     pub app_name: String,
-    /// Non-zero when the app updates an earlier notification.
-    pub replaces_id: u32,
-    /// Tells notifications of one app apart.
-    pub serial: u32,
+    /// Names this notification. An app that updates a notification sends the same key, so
+    /// the update replaces the row instead of adding one.
+    pub key: u32,
     pub summary: String,
     pub body: String,
 }
@@ -208,10 +209,13 @@ fn read_error(error: arboard::Error) {
 pub struct Unsupported;
 
 impl Desktop for Unsupported {
-    fn pick_files(&self) -> Result<Vec<String>, String> {
+    fn pick_files(&self) -> Result<Vec<PathBuf>, String> {
         Err("Not supported on this system.".into())
     }
-    fn open_folder(&self, _: &str) -> Result<(), String> {
+    fn open_folder(&self, _: &Path) -> Result<(), String> {
+        Err("Not supported on this system.".into())
+    }
+    fn open_file(&self, _: &Path) -> Result<(), String> {
         Err("Not supported on this system.".into())
     }
 }
@@ -220,7 +224,9 @@ impl Players for Unsupported {
     fn list(&self) -> Vec<Track> {
         Vec::new()
     }
-    fn control(&self, _: &str, _: PlayerCommand) {}
+    fn control(&self, _: &str, _: PlayerCommand) -> Result<(), String> {
+        Err("Not supported on this system.".into())
+    }
 }
 
 impl Notices for Unsupported {
@@ -256,7 +262,7 @@ mod tests {
         let os: Arc<dyn Os> = Arc::new(Unsupported);
         assert!(os.pick_files().is_err());
         assert!(os.list().is_empty());
-        os.control("x", PlayerCommand::Next);
+        assert!(os.control("x", PlayerCommand::Next).is_err());
         os.watch(Box::new(|_| false));
     }
 

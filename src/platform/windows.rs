@@ -237,7 +237,7 @@ impl Players for Windows {
         .unwrap_or_default()
     }
 
-    fn control(&self, id: &str, command: PlayerCommand) {
+    fn control(&self, id: &str, command: PlayerCommand) -> Result<(), String> {
         let result = with_sessions(|sessions| {
             if let PlayerCommand::Volume(percent) = command {
                 return set_browser_volume(id, percent);
@@ -283,9 +283,9 @@ impl Players for Windows {
             .join()
         });
         match result {
-            Ok(true) => {}
-            Ok(false) => tracing::debug!("Windows media control was not accepted for {id}"),
-            Err(e) => tracing::warn!("cannot control Windows media session {id}: {e}"),
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("{id} did not accept the command")),
+            Err(e) => Err(format!("cannot control {id}: {e}")),
         }
     }
 }
@@ -298,23 +298,23 @@ impl Notices for Windows {
 
 impl Desktop for Windows {
     /// Native Windows file dialog. Blocks; call off the UI thread.
-    fn pick_files(&self) -> Result<Vec<String>, String> {
+    fn pick_files(&self) -> Result<Vec<std::path::PathBuf>, String> {
         Ok(rfd::FileDialog::new()
             .set_title("Send files")
             .pick_files()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| p.into_os_string().into_string().ok())
-            .collect())
+            .unwrap_or_default())
     }
 
     /// Open Explorer with `path` selected.
-    fn open_folder(&self, path: &str) -> Result<(), String> {
-        if !std::path::Path::new(path).exists() {
-            return Err(format!("Cannot open {path}: file not found"));
+    fn open_folder(&self, path: &std::path::Path) -> Result<(), String> {
+        if !path.exists() {
+            return Err(format!("Cannot open {}: file not found", path.display()));
         }
+        // `/select,` and the path are one argument; an OsString keeps a non-UTF-8 name intact.
+        let mut select = std::ffi::OsString::from("/select,");
+        select.push(path);
         std::process::Command::new("explorer")
-            .arg(format!("/select,{path}"))
+            .arg(select)
             .spawn()
             .map(drop)
             .map_err(|e| format!("Cannot open the folder: {e}"))

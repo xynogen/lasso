@@ -27,7 +27,7 @@ fn run_portal<T>(task: impl std::future::Future<Output = Result<T, String>>) -> 
 
 impl Desktop for Linux {
     /// Native file dialog through the desktop portal.
-    fn pick_files(&self) -> Result<Vec<String>, String> {
+    fn pick_files(&self) -> Result<Vec<std::path::PathBuf>, String> {
         run_portal(async {
             let request = ashpd::desktop::file_chooser::SelectedFiles::open_file()
                 .title("Send files")
@@ -42,7 +42,6 @@ impl Desktop for Linux {
                     .uris()
                     .iter()
                     .filter_map(|u| state::file_uri_to_path(u.as_str()))
-                    .filter_map(|p| p.into_os_string().into_string().ok())
                     .collect()),
                 // Cancelled by the user.
                 Err(ashpd::Error::Response(_)) => Ok(Vec::new()),
@@ -52,8 +51,9 @@ impl Desktop for Linux {
     }
 
     /// Portal OpenURI.OpenDirectory.
-    fn open_folder(&self, path: &str) -> Result<(), String> {
-        let file = std::fs::File::open(path).map_err(|e| format!("Cannot open {path}: {e}"))?;
+    fn open_folder(&self, path: &std::path::Path) -> Result<(), String> {
+        let file = std::fs::File::open(path)
+            .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
         run_portal(async {
             ashpd::desktop::open_uri::OpenDirectoryRequest::default()
                 .send(&file)
@@ -141,10 +141,11 @@ impl Players for Linux {
             .collect()
     }
 
-    fn control(&self, id: &str, command: PlayerCommand) {
-        let Some(player) = all_players().into_iter().find(|p| p.bus_name() == id) else {
-            return;
-        };
+    fn control(&self, id: &str, command: PlayerCommand) -> Result<(), String> {
+        let player = all_players()
+            .into_iter()
+            .find(|p| p.bus_name() == id)
+            .ok_or_else(|| format!("{id} is no longer playing"))?;
         let result = match command {
             PlayerCommand::Previous => player.previous(),
             PlayerCommand::PlayPause => player.play_pause(),
@@ -169,9 +170,7 @@ impl Players for Linux {
                 }
             }
         };
-        if let Err(e) = result {
-            tracing::warn!("cannot control {}: {e}", player.identity());
-        }
+        result.map_err(|e| format!("cannot control {}: {e}", player.identity()))
     }
 }
 
@@ -186,6 +185,16 @@ type NotifyArgs = (
     HashMap<String, OwnedValue>,
     i32,
 );
+
+/// `replaces_id` 0 asks for a new notification, so the call's own D-Bus serial names it;
+/// otherwise the app updates the notification it names.
+fn notify_key(replaces_id: u32, serial: u32) -> u32 {
+    if replaces_id == 0 {
+        serial
+    } else {
+        replaces_id
+    }
+}
 
 /// Peek at `Notify` calls on the session bus (monitor mode). The desktop still shows them
 /// as usual; this only reads copies.
@@ -217,8 +226,7 @@ fn monitor(on_notify: &(dyn Fn(Notify) -> bool + Send)) -> zbus::Result<()> {
         }
         let notify = Notify {
             app_name: args.0,
-            replaces_id: args.1,
-            serial: header.primary().serial_num().get(),
+            key: notify_key(args.1, header.primary().serial_num().get()),
             summary: args.3,
             body: args.4,
         };
@@ -250,5 +258,11 @@ mod tests {
             "org.mpris.MediaPlayer2.KDEConnect_p_Spotify"
         ));
         assert!(!is_phone_player("org.mpris.MediaPlayer2.mpv"));
+    }
+
+    #[test]
+    fn an_update_keeps_the_key_of_the_notification_it_replaces() {
+        assert_eq!(notify_key(0, 7), 7);
+        assert_eq!(notify_key(3, 7), 3);
     }
 }

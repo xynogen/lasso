@@ -553,75 +553,62 @@ impl KdeConnectCore {
 
                 // One gate check for all files: every packet below is a ShareRequest.
                 let probe = ProtocolPacket::empty(PacketType::ShareRequest);
-                let cleared = self.clear_payload(&device_id, probe);
-                if let Ok((_, sender)) = cleared {
-                    let pkts = match ShareRequest::share_files(files_list).await {
-                        Ok(pkts) => pkts,
-                        Err(error) => {
-                            tracing::warn!("Could not prepare shared files: {error}");
-                            return;
-                        }
-                    };
-                    for (pkt_body, path) in pkts {
-                        let ShareRequest::File(ref request) = pkt_body else {
-                            continue;
-                        };
-                        let file = match DeviceFile::open(&path).await {
-                            Ok(file) => file,
-                            Err(error) => {
-                                FileTransfer::new(
-                                    &device_id.0,
-                                    &request.filename,
-                                    TransferDirection::Upload,
-                                    0,
-                                    None,
-                                    self.conn_tx.clone(),
-                                    &self.plugin_registry.transfers,
-                                )
-                                .finish(&Err::<(), _>(error));
-                                continue;
-                            }
-                        };
-                        let mut progress = FileTransfer::new(
-                            &device_id.0,
-                            &request.filename,
-                            TransferDirection::Upload,
-                            file.size,
-                            None,
-                            self.conn_tx.clone(),
-                            &self.plugin_registry.transfers,
-                        );
-                        progress.set_path(std::path::Path::new(&path));
-                        let packet = ProtocolPacket::from_body(PacketType::ShareRequest, &pkt_body);
-                        let Ok((packet, _)) = self.clear_payload(&device_id, packet) else {
-                            continue;
-                        };
-                        self.plugin_registry
-                            .send_payload(packet, &sender, file.buf, file.size, Some(progress))
-                            .await;
-                    }
-
-                    debug!("file transfer tasks spawned.");
-                } else {
-                    for path in files_list {
-                        let filename = std::path::Path::new(&path)
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .unwrap_or(&path);
+                let sender = self.clear_payload(&device_id, probe).ok().map(|(_, s)| s);
+                for path in files_list {
+                    // Every file the user picked shows up in Transfers: sent, or failed with why.
+                    let name = path.file_name().map_or_else(
+                        || path.to_string_lossy().into_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    let fail = |error: anyhow::Error| {
                         FileTransfer::new(
                             &device_id.0,
-                            filename,
+                            &name,
                             TransferDirection::Upload,
                             0,
                             None,
                             self.conn_tx.clone(),
                             &self.plugin_registry.transfers,
                         )
-                        .finish(&Err::<(), _>(anyhow::anyhow!(
-                            "Device is offline or unpaired"
-                        )));
-                    }
+                        .finish(&Err::<(), _>(error));
+                    };
+                    let Some(sender) = &sender else {
+                        fail(anyhow::anyhow!("Device is offline or unpaired"));
+                        continue;
+                    };
+                    let request = match ShareRequest::share_file(&path) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            fail(error);
+                            continue;
+                        }
+                    };
+                    let file = match DeviceFile::open(&path).await {
+                        Ok(file) => file,
+                        Err(error) => {
+                            fail(error);
+                            continue;
+                        }
+                    };
+                    let mut progress = FileTransfer::new(
+                        &device_id.0,
+                        &name,
+                        TransferDirection::Upload,
+                        file.size,
+                        None,
+                        self.conn_tx.clone(),
+                        &self.plugin_registry.transfers,
+                    );
+                    progress.set_path(&path);
+                    let packet = ProtocolPacket::from_body(PacketType::ShareRequest, &request);
+                    let Ok((packet, _)) = self.clear_payload(&device_id, packet) else {
+                        continue;
+                    };
+                    self.plugin_registry
+                        .send_payload(packet, sender, file.buf, file.size, Some(progress))
+                        .await;
                 }
+                debug!("file transfer tasks spawned.");
             }
             AppEvent::ShareClipboard(content) => {
                 let packet = ProtocolPacket::from_body(

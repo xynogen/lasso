@@ -1,9 +1,12 @@
+use std::path::PathBuf;
+
 use kdeconnect_core::{
     device::DeviceId,
     plugins::mpris::{MprisLoopStatus, MprisPlayer},
 };
 
 use super::{AppState, now_ms};
+use crate::platform::Percent;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Media {
@@ -12,38 +15,50 @@ pub struct Media {
     pub artist: String,
     pub album: String,
     pub playing: bool,
-    pub can_seek: bool,
-    pub position_ms: i64,
+    /// The phone accepts a seek. Use `can_seek()`, which also needs a known length.
+    pub seekable: bool,
+    pub position_ms: u64,
     /// `now_ms()` when the phone reported `position_ms`.
     pub position_at_ms: i64,
-    pub length_ms: i64,
-    pub volume: Option<i32>,
+    /// `None` when the phone does not say.
+    pub length_ms: Option<u64>,
+    pub volume: Option<Percent>,
     /// `None` when the player does not report shuffle.
     pub shuffle: Option<bool>,
     /// `None` when the player does not report repeat.
     pub loop_status: Option<MprisLoopStatus>,
-    /// The phone's name for the track art (`albumArtUrl`); empty when it has none.
-    pub art_url: String,
-    /// Local copy of that art; empty until the download finishes.
-    pub art_path: String,
+    /// The phone's name for the track art (`albumArtUrl`).
+    pub art_url: Option<String>,
+    /// Local copy of that art, once the download finishes.
+    pub art_path: Option<PathBuf>,
 }
 
 impl Media {
     /// Position at `now`: the phone reports it only on changes, so add the
     /// time played since then.
-    pub fn position_at(&self, now: i64) -> i64 {
+    pub fn position_at(&self, now: i64) -> u64 {
         let played = if self.playing {
-            (now - self.position_at_ms).max(0)
+            u64::try_from(now - self.position_at_ms).unwrap_or(0)
         } else {
             0
         };
-        let position = self.position_ms + played;
-        if self.length_ms > 0 {
-            position.min(self.length_ms)
-        } else {
-            position
-        }
+        let position = self.position_ms.saturating_add(played);
+        self.length_ms
+            .map_or(position, |length| position.min(length))
     }
+
+    pub fn can_seek(&self) -> bool {
+        self.seekable && self.length_ms.is_some()
+    }
+}
+
+/// Shorter tracks (notification sounds, voice clips) do not take over the media bar.
+const MIN_MEDIA_MS: u64 = 5_000;
+
+/// A track worth showing in the media bar: it has a title and is not a short clip.
+/// An unknown length counts as long enough, as for a live stream.
+pub fn shows_in_bar(title: &str, length_ms: Option<u64>) -> bool {
+    !title.is_empty() && length_ms.is_none_or(|ms| ms >= MIN_MEDIA_MS)
 }
 
 pub(crate) fn media_cache_dir() -> std::path::PathBuf {
@@ -71,7 +86,7 @@ impl AppState {
         player: MprisPlayer,
         cached_art: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) {
-        let volume = player.volume.map(|value| value.clamp(0, 100));
+        let volume = player.volume.map(|value| Percent::clamped(value.into()));
         if volume.is_some()
             && player.title.is_none()
             && player.pos.is_none()
@@ -97,18 +112,24 @@ impl AppState {
         media.artist = player.artist.unwrap_or_default();
         media.album = player.album.unwrap_or_default();
         media.playing = player.is_playing.unwrap_or(false);
-        media.can_seek = player.can_seek.unwrap_or(false);
-        media.position_ms = player.pos.map_or(0, i64::from);
+        media.seekable = player.can_seek.unwrap_or(false);
+        media.position_ms = player
+            .pos
+            .and_then(|ms| u64::try_from(ms).ok())
+            .unwrap_or(0);
         media.position_at_ms = now_ms();
-        media.length_ms = player.length.map_or(0, i64::from);
+        media.length_ms = player
+            .length
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|&ms| ms > 0);
         media.volume = volume.or(media.volume);
         media.shuffle = player.shuffle.or(media.shuffle);
         media.loop_status = player.loop_status.or(media.loop_status);
         if let Some(url) = player.album_art_url
-            && url != media.art_url
+            && media.art_url.as_ref() != Some(&url)
         {
-            media.art_path = cached_art(&id.0, &media.player, &url).unwrap_or_default();
-            media.art_url = url;
+            media.art_path = cached_art(&id.0, &media.player, &url).map(PathBuf::from);
+            media.art_url = Some(url);
         }
     }
 
@@ -120,14 +141,14 @@ impl AppState {
     ) -> bool {
         if let Some(media) = self.media.get_mut(&id.0)
             && media.player == player
-            && !media.art_url.is_empty()
+            && let Some(art_url) = &media.art_url
             // A slow download for a track already skipped must not win.
             && album_art_url.ends_with(&format!(
                 "_{}.art",
-                kdeconnect_core::plugins::mpris::album_art_key(&media.art_url)
+                kdeconnect_core::plugins::mpris::album_art_key(art_url)
             ))
         {
-            media.art_path = album_art_url;
+            media.art_path = Some(album_art_url.into());
             return true;
         }
         false
@@ -162,11 +183,11 @@ mod tests {
             |_, _, _| Some("cover.png".into()),
         );
         let mut expected = state.media[PHONE].clone();
-        assert_eq!(expected.volume, Some(65));
+        assert_eq!(expected.volume, Some(Percent::clamped(65)));
         state.update_player(id.clone(), volume("Other", 90));
         assert_eq!(state.media[PHONE], expected);
         state.update_player(id, volume("Music", 0));
-        expected.volume = Some(0);
+        expected.volume = Some(Percent::clamped(0));
         assert_eq!(state.media[PHONE], expected);
     }
 
@@ -186,9 +207,9 @@ mod tests {
         let mut state = AppState::default();
 
         state.update_player_with_cache(DeviceId(PHONE.into()), track(ART), cached);
-        assert_eq!(state.media[PHONE].art_path, "cached-art.png");
+        assert_eq!(state.media[PHONE].art_path, Some("cached-art.png".into()));
         state.update_player_with_cache(DeviceId(PHONE.into()), track("content://art/two"), cached);
-        assert!(state.media[PHONE].art_path.is_empty());
+        assert_eq!(state.media[PHONE].art_path, None);
     }
 
     #[test]
@@ -197,7 +218,7 @@ mod tests {
             playing: true,
             position_ms: 10_000,
             position_at_ms: 1_000,
-            length_ms: 60_000,
+            length_ms: Some(60_000),
             ..Default::default()
         };
         assert_eq!(media.position_at(4_500), 13_500);

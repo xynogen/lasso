@@ -29,9 +29,7 @@ fn pick(tracks: &[Track]) -> Option<usize> {
     tracks
         .iter()
         .enumerate()
-        .filter(|(_, t)| {
-            !t.title.is_empty() && t.length_ms.is_none_or(|ms| ms >= super::bar::MIN_MEDIA_MS)
-        })
+        .filter(|(_, t)| crate::state::shows_in_bar(&t.title, t.length_ms))
         .min_by_key(|(_, t)| !t.playing)
         .map(|(i, _)| i)
 }
@@ -172,7 +170,11 @@ impl MediaSource for ComputerSource {
             return;
         };
         let players = self.players.clone();
-        std::thread::spawn(move || players.control(&id, command));
+        std::thread::spawn(move || {
+            if let Err(error) = players.control(&id, command) {
+                tracing::warn!("{error}");
+            }
+        });
     }
 
     fn now(&self, _: &Context) -> Option<Now> {
@@ -339,10 +341,11 @@ mod tests {
         fn list(&self) -> Vec<Track> {
             vec![t("mpv", "A", true)]
         }
-        fn control(&self, id: &str, command: PlayerCommand) {
+        fn control(&self, id: &str, command: PlayerCommand) -> Result<(), String> {
             if let Ok(mut sent) = self.0.lock() {
                 sent.push((id.into(), command));
             }
+            Ok(())
         }
     }
 
@@ -350,7 +353,7 @@ mod tests {
     fn the_fake_os_lists_and_controls_players() {
         let os = FakePlayers(StdMutex::default());
         assert_eq!(pick(&os.list()), Some(0));
-        os.control("mpv", PlayerCommand::Seek(5000));
+        assert_eq!(os.control("mpv", PlayerCommand::Seek(5000)), Ok(()));
         assert_eq!(
             os.0.lock().map(|s| s.clone()).unwrap_or_default(),
             [("mpv".to_string(), PlayerCommand::Seek(5000))]

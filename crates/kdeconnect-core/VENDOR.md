@@ -263,6 +263,10 @@ Engine rework (see `.pi/plans/engine-rework.md`):
   bytes (`&id[..8]`); a non-ASCII ID from the network panicked the task.
 - Removed unused `ron`, the `once_cell` dependency (std `LazyLock`), and leftover
   COSMIC text and comments.
+- `AppEvent::SendFiles` takes `PathBuf`s, and `ShareRequest::share_file` makes one request
+  per file. Before, `share_files` silently skipped a missing file or a name that is not
+  UTF-8. Now every picked file ends as a transfer: sent, or failed with the reason
+  (`a_shared_file_needs_a_utf8_name_and_is_never_dropped_silently`).
 
 Robustness: no `unwrap`/`expect` outside tests; a busy UDP port is an error
 instead of `process::exit`; `StateUpdated` carries the device ID.

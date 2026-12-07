@@ -91,8 +91,14 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
         .collect();
     let at_roots = open.trail.is_empty();
     let now = state::now_ms();
+    let (loading, error) = match &open.listing {
+        state::Listing::Loading => (true, ""),
+        state::Listing::Ready(_) => (false, ""),
+        state::Listing::Failed(error) => (false, error.as_str()),
+    };
     let files: Vec<PhoneFile> = open
-        .entries
+        .listing
+        .entries()
         .iter()
         .filter(|e| !e.name.starts_with('.'))
         .map(|e| {
@@ -137,8 +143,8 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
     PhoneFolder {
         open: true,
         crumbs: ModelRc::new(VecModel::from(crumbs)),
-        loading: open.loading,
-        error: open.error.as_str().into(),
+        loading,
+        error: error.into(),
         files: ModelRc::new(VecModel::from(files)),
     }
 }

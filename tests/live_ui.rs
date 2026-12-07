@@ -235,13 +235,13 @@ fn phone_browser_matches_downloads_by_device_and_path() -> TestResult {
     let ui = headless_window()?;
     let mut state = phone_state();
     state.open_folder("p", Vec::new());
-    state.storage.as_mut().unwrap().entries = vec![Entry {
+    state.storage.as_mut().unwrap().listing = lasso::state::Listing::Ready(vec![Entry {
         name: "photo.jpg".into(),
         path: "/DCIM/photo.jpg".into(),
         is_dir: false,
         size: 10,
         modified: None,
-    }];
+    }]);
     live::refresh(&ui, &state, &Changed::all());
     let row = || ui.get_phone_folder().files.row_data(0).unwrap();
     for (id, device, source, local, expected) in [
@@ -505,10 +505,13 @@ fn notifications_group_keep_open_groups_and_use_live_icons() -> TestResult {
 struct NoPlayers;
 
 impl Desktop for NoPlayers {
-    fn pick_files(&self) -> Result<Vec<String>, String> {
+    fn pick_files(&self) -> Result<Vec<std::path::PathBuf>, String> {
         Ok(Vec::new())
     }
-    fn open_folder(&self, _: &str) -> Result<(), String> {
+    fn open_folder(&self, _: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn open_file(&self, _: &std::path::Path) -> Result<(), String> {
         Ok(())
     }
 }
@@ -517,7 +520,9 @@ impl Players for NoPlayers {
     fn list(&self) -> Vec<Track> {
         Vec::new()
     }
-    fn control(&self, _: &str, _: PlayerCommand) {}
+    fn control(&self, _: &str, _: PlayerCommand) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl Notices for NoPlayers {

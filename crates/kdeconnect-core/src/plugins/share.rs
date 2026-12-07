@@ -1,7 +1,6 @@
-use std::{
-    path::{Path, PathBuf},
-    str::FromStr,
-};
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -24,39 +23,18 @@ pub enum ShareRequest {
 }
 
 impl ShareRequest {
-    pub async fn share_files(content: Vec<String>) -> anyhow::Result<Vec<(Self, String)>> {
-        if content.is_empty() {
-            return Ok(vec![]);
-        }
-
-        let mut requests = Vec::with_capacity(content.len());
-
-        for file in content.iter() {
-            let pathbuf = PathBuf::from_str(file)?;
-
-            if !pathbuf.exists() {
-                continue;
-            }
-
-            let (Some(filename), Some(path)) = (
-                pathbuf.file_name().and_then(|n| n.to_str()),
-                pathbuf.to_str(),
-            ) else {
-                tracing::warn!("[share] skipping non-UTF-8 path {}", pathbuf.display());
-                continue;
-            };
-            let filename = filename.to_owned();
-            let path = path.to_owned();
-
-            let body = ShareRequestFile {
-                filename,
-                open: Some(false),
-            };
-
-            requests.push((Self::File(body), path));
-        }
-
-        Ok(requests)
+    /// One request per file. The phone needs the name as UTF-8, so a name that is not
+    /// fails here instead of being dropped; the caller reports it like any failed transfer.
+    pub fn share_file(path: &Path) -> anyhow::Result<Self> {
+        let filename = path
+            .file_name()
+            .context("not a file")?
+            .to_str()
+            .context("the file name is not valid UTF-8")?;
+        Ok(Self::File(ShareRequestFile {
+            filename: filename.to_owned(),
+            open: Some(false),
+        }))
     }
 
     pub async fn receive_share(
@@ -204,6 +182,23 @@ pub(crate) fn persist_received(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn a_shared_file_needs_a_utf8_name_and_is_never_dropped_silently() {
+        let ShareRequest::File(request) =
+            ShareRequest::share_file(Path::new("/tmp/photo.jpg")).unwrap()
+        else {
+            panic!("a file share");
+        };
+        assert_eq!(request.filename, "photo.jpg");
+        assert!(ShareRequest::share_file(Path::new("/")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9.jpg");
+            assert!(ShareRequest::share_file(Path::new(name)).is_err());
+        }
+    }
 
     #[test]
     fn received_files_reject_paths_and_keep_existing_files() {

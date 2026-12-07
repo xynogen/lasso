@@ -9,8 +9,8 @@ mod messages;
 
 pub use devices::DeviceView;
 pub use format::{file_uri_to_path, human_size, now_ms, parse_address, relative_time};
-pub use media::Media;
 pub(crate) use media::media_cache_dir;
+pub use media::{Media, shows_in_bar};
 pub use messages::{History, HistoryAction, HistoryRequest, SMS_INBOX, SMS_PAGE, phone_key};
 
 use std::collections::{BTreeMap, HashMap};
@@ -64,15 +64,31 @@ pub struct Changed {
 }
 
 /// One device's phone storage, as the Files page shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Storage {
     pub device: String,
     /// Folders entered from the storage roots; the last is on screen. Empty at the roots.
     pub trail: Vec<Place>,
-    pub entries: Vec<kdeconnect_core::plugins::sftp::Entry>,
-    /// Waiting for the phone; the first folder also waits for its server to start.
-    pub loading: bool,
-    pub error: String,
+    pub listing: Listing,
+}
+
+/// The folder on screen: waiting for the phone, its entries, or why it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listing {
+    /// The first folder also waits for the phone's server to start.
+    Loading,
+    Ready(Vec<kdeconnect_core::plugins::sftp::Entry>),
+    Failed(String),
+}
+
+impl Listing {
+    /// The entries on screen; none while loading or after a failure.
+    pub fn entries(&self) -> &[kdeconnect_core::plugins::sftp::Entry] {
+        match self {
+            Self::Ready(entries) => entries,
+            Self::Loading | Self::Failed(_) => &[],
+        }
+    }
 }
 
 /// A phone folder: its shown name and its path.

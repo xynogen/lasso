@@ -7,7 +7,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
     sync::Arc,
 };
 
@@ -26,8 +25,6 @@ use super::{
     callbacks::player_control,
     selected_id, with_shared,
 };
-
-pub(super) const MIN_MEDIA_MS: u64 = 5_000;
 
 #[derive(Default)]
 pub(super) struct Now {
@@ -244,11 +241,14 @@ impl MediaSource for PhoneSource {
         if !cx.state.devices.get(id)?.connected {
             return None;
         }
-        let m = cx.state.media.get(id).filter(|m| {
-            !m.title.is_empty() && (m.length_ms == 0 || m.length_ms >= MIN_MEDIA_MS as i64)
-        })?;
-        let own = (!m.art_path.is_empty()).then(|| PathBuf::from(&m.art_path));
-        let (art, tint) = self.image.of(own, &self.covers, &m.artist, &m.title);
+        let m = cx
+            .state
+            .media
+            .get(id)
+            .filter(|m| state::shows_in_bar(&m.title, m.length_ms))?;
+        let (art, tint) = self
+            .image
+            .of(m.art_path.clone(), &self.covers, &m.artist, &m.title);
         let subtitle = [m.artist.as_str(), m.album.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -261,11 +261,11 @@ impl MediaSource for PhoneSource {
             on_phone: true,
             art,
             tint,
-            length_ms: m.length_ms as f32,
+            length_ms: m.length_ms.unwrap_or(0) as f32,
             // The phone reports the position only on changes, so add the time played since.
             position_ms: m.position_at(state::now_ms()) as f32,
-            can_seek: m.can_seek && m.length_ms > 0,
-            volume: m.volume.map(|value| value as f32),
+            can_seek: m.can_seek(),
+            volume: m.volume.map(|v| f32::from(v.get())),
             // The stock Android app reports neither, so the buttons stay hidden for it.
             shuffle: m.shuffle,
             repeat: m.loop_status.map(Repeat::from),
