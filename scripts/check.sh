@@ -23,7 +23,7 @@ if [ "$(uname -s)" = Linux ]; then
     timeout 30s env -u WAYLAND_DISPLAY LASSO_TEST_XVFB=1 xvfb-run -a \
         cargo test --locked --lib clipboard_text_and_image_are_read_separately -- --ignored
     timeout 30s env -u WAYLAND_DISPLAY LASSO_TEST_XVFB=1 xvfb-run -a \
-        cargo test --locked --lib pasted_image_reaches_the_file_input_or_reports_why_not -- --ignored
+        cargo test --locked --lib pasted_and_dropped_files_reach_the_right_file_input -- --ignored
 fi
 
 raw=$(mktemp)

@@ -354,12 +354,15 @@ pub(super) fn saved_download(t: &crate::state::TransferEntry) -> bool {
     t.source.is_download() && t.state == TransferState::Completed && t.path.is_some()
 }
 
-/// Files dragged from the desktop onto the Files page: count them while they hover, send
-/// them on drop. winit reports one event per file, so a drop is sent once its events stop.
+/// Files dragged from the desktop onto the Files page are sent to the phone; files dropped on
+/// the WhatsApp page go to the open chat. winit reports one event per file, so a drop is sent
+/// once its events stop.
 fn bind_file_drop(ui: &MainWindow, engine: Engine) {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
+    const FILES_PAGE: i32 = 2;
+    const WHATSAPP_PAGE: i32 = 4;
     let dropped = Rc::new(RefCell::new(Vec::<std::path::PathBuf>::new()));
     let flush = Rc::new(slint::Timer::default());
     let weak = ui.as_weak();
@@ -367,13 +370,15 @@ fn bind_file_drop(ui: &MainWindow, engine: Engine) {
         let Some(ui) = weak.upgrade() else {
             return EventResult::Propagate;
         };
-        // Only the Files page takes drops, so a file let go on another page is not sent by mistake.
-        const FILES_PAGE: i32 = 2;
-        if ui.get_selected_section() != FILES_PAGE {
+        // Other pages take no drops, so a file let go there is not sent by mistake.
+        let page = ui.get_selected_section();
+        if page != FILES_PAGE && !(cfg!(target_os = "linux") && page == WHATSAPP_PAGE) {
             return EventResult::Propagate;
         }
         match event {
-            WindowEvent::HoveredFile(_) => ui.set_hovered_files(ui.get_hovered_files() + 1),
+            WindowEvent::HoveredFile(_) if page == FILES_PAGE => {
+                ui.set_hovered_files(ui.get_hovered_files() + 1)
+            }
             WindowEvent::HoveredFileCancelled => ui.set_hovered_files(0),
             WindowEvent::DroppedFile(path) => {
                 ui.set_hovered_files(0);
@@ -384,12 +389,22 @@ fn bind_file_drop(ui: &MainWindow, engine: Engine) {
                     Duration::from_millis(50),
                     move || {
                         let files = std::mem::take(&mut *dropped.borrow_mut());
-                        let device = weak.upgrade().and_then(|ui| selected_id(&ui));
-                        match device {
-                            Some(device) if !files.is_empty() => {
-                                send(&engine, AppEvent::SendFiles((device, files)))
+                        let Some(ui) = weak.upgrade() else { return };
+                        if files.is_empty() {
+                            return;
+                        }
+                        #[cfg(target_os = "linux")]
+                        if page == WHATSAPP_PAGE {
+                            if let Err(error) = super::web_chat::send_files(files) {
+                                ui.set_web_download_ready(false);
+                                ui.set_web_download_status(
+                                    format!("Could not attach: {error}").into(),
+                                );
                             }
-                            _ => {}
+                            return;
+                        }
+                        if let Some(device) = selected_id(&ui) {
+                            send(&engine, AppEvent::SendFiles((device, files)))
                         }
                     },
                 );

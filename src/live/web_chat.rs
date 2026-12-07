@@ -98,6 +98,14 @@ impl Panel {
     }
 }
 
+/// What Lasso tells the worker.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum ToWorker {
+    Layout(Panel),
+    /// Files dropped on the tab, for the page's own file input.
+    Attach(Vec<PathBuf>),
+}
+
 /// What the worker tells Lasso.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum WorkerEvent {
@@ -204,7 +212,7 @@ impl X11 {
 
 struct Browser {
     child: Child,
-    layout: Option<SyncSender<Panel>>,
+    layout: Option<SyncSender<ToWorker>>,
     sent: Option<Panel>,
     /// The worker's X11 window, 0 until it reports it.
     window: Arc<AtomicU32>,
@@ -240,6 +248,32 @@ impl Drop for Browser {
     }
 }
 
+thread_local! {
+    /// The WhatsApp worker, for files dropped on its tab. UI thread only.
+    static DROP_TARGET: RefCell<Option<Rc<RefCell<Option<Browser>>>>> = const { RefCell::new(None) };
+}
+
+/// Send files dropped on the WhatsApp tab to the page on screen.
+pub(super) fn send_files(files: Vec<PathBuf>) -> anyhow::Result<()> {
+    DROP_TARGET.with(|target| {
+        let target = target.borrow();
+        let mut browser = target
+            .as_ref()
+            .context("WhatsApp is not running")?
+            .borrow_mut();
+        let browser = browser
+            .as_mut()
+            .filter(|browser| browser.parent.is_some())
+            .context("WhatsApp is not open")?;
+        browser
+            .layout
+            .as_ref()
+            .context("web chat worker stopped")?
+            .try_send(ToWorker::Attach(files))
+            .map_err(|_| anyhow::anyhow!("WhatsApp is busy; drop the files again"))
+    })
+}
+
 pub(super) fn bind_web_chats(ui: &MainWindow, publish: super::NotificationSink) -> Vec<Timer> {
     let chats = CHATS;
     for chat in chats {
@@ -265,6 +299,8 @@ pub(super) fn bind_web_chats(ui: &MainWindow, publish: super::NotificationSink) 
             bind_chat(ui, chat, browser, x11.clone(), publish.clone())
         })
         .collect();
+    // CHATS holds only WhatsApp.
+    DROP_TARGET.with(|target| *target.borrow_mut() = browsers.first().cloned());
     let close_ui = ui.as_weak();
     ui.window().on_close_requested(move || {
         // Park every child before Slint destroys its X11 window; notices still reach Home.
@@ -402,7 +438,7 @@ fn bind_chat(
                     .layout
                     .as_ref()
                     .context("web chat worker stopped")?
-                    .try_send(panel)
+                    .try_send(ToWorker::Layout(panel))
                 {
                     Ok(()) => browser.sent = Some(panel),
                     Err(TrySendError::Full(_)) => (), // retry only the latest layout
@@ -442,7 +478,7 @@ fn parent_window(ui: &MainWindow) -> anyhow::Result<u32> {
 }
 
 fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyhow::Result<Browser> {
-    let (layout, commands) = sync_channel(1);
+    let (layout, commands) = sync_channel(4);
     let mut child = Command::new(std::env::current_exe()?)
         .arg(site.worker_arg)
         .stdin(Stdio::piped())

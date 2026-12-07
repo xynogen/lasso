@@ -31,7 +31,8 @@ use x11rb::{
 };
 
 use super::{
-    CHATS, Panel, Site, WorkerEvent, downloads, lock_profile, profile_path, read_frame, write_frame,
+    CHATS, Site, ToWorker, WorkerEvent, downloads, lock_profile, profile_path, read_frame,
+    write_frame,
 };
 
 pub fn run_web_chat_worker(arg: &std::ffi::OsStr) -> anyhow::Result<bool> {
@@ -70,12 +71,17 @@ fn worker(site: Site) -> anyhow::Result<()> {
     let id = u32::try_from(native.xid())?;
     write_frame(&mut *events.borrow_mut(), &WorkerEvent::Window(id))?;
     let (send, mut layouts) = tokio::sync::watch::channel(None);
+    let (attach, mut attachments) = tokio::sync::mpsc::unbounded_channel();
     std::thread::Builder::new()
         .name("web-chat-parent".into())
         .spawn(move || {
             let mut input = io::stdin().lock();
-            while let Ok(Some(panel)) = read_frame::<Panel>(&mut input) {
-                if send.send(Some(panel)).is_err() {
+            while let Ok(Some(message)) = read_frame::<ToWorker>(&mut input) {
+                let sent = match message {
+                    ToWorker::Layout(panel) => send.send(Some(panel)).is_ok(),
+                    ToWorker::Attach(files) => attach.send(files).is_ok(),
+                };
+                if !sent {
                     break;
                 }
             }
@@ -85,7 +91,16 @@ fn worker(site: Site) -> anyhow::Result<()> {
         let mut size = PRELOAD_SIZE;
         let mut placed = None;
         let mut reloads = 0;
-        while layouts.changed().await.is_ok() {
+        loop {
+            tokio::select! {
+                changed = layouts.changed() => if changed.is_err() { break },
+                Some(files) = attachments.recv() => {
+                    if let Some(web) = &web {
+                        attach_files(&web.webview(), &files);
+                    }
+                    continue;
+                }
+            }
             let Some(panel) = *layouts.borrow_and_update() else {
                 continue;
             };
@@ -435,16 +450,93 @@ fn paste_image(view: &webkit2gtk::WebView) -> bool {
 }
 
 fn paste_script(png_base64: &str) -> String {
+    let file =
+        serde_json::json!([{ "name": "image.png", "type": "image/png", "data": png_base64 }]);
+    attach_script(&file.to_string())
+}
+
+// ponytail: files travel to the page as base64 in one script; past this size use a custom URI scheme.
+const MAX_DROP_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Files dropped on the tab go to the page's file input, the way paste sends an image.
+fn attach_files(view: &webkit2gtk::WebView, paths: &[std::path::PathBuf]) {
+    let files = match drop_payload(paths) {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!(%error, "could not attach the dropped files");
+            return;
+        }
+    };
+    view.evaluate_javascript(
+        &attach_script(&files),
+        None,
+        None,
+        None::<&gtk::gio::Cancellable>,
+        |result| {
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not attach the dropped files to the web chat");
+            }
+        },
+    );
+}
+
+/// A JSON array of `{name, type, data}` with base64 contents, within `MAX_DROP_BYTES`.
+fn drop_payload(paths: &[std::path::PathBuf]) -> anyhow::Result<String> {
+    let mut total = 0;
+    let mut files = Vec::new();
+    for path in paths {
+        let meta =
+            std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+        ensure!(meta.is_file(), "{} is not a file", path.display());
+        total += meta.len();
+        ensure!(
+            total <= MAX_DROP_BYTES,
+            "dropped files are larger than 64 MB"
+        );
+        let (content_type, _) = gtk::gio::content_type_guess(Some(path), None);
+        let mime = gtk::gio::content_type_get_mime_type(&content_type).map_or_else(
+            || "application/octet-stream".to_owned(),
+            |mime| mime.to_string(),
+        );
+        files.push(serde_json::json!({
+            "name": path.file_name().map_or_else(|| "file".into(), |name| name.to_string_lossy()),
+            "type": mime,
+            "data": gtk::glib::base64_encode(&std::fs::read(path)?).as_str(),
+        }));
+    }
+    ensure!(!files.is_empty(), "no files were dropped");
+    Ok(serde_json::Value::from(files).to_string())
+}
+
+/// Hand files to the page's own file input: photos and videos to the media input, the
+/// rest to the document input. WhatsApp builds the document input only when its attach menu
+/// opens, so without one the files are dropped on the open chat instead.
+fn attach_script(files_json: &str) -> String {
     format!(
-        r#"(() => {{
-  const bytes = Uint8Array.from(atob("{png_base64}"), (c) => c.charCodeAt(0));
-  const input = [...document.querySelectorAll("input[type=file]")].find((input) => !input.accept || input.accept.includes("image"));
-  if (!input) throw new Error("no image input on the page; open a chat first");
+        r##"(() => {{
+  const files = {files_json}.map((f) => new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name, {{ type: f.type }}));
+  const media = files.every((f) => f.type.startsWith("image/") || f.type.startsWith("video/"));
+  const inputs = [...document.querySelectorAll("input[type=file]")];
+  const input = media
+    ? inputs.find((i) => !i.accept || i.accept.includes("image"))
+    : inputs.find((i) => !i.accept || i.accept === "*");
   const data = new DataTransfer();
-  data.items.add(new File([bytes], "image.png", {{ type: "image/png" }}));
-  input.files = data.files;
-  input.dispatchEvent(new Event("change", {{ bubbles: true }}));
-}})();"#
+  files.forEach((f) => data.items.add(f));
+  if (input) {{
+    input.files = data.files;
+    input.dispatchEvent(new Event("change", {{ bubbles: true }}));
+    return "input";
+  }}
+  const chat = document.querySelector("#main");
+  if (!chat) {{
+    const found = inputs.map((i) => i.accept || "any").join(", ") || "none";
+    throw new Error(`no chat is open (file inputs: ${{found}})`);
+  }}
+  for (const type of ["dragenter", "dragover", "drop"]) {{
+    chat.dispatchEvent(new DragEvent(type, {{ bubbles: true, cancelable: true, dataTransfer: data }}));
+  }}
+  return "drop";
+}})();"##
     )
 }
 
@@ -454,7 +546,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires Xvfb; run by scripts/check.sh"]
-    fn pasted_image_reaches_the_file_input_or_reports_why_not() -> anyhow::Result<()> {
+    fn pasted_and_dropped_files_reach_the_right_file_input() -> anyhow::Result<()> {
         use webkit2gtk::LoadEvent;
 
         ensure!(
@@ -493,11 +585,47 @@ mod tests {
             None,
         ))?;
 
-        load("<p>No chat is open.</p>");
+        let dir = tempfile::tempdir()?;
+        let pdf = dir.path().join("report.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4")?;
+        load(
+            r#"<input type="file" accept="image/*" onchange="window.media = 1">
+            <input type="file" accept="*" onchange="window.doc = this.files[0].name + ' ' + this.files[0].type">"#,
+        );
+        let attach = |payload: &str| {
+            context.block_on(view.evaluate_javascript_future(&attach_script(payload), None, None))
+        };
+        let check =
+            |script: &str| context.block_on(view.evaluate_javascript_future(script, None, None));
+        attach(&drop_payload(std::slice::from_ref(&pdf))?)?;
+        check(
+            "if (window.media || window.doc !== 'report.pdf application/pdf') throw new Error(String(window.doc)); true",
+        )?;
+
+        // WhatsApp has no document input until its attach menu opens: drop on the chat.
+        load(
+            r#"<input type="file" accept="image/*" onchange="window.media = 1">
+            <div id="main" ondrop="window.dropped = event.dataTransfer.files[0].name"></div>"#,
+        );
+        attach(&drop_payload(&[pdf])?)?;
+        check(
+            "if (window.media || window.dropped !== 'report.pdf') throw new Error(String(window.dropped)); true",
+        )?;
+        ensure!(
+            drop_payload(&[dir.path().to_owned()]).is_err(),
+            "a folder is not a file"
+        );
+
+        load(r#"<input type="file" accept="*" hidden><p>No chat is open.</p>"#);
         let error = paste()
             .err()
             .context("a page with no image input must report it")?;
-        ensure!(error.to_string().contains("open a chat first"), "{error}");
+        ensure!(
+            error
+                .to_string()
+                .contains("no chat is open (file inputs: *)"),
+            "{error}"
+        );
         drop(view);
         while context.iteration(false) {}
         Ok(())
