@@ -367,13 +367,18 @@ pub(super) mod tests {
         let source = Fake::new(Some("/c/lookup"));
         let covers = Covers::new(source.clone(), Arc::new(|| {}));
         let image = CoverImage::default();
-        // A file that does not exist loads as an empty image, but the lookup must not start.
-        image.of(
-            Some(PathBuf::from("/no/such/own.png")),
-            &covers,
-            "Artist",
-            "Title",
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("own.png");
+        std::fs::write(&path, PNG_1X1).unwrap();
+        assert_eq!(
+            image
+                .of(Some(path), &covers, "Artist", "Title")
+                .0
+                .size()
+                .width,
+            1
         );
+        assert!(covers.lookups.lock().unwrap().running.is_empty());
         assert_eq!(source.calls.load(SeqCst), 0);
         image.of(None, &covers, "Artist", "Title");
         for _ in 0..1000 {

@@ -26,9 +26,21 @@ where
     }
 }
 
+fn deserialize_charge<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let charge = u8::deserialize(deserializer)?;
+    if charge <= 100 {
+        Ok(charge)
+    } else {
+        Err(serde::de::Error::invalid_value(
+            serde::de::Unexpected::Unsigned(charge.into()),
+            &"a battery percentage in 0..=100",
+        ))
+    }
+}
+
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Battery {
-    #[serde(rename = "currentCharge")]
+    #[serde(rename = "currentCharge", deserialize_with = "deserialize_charge")]
     pub charge: u8,
     #[serde(rename = "isCharging")]
     pub is_charging: bool,
@@ -81,8 +93,19 @@ mod tests {
         let threshold =
             serde_json::json!({ "currentCharge": 50, "isCharging": true, "thresholdEvent": 2 });
         assert!(serde_json::from_value::<Battery>(threshold).is_err());
-        let charge =
-            serde_json::json!({ "currentCharge": 300, "isCharging": true, "thresholdEvent": 0 });
-        assert!(serde_json::from_value::<Battery>(charge).is_err(), "u8");
+        for (charge, valid) in [
+            (-1, false),
+            (0, true),
+            (100, true),
+            (101, false),
+            (300, false),
+        ] {
+            let body = serde_json::json!({ "currentCharge": charge, "isCharging": true, "thresholdEvent": 0 });
+            assert_eq!(
+                serde_json::from_value::<Battery>(body).is_ok(),
+                valid,
+                "{charge}"
+            );
+        }
     }
 }

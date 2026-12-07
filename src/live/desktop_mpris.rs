@@ -774,26 +774,75 @@ pub(super) fn expose_phone_mpris(
                                     }
 
                                     if let Some(player_conn) = active_players.get_mut(&player_key) {
-                                        let old_is_playing =
-                                            player_conn.player_state.read().await.is_playing;
-                                        let resolved_art = if art_changed {
-                                            None
-                                        } else {
-                                            player_conn
-                                                .player_state
-                                                .read()
-                                                .await
-                                                .album_art_url
-                                                .clone()
-                                        };
-
-                                        {
+                                        let (playback_changed, metadata_changed) = {
                                             let mut state = player_conn.player_state.write().await;
-                                            *state = player_info.clone();
-                                            state.album_art_url = resolved_art;
-                                        }
-
-                                        if art_changed || old_is_playing != player_info.is_playing {
+                                            let track_changed = player_info.changes_track(
+                                                state.title.as_deref().unwrap_or_default(),
+                                                state.artist.as_deref().unwrap_or_default(),
+                                                state.album.as_deref().unwrap_or_default(),
+                                            );
+                                            let playback_changed =
+                                                player_info.is_playing.is_some_and(|playing| {
+                                                    Some(playing) != state.is_playing
+                                                });
+                                            if track_changed {
+                                                state.artist = None;
+                                                state.album = None;
+                                                state.pos = None;
+                                                state.length = None;
+                                                state.url = None;
+                                            }
+                                            if art_changed {
+                                                state.album_art_url = None;
+                                            }
+                                            let metadata_changed = track_changed
+                                                || art_changed
+                                                || player_info.artist.as_ref().is_some_and(|a| {
+                                                    Some(a) != state.artist.as_ref()
+                                                })
+                                                || player_info.album.as_ref().is_some_and(|a| {
+                                                    Some(a) != state.album.as_ref()
+                                                })
+                                                || player_info.url.as_ref().is_some_and(|url| {
+                                                    Some(url) != state.url.as_ref()
+                                                })
+                                                || player_info.length.is_some_and(|length| {
+                                                    Some(length) != state.length
+                                                });
+                                            if let Some(title) = player_info.title {
+                                                state.title = Some(title);
+                                            }
+                                            if let Some(artist) = player_info.artist {
+                                                state.artist = Some(artist);
+                                            }
+                                            if let Some(album) = player_info.album {
+                                                state.album = Some(album);
+                                            }
+                                            if let Some(url) = player_info.url {
+                                                state.url = Some(url);
+                                            }
+                                            state.length = player_info.length.or(state.length);
+                                            state.pos = player_info.pos.or(state.pos);
+                                            state.is_playing =
+                                                player_info.is_playing.or(state.is_playing);
+                                            state.can_pause =
+                                                player_info.can_pause.or(state.can_pause);
+                                            state.can_play =
+                                                player_info.can_play.or(state.can_play);
+                                            state.can_go_next =
+                                                player_info.can_go_next.or(state.can_go_next);
+                                            state.can_go_previous = player_info
+                                                .can_go_previous
+                                                .or(state.can_go_previous);
+                                            state.can_seek =
+                                                player_info.can_seek.or(state.can_seek);
+                                            state.volume = player_info.volume.or(state.volume);
+                                            state.shuffle = player_info.shuffle.or(state.shuffle);
+                                            state.loop_status =
+                                                player_info.loop_status.or(state.loop_status);
+                                            (playback_changed, metadata_changed)
+                                        };
+                                        if metadata_changed || playback_changed {
                                             let obj_server = player_conn.connection.object_server();
                                             if let Ok(iface_ref) = obj_server
                                                 .interface::<_, PhoneMprisPlayer>(
@@ -803,10 +852,10 @@ pub(super) fn expose_phone_mpris(
                                             {
                                                 let emitter = iface_ref.signal_emitter();
                                                 let iface = iface_ref.get().await;
-                                                if art_changed {
+                                                if metadata_changed {
                                                     let _ = iface.metadata_changed(emitter).await;
                                                 }
-                                                if old_is_playing != player_info.is_playing {
+                                                if playback_changed {
                                                     let _ = iface
                                                         .playback_status_changed(emitter)
                                                         .await;

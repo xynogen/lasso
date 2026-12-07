@@ -275,6 +275,8 @@ Engine rework (see `.pi/plans/engine-rework.md`):
 - `DeviceId` supports ordered maps and string lookups without changing the wire format.
 - Transfers keep native local paths and report a terminal status when an unfinished
   transfer is dropped. Album art cache reads and writes use the same path rule.
+- Cover downloads stage in separate temporary files and publish only after the
+  download finishes. Incoming battery percentages outside `0..=100` are rejected.
 
 Robustness: no `unwrap`/`expect` outside tests; a busy UDP port is an error
 instead of `process::exit`; `StateUpdated` carries the device ID.

@@ -68,6 +68,15 @@ impl MprisPlayer {
     pub fn updates_album_art(&self) -> bool {
         self.title.is_some() || self.album_art_url.is_some()
     }
+
+    /// A packet without a title is a partial update, not a track change.
+    pub fn changes_track(&self, title: &str, artist: &str, album: &str) -> bool {
+        self.title.as_deref().is_some_and(|next| {
+            next != title
+                || self.artist.as_deref().is_some_and(|next| next != artist)
+                || self.album.as_deref().is_some_and(|next| next != album)
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq)]
@@ -168,30 +177,49 @@ pub async fn download_album_art(
     client_config: std::sync::Arc<rustls::ClientConfig>,
 ) -> anyhow::Result<String> {
     let dest = album_art_path(cache, &device.device_id.0, player, album_art_url);
-    tokio::fs::create_dir_all(cache.join("album_art")).await?;
+    let dir = cache.join("album_art");
+    tokio::fs::create_dir_all(&dir).await?;
 
     let mut remote_addr = device.address;
     remote_addr.set_port(info.port);
 
-    // Write beside the final name, then rename: readers (`cached_album_art`, the UI)
-    // must never see a half-written cover, or the player shows none.
-    let part = dest.with_extension("art.part");
-    if let Err(err) = receive_payload(
+    // Each download owns its staging file. Only a complete download is published.
+    let part = stage_album_art(&dir)?;
+    receive_payload(
         client_config,
         &device.device_id,
         &remote_addr,
-        &part,
+        &part.to_path_buf(),
         None,
         None,
     )
-    .await
-    {
-        let _ = tokio::fs::remove_file(&part).await;
-        return Err(err);
-    }
-    tokio::fs::rename(&part, &dest).await?;
+    .await?;
+    part.persist(&dest)?;
 
     Ok(dest.to_string_lossy().into_owned())
+}
+
+fn stage_album_art(dir: &std::path::Path) -> std::io::Result<tempfile::TempPath> {
+    Ok(tempfile::Builder::new()
+        .suffix(".art.part")
+        .tempfile_in(dir)?
+        .into_temp_path())
+}
+
+#[test]
+fn cover_downloads_own_separate_staging_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("cover.art");
+    let interrupted = stage_album_art(dir.path()).unwrap();
+    let ready = stage_album_art(dir.path()).unwrap();
+    let interrupted_path = interrupted.to_path_buf();
+    assert_ne!(interrupted_path, ready.to_path_buf());
+    std::fs::write(&ready, b"cover").unwrap();
+    drop(interrupted);
+    assert!(!interrupted_path.exists());
+    assert!(!dest.exists());
+    ready.persist(&dest).unwrap();
+    assert_eq!(std::fs::read(dest).unwrap(), b"cover");
 }
 
 #[cfg(target_os = "linux")]

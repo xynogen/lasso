@@ -86,44 +86,58 @@ impl AppState {
         player: MprisPlayer,
         cached_art: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) {
-        let volume = player.volume.map(|value| Percent::clamped(value.into()));
-        if volume.is_some()
-            && player.title.is_none()
-            && player.pos.is_none()
-            && player.is_playing.is_none()
-            && player.album_art_url.is_none()
-        {
-            // A volume-only packet can arrive before the track, or for a different player.
-            let media = self.media.entry(id).or_insert_with(|| Media {
-                player: player.player.clone(),
-                ..Media::default()
-            });
-            if media.player == player.player {
-                media.volume = volume;
-            }
-            return;
-        }
         let media = self.media.entry(id.clone()).or_default();
         if media.player != player.player {
+            // A partial update for a different player must not replace the current track.
+            if !media.player.is_empty() && player.title.is_none() {
+                return;
+            }
             *media = Media::default();
         }
         let updates_art = player.updates_album_art();
+        let new_track = player.changes_track(&media.title, &media.artist, &media.album);
+        if new_track {
+            media.artist.clear();
+            media.album.clear();
+            media.position_ms = 0;
+            media.length_ms = None;
+        }
         media.player = player.player;
-        media.title = player.title.unwrap_or_default();
-        media.artist = player.artist.unwrap_or_default();
-        media.album = player.album.unwrap_or_default();
-        media.playing = player.is_playing.unwrap_or(false);
-        media.seekable = player.can_seek.unwrap_or(false);
-        media.position_ms = player
-            .pos
-            .and_then(|ms| u64::try_from(ms).ok())
-            .unwrap_or(0);
-        media.position_at_ms = now_ms();
-        media.length_ms = player
-            .length
-            .and_then(|ms| u64::try_from(ms).ok())
-            .and_then(NonZeroU64::new);
-        media.volume = volume.or(media.volume);
+        if let Some(title) = player.title {
+            media.title = title;
+        }
+        if let Some(artist) = player.artist {
+            media.artist = artist;
+        }
+        if let Some(album) = player.album {
+            media.album = album;
+        }
+        let now = now_ms();
+        if let Some(position) = player.pos {
+            media.position_ms = u64::try_from(position).unwrap_or(0);
+            media.position_at_ms = now;
+        } else if new_track {
+            media.position_at_ms = now;
+        } else if player
+            .is_playing
+            .is_some_and(|playing| playing != media.playing)
+        {
+            media.position_ms = media.position_at(now);
+            media.position_at_ms = now;
+        }
+        if let Some(playing) = player.is_playing {
+            media.playing = playing;
+        }
+        if let Some(seekable) = player.can_seek {
+            media.seekable = seekable;
+        }
+        if let Some(length) = player.length {
+            media.length_ms = u64::try_from(length).ok().and_then(NonZeroU64::new);
+        }
+        media.volume = player
+            .volume
+            .map(|value| Percent::clamped(value.into()))
+            .or(media.volume);
         media.shuffle = player.shuffle.or(media.shuffle);
         media.loop_status = player.loop_status.or(media.loop_status);
         let art_url = player.album_art_url.filter(|url| !url.is_empty());
@@ -178,6 +192,8 @@ mod tests {
                 title: Some("Track".into()),
                 pos: Some(4200),
                 album_art_url: Some("content://cover".into()),
+                length: Some(60_000),
+                can_seek: Some(true),
                 ..Default::default()
             },
             |_, _, _| Some("cover.png".into()),
@@ -186,9 +202,43 @@ mod tests {
         assert_eq!(expected.volume, Some(Percent::clamped(65)));
         state.update_player(id.clone(), volume("Other", 90));
         assert_eq!(state.media[PHONE], expected);
-        state.update_player(id, volume("Music", 0));
+        state.update_player(id.clone(), volume("Music", 0));
         expected.volume = Some(Percent::clamped(0));
         assert_eq!(state.media[PHONE], expected);
+        state.update_player(
+            id.clone(),
+            MprisPlayer {
+                player: "Other".into(),
+                pos: Some(500),
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.media[PHONE], expected);
+        state.update_player(
+            id.clone(),
+            MprisPlayer {
+                player: "Music".into(),
+                pos: Some(5_000),
+                is_playing: Some(true),
+                ..Default::default()
+            },
+        );
+        expected.position_ms = 5_000;
+        expected.position_at_ms = state.media[PHONE].position_at_ms;
+        expected.playing = true;
+        assert_eq!(state.media[PHONE], expected);
+        assert!(state.media[PHONE].can_seek());
+        state.update_player(
+            id,
+            MprisPlayer {
+                player: "Music".into(),
+                title: Some("Next".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.media[PHONE].position_ms, 0);
+        assert_eq!(state.media[PHONE].length_ms, None);
+        assert_eq!(state.media[PHONE].art_path, None);
     }
 
     #[test]

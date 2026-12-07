@@ -639,6 +639,23 @@ fn the_phone_track_reaches_the_bar_and_late_art_is_ignored() -> TestResult {
         "no shuffle/repeat buttons when the peer does not report them"
     );
 
+    apply_and_refresh(
+        &ui,
+        &mut state,
+        ConnectionEvent::Mpris((
+            DeviceId("p".into()),
+            Mpris::Info(MprisPlayer {
+                player: "Spotify".into(),
+                pos: Some(95_000),
+                ..Default::default()
+            }),
+        )),
+    );
+    assert_eq!(ui.get_bar_title(), "One");
+    assert_eq!(ui.get_bar_length_ms(), 313_000.0);
+    assert_eq!(ui.get_bar_position_ms(), 95_000.0);
+    assert_eq!(ui.get_bar_art().size().width, 1);
+
     state.apply(track("Two", "content://art/2"));
     state.apply(art_ready(&first_art));
     live::refresh(&ui, &state, &Changed::all());

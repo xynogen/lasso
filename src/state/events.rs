@@ -197,10 +197,24 @@ impl AppState {
                     }
                 }
                 match existing {
+                    Some(i)
+                        if self.transfers[i].state == TransferState::Transferring
+                            && info.state != TransferState::Transferring =>
+                    {
+                        self.transfers.remove(i);
+                        self.transfers.insert(0, info);
+                    }
                     Some(i) => self.transfers[i] = info,
                     None => self.transfers.insert(0, info),
                 }
-                self.transfers.truncate(20);
+                let mut finished = 0;
+                self.transfers.retain(|t| {
+                    if t.state == TransferState::Transferring {
+                        return true;
+                    }
+                    finished += 1;
+                    finished <= 20
+                });
                 changed.transfers = true;
             }
             ConnectionEvent::SharedTextReceived(_, ref content)
@@ -321,6 +335,44 @@ mod tests {
                 charging: false,
             },
         ))
+    }
+
+    #[test]
+    fn transfer_history_never_evicts_active_transfers() {
+        use kdeconnect_core::filetransfer::TransferInfo;
+        let transfer = |id: &str, state| {
+            ConnectionEvent::FileTransferProgress(TransferInfo {
+                transfer_id: id.into(),
+                device_id: PHONE.into(),
+                filename: "file".into(),
+                direction: TransferDirection::Upload,
+                bytes_transferred: 0,
+                total_bytes: 10,
+                path: None,
+                phone_source_path: None,
+                state,
+            })
+        };
+        let mut state = AppState::default();
+        state.apply(transfer("active", TransferState::Transferring));
+        for i in 0..25 {
+            state.apply(transfer(&i.to_string(), TransferState::Completed));
+        }
+        assert_eq!(state.transfers.len(), 21);
+        assert_eq!(state.transfers.last().unwrap().transfer_id, "active");
+        assert_eq!(
+            state.transfers.last().unwrap().state,
+            TransferState::Transferring
+        );
+        state.apply(transfer("active", TransferState::Completed));
+        assert_eq!(state.transfers.len(), 20);
+        assert_eq!(state.transfers[0].transfer_id, "active");
+        assert!(
+            state
+                .transfers
+                .iter()
+                .all(|t| t.state == TransferState::Completed)
+        );
     }
 
     #[test]
