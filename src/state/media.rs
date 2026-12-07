@@ -1,54 +1,35 @@
 use std::{num::NonZeroU64, path::PathBuf};
 
-use kdeconnect_core::{
-    device::DeviceId,
-    plugins::mpris::{MprisLoopStatus, MprisPlayer},
-};
+use kdeconnect_core::{device::DeviceId, plugins::mpris::MprisPlayer};
 
 use super::{AppState, now_ms};
-use crate::platform::Percent;
+use crate::platform::{MusicState, Percent, Repeat};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Media {
-    pub player: String,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub playing: bool,
-    /// The phone accepts a seek. Use `can_seek()`, which also needs a known length.
-    pub seekable: bool,
-    pub position_ms: u64,
+    pub music: MusicState,
     /// `now_ms()` when the phone reported `position_ms`.
     pub position_at_ms: i64,
-    /// `None` when the phone does not say.
-    pub length_ms: Option<NonZeroU64>,
-    pub volume: Option<Percent>,
-    /// `None` when the player does not report shuffle.
-    pub shuffle: Option<bool>,
-    /// `None` when the player does not report repeat.
-    pub loop_status: Option<MprisLoopStatus>,
     /// The phone's name for the track art (`albumArtUrl`).
     pub art_url: Option<String>,
-    /// Local copy of that art, once the download finishes.
-    pub art_path: Option<PathBuf>,
 }
 
 impl Media {
+    pub fn can_seek(&self) -> bool {
+        self.music.can_seek()
+    }
     /// Position at `now`: the phone reports it only on changes, so add the
     /// time played since then.
     pub fn position_at(&self, now: i64) -> u64 {
-        let played = if self.playing {
+        let played = if self.music.playing {
             u64::try_from(now - self.position_at_ms).unwrap_or(0)
         } else {
             0
         };
-        let position = self.position_ms.saturating_add(played);
-        self.length_ms
+        let position = self.music.position_ms.saturating_add(played);
+        self.music
+            .length_ms
             .map_or(position, |length| position.min(length.get()))
-    }
-
-    pub fn can_seek(&self) -> bool {
-        crate::platform::can_seek(self.seekable, self.length_ms)
     }
 }
 
@@ -87,64 +68,65 @@ impl AppState {
         cached_art: impl FnOnce(&str, &str, &str) -> Option<String>,
     ) {
         let media = self.media.entry(id.clone()).or_default();
-        if media.player != player.player {
+        if media.music.player != player.player {
             // A partial update for a different player must not replace the current track.
-            if !media.player.is_empty() && player.title.is_none() {
+            if !media.music.player.is_empty() && player.title.is_none() {
                 return;
             }
             *media = Media::default();
         }
         let updates_art = player.updates_album_art();
-        let new_track = player.changes_track(&media.title, &media.artist, &media.album);
+        let new_track =
+            player.changes_track(&media.music.title, &media.music.artist, &media.music.album);
         if new_track {
-            media.artist.clear();
-            media.album.clear();
-            media.position_ms = 0;
-            media.length_ms = None;
+            media.music.artist.clear();
+            media.music.album.clear();
+            media.music.position_ms = 0;
+            media.music.length_ms = None;
         }
-        media.player = player.player;
+        media.music.player = player.player;
         if let Some(title) = player.title {
-            media.title = title;
+            media.music.title = title;
         }
         if let Some(artist) = player.artist {
-            media.artist = artist;
+            media.music.artist = artist;
         }
         if let Some(album) = player.album {
-            media.album = album;
+            media.music.album = album;
         }
         let now = now_ms();
         if let Some(position) = player.pos {
-            media.position_ms = u64::try_from(position).unwrap_or(0);
+            media.music.position_ms = u64::try_from(position).unwrap_or(0);
             media.position_at_ms = now;
         } else if new_track {
             media.position_at_ms = now;
         } else if player
             .is_playing
-            .is_some_and(|playing| playing != media.playing)
+            .is_some_and(|playing| playing != media.music.playing)
         {
-            media.position_ms = media.position_at(now);
+            media.music.position_ms = media.position_at(now);
             media.position_at_ms = now;
         }
         if let Some(playing) = player.is_playing {
-            media.playing = playing;
+            media.music.playing = playing;
         }
         if let Some(seekable) = player.can_seek {
-            media.seekable = seekable;
+            media.music.seekable = seekable;
         }
         if let Some(length) = player.length {
-            media.length_ms = u64::try_from(length).ok().and_then(NonZeroU64::new);
+            media.music.length_ms = u64::try_from(length).ok().and_then(NonZeroU64::new);
         }
-        media.volume = player
+        media.music.volume = player
             .volume
             .map(|value| Percent::clamped(value.into()))
-            .or(media.volume);
-        media.shuffle = player.shuffle.or(media.shuffle);
-        media.loop_status = player.loop_status.or(media.loop_status);
+            .or(media.music.volume);
+        media.music.shuffle = player.shuffle.or(media.music.shuffle);
+        media.music.repeat = player.loop_status.map(Repeat::from).or(media.music.repeat);
         let art_url = player.album_art_url.filter(|url| !url.is_empty());
         if updates_art && media.art_url != art_url {
-            media.art_path = art_url
+            media.music.art_file = art_url
                 .as_deref()
-                .and_then(|url| cached_art(&id.0, &media.player, url))
+                .and_then(|url| cached_art(&id.0, &media.music.player, url))
                 .map(PathBuf::from);
             media.art_url = art_url;
         }
@@ -157,12 +139,12 @@ impl AppState {
         album_art_url: String,
     ) -> bool {
         if let Some(media) = self.media.get_mut(&id)
-            && media.player == player
+            && media.music.player == player
             && let Some(art_url) = &media.art_url
             // A slow download for a track already skipped must not win.
             && kdeconnect_core::plugins::mpris::matches_album_art(&album_art_url, art_url)
         {
-            media.art_path = Some(album_art_url.into());
+            media.music.art_file = Some(album_art_url.into());
             return true;
         }
         false
@@ -199,11 +181,11 @@ mod tests {
             |_, _, _| Some("cover.png".into()),
         );
         let mut expected = state.media[PHONE].clone();
-        assert_eq!(expected.volume, Some(Percent::clamped(65)));
+        assert_eq!(expected.music.volume, Some(Percent::clamped(65)));
         state.update_player(id.clone(), volume("Other", 90));
         assert_eq!(state.media[PHONE], expected);
         state.update_player(id.clone(), volume("Music", 0));
-        expected.volume = Some(Percent::clamped(0));
+        expected.music.volume = Some(Percent::clamped(0));
         assert_eq!(state.media[PHONE], expected);
         state.update_player(
             id.clone(),
@@ -223,9 +205,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        expected.position_ms = 5_000;
+        expected.music.position_ms = 5_000;
         expected.position_at_ms = state.media[PHONE].position_at_ms;
-        expected.playing = true;
+        expected.music.playing = true;
         assert_eq!(state.media[PHONE], expected);
         assert!(state.media[PHONE].can_seek());
         state.update_player(
@@ -236,9 +218,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(state.media[PHONE].position_ms, 0);
-        assert_eq!(state.media[PHONE].length_ms, None);
-        assert_eq!(state.media[PHONE].art_path, None);
+        assert_eq!(state.media[PHONE].music.position_ms, 0);
+        assert_eq!(state.media[PHONE].music.length_ms, None);
+        assert_eq!(state.media[PHONE].music.art_file, None);
     }
 
     #[test]
@@ -257,13 +239,16 @@ mod tests {
         let mut state = AppState::default();
 
         state.update_player_with_cache(DeviceId(PHONE.into()), track(ART), cached);
-        assert_eq!(state.media[PHONE].art_path, Some("cached-art.png".into()));
+        assert_eq!(
+            state.media[PHONE].music.art_file,
+            Some("cached-art.png".into())
+        );
         let mut no_cover = track("");
         no_cover.album_art_url = None;
         no_cover.title = Some("Next track".into());
         state.update_player_with_cache(DeviceId(PHONE.into()), no_cover, cached);
         assert_eq!(state.media[PHONE].art_url, None);
-        assert_eq!(state.media[PHONE].art_path, None);
+        assert_eq!(state.media[PHONE].music.art_file, None);
         assert!(!state.finish_art(
             DeviceId(PHONE.into()),
             "Music Player".into(),
@@ -274,16 +259,19 @@ mod tests {
         ));
         state.update_player_with_cache(DeviceId(PHONE.into()), track(ART), cached);
         state.update_player_with_cache(DeviceId(PHONE.into()), track("content://art/two"), cached);
-        assert_eq!(state.media[PHONE].art_path, None);
+        assert_eq!(state.media[PHONE].music.art_file, None);
     }
 
     #[test]
     fn media_position_follows_the_local_clock() {
         let media = Media {
-            playing: true,
-            position_ms: 10_000,
+            music: MusicState {
+                playing: true,
+                position_ms: 10_000,
+                length_ms: NonZeroU64::new(60_000),
+                ..Default::default()
+            },
             position_at_ms: 1_000,
-            length_ms: NonZeroU64::new(60_000),
             ..Default::default()
         };
         assert_eq!(media.position_at(4_500), 13_500);
@@ -291,7 +279,10 @@ mod tests {
         assert_eq!(media.position_at(100_000), 60_000, "stops at the end");
         assert_eq!(
             Media {
-                playing: false,
+                music: MusicState {
+                    playing: false,
+                    ..media.music.clone()
+                },
                 ..media
             }
             .position_at(9_000),

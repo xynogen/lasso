@@ -1,17 +1,24 @@
-use kdeconnect_core::{device::DeviceId, event::RemoteCommand, trust::TrustedDevice};
+use kdeconnect_core::{
+    device::{BatteryStatus, DeviceId},
+    event::RemoteCommand,
+    trust::TrustedDevice,
+};
 
 use super::AppState;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PhoneStatus {
+    pub battery: Option<BatteryStatus>,
+    pub network: String,
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DeviceView {
     pub name: String,
-    pub device_type: String,
+    pub device_type: kdeconnect_core::DeviceType,
     pub paired: bool,
     pub connected: bool,
-    /// Percent, `None` until the phone reports it.
-    pub battery: Option<u8>,
-    pub charging: bool,
-    pub network: String,
+    pub status: PhoneStatus,
     pub commands: Vec<RemoteCommand>,
 }
 

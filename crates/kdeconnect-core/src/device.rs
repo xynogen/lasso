@@ -24,9 +24,15 @@ impl Display for DeviceId {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatteryStatus {
+    pub level: crate::percent::Percent,
+    pub charging: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum DeviceState {
-    Battery { level: u8, charging: bool },
+    Battery(BatteryStatus),
     Connectivity((String, i32)),
 }
 
@@ -47,7 +53,7 @@ pub struct Device {
     pub address: SocketAddr,
     pub pair_state: PairState,
     /// From the peer's identity packet, e.g. "phone".
-    pub device_type: String,
+    pub device_type: crate::protocol::DeviceType,
     pub protocol_version: usize,
     /// Peer certificate (DER) from the current TLS connection.
     #[serde(skip)]
@@ -61,7 +67,7 @@ impl Default for Device {
             device_id: DeviceId(String::new()),
             address: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, DEFAULT_LISTEN_PORT)),
             pair_state: PairState::default(),
-            device_type: "unknown".to_owned(),
+            device_type: Default::default(),
             protocol_version: 0,
             certificate: Vec::new(),
         }
@@ -91,7 +97,7 @@ impl Device {
             PairState::Paired => trust.trust(
                 &self.device_id,
                 &self.name,
-                &self.device_type,
+                self.device_type,
                 self.protocol_version,
                 &self.certificate,
             ),

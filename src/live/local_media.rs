@@ -29,8 +29,8 @@ fn pick(tracks: &[Track]) -> Option<usize> {
     tracks
         .iter()
         .enumerate()
-        .filter(|(_, t)| crate::state::shows_in_bar(&t.title, t.length_ms))
-        .min_by_key(|(_, t)| !t.playing)
+        .filter(|(_, t)| crate::state::shows_in_bar(&t.music.title, t.music.length_ms))
+        .min_by_key(|(_, t)| !t.music.playing)
         .map(|(i, _)| i)
 }
 
@@ -43,14 +43,17 @@ fn changed(tracks: &[Track], shown: &mut Option<Track>) -> Option<Option<Track>>
     // ponytail: a real restart to 0 is shown one report late; the player's own clock is not
     // trusted either way, so a player that is stuck at 0 shows a running clock until it moves.
     if let (Some(now), Some(before)) = (now.as_mut(), shown.as_ref())
-        && now.playing
-        && now.position_ms == 0
-        && before.position_ms > 0
+        && now.music.playing
+        && now.music.position_ms == 0
+        && before.music.position_ms > 0
         && now.id == before.id
-        && now.title == before.title
+        && now.music.title == before.music.title
     {
-        let next = before.position_ms + POLL.as_millis() as u64;
-        now.position_ms = now.length_ms.map_or(next, |length| next.min(length.get()));
+        let next = before.music.position_ms + POLL.as_millis() as u64;
+        now.music.position_ms = now
+            .music
+            .length_ms
+            .map_or(next, |length| next.min(length.get()));
     }
     (now != *shown).then(|| {
         shown.clone_from(&now);
@@ -96,10 +99,14 @@ impl ArtPublisher {
         mut publish: impl FnMut(&str, Option<PathBuf>),
     ) {
         let mut seen = HashMap::new();
-        for track in tracks.iter().filter(|t| !t.player.is_empty()) {
+        for track in tracks.iter().filter(|t| !t.music.player.is_empty()) {
             // One cover per player name; the phone cannot tell two players with one name apart.
-            seen.entry(track.player.clone()).or_insert_with(|| {
-                covers.pick(track.art_file.clone(), &track.artist, &track.title)
+            seen.entry(track.music.player.clone()).or_insert_with(|| {
+                covers.pick(
+                    track.music.art_file.clone(),
+                    &track.music.artist,
+                    &track.music.title,
+                )
             });
         }
         for (player, cover) in &seen {
@@ -180,24 +187,24 @@ impl MediaSource for ComputerSource {
     fn now(&self, _: &Context) -> Option<Now> {
         let track = self.track.lock().ok()?.clone()?;
         let (art, tint) = self.image.of(
-            track.art_file.clone(),
+            track.music.art_file.clone(),
             &self.covers,
-            &track.artist,
-            &track.title,
+            &track.music.artist,
+            &track.music.title,
         );
         Some(Now {
-            subtitle: track.subtitle().to_owned(),
-            can_seek: track.can_seek(),
-            title: track.title,
-            playing: track.playing,
+            subtitle: track.music.subtitle().to_owned(),
+            can_seek: track.music.can_seek(),
+            title: track.music.title,
+            playing: track.music.playing,
             on_phone: false,
             art,
             tint,
-            length_ms: track.length_ms.map_or(0, std::num::NonZeroU64::get) as f32,
-            position_ms: track.position_ms as f32,
-            volume: track.volume.map(|v| f32::from(v.get())),
-            shuffle: track.shuffle,
-            repeat: track.repeat,
+            length_ms: track.music.length_ms.map_or(0, std::num::NonZeroU64::get) as f32,
+            position_ms: track.music.position_ms as f32,
+            volume: track.music.volume.map(|v| f32::from(v.get())),
+            shuffle: track.music.shuffle,
+            repeat: track.music.repeat,
         })
     }
 }
@@ -222,22 +229,25 @@ mod tests {
     use std::sync::Mutex as StdMutex;
 
     use super::*;
+    use crate::platform::MusicState;
 
     fn t(id: &str, title: &str, playing: bool) -> Track {
         Track {
             id: id.into(),
-            title: title.into(),
-            playing,
-            ..Default::default()
+            music: MusicState {
+                title: title.into(),
+                playing,
+                ..Default::default()
+            },
         }
     }
 
     #[test]
     fn short_clips_do_not_steal_the_audio_bar() {
         let mut clip = t("whatsapp", "Voice clip", true);
-        clip.length_ms = std::num::NonZeroU64::new(4_999);
+        clip.music.length_ms = std::num::NonZeroU64::new(4_999);
         let mut song = t("player", "Song", false);
-        song.length_ms = std::num::NonZeroU64::new(5_000);
+        song.music.length_ms = std::num::NonZeroU64::new(5_000);
         assert_eq!(pick(std::slice::from_ref(&clip)), None);
         assert_eq!(pick(&[clip, song]), Some(1));
         assert_eq!(pick(&[t("radio", "Live stream", true)]), Some(0));
@@ -254,11 +264,10 @@ mod tests {
     }
 
     fn playing(player: &str, title: &str, own: Option<PathBuf>) -> Track {
-        Track {
-            player: player.into(),
-            art_file: own,
-            ..t(player, title, true)
-        }
+        let mut track = t(player, title, true);
+        track.music.player = player.into();
+        track.music.art_file = own;
+        track
     }
 
     /// The phone is sent exactly the file the window draws, also when the lookup
@@ -368,10 +377,8 @@ mod tests {
         assert_eq!(changed(&first, &mut shown), Some(first.first().cloned()));
         assert_eq!(changed(&first, &mut shown), None);
         // A playing track moves on, so each poll publishes its new position.
-        let moved = [Track {
-            position_ms: 1000,
-            ..t("mpv", "A", true)
-        }];
+        let mut moved = [t("mpv", "A", true)];
+        moved[0].music.position_ms = 1000;
         assert_eq!(changed(&moved, &mut shown), Some(moved.first().cloned()));
         assert_eq!(changed(&[], &mut shown), Some(None));
     }
@@ -379,39 +386,40 @@ mod tests {
     #[test]
     fn a_position_that_falls_to_zero_after_a_seek_keeps_the_clock_running() {
         let at = |ms| {
-            [Track {
-                position_ms: ms,
-                length_ms: std::num::NonZeroU64::new(100_000),
-                ..t("ff", "A", true)
-            }]
+            let mut track = t("ff", "A", true);
+            track.music.position_ms = ms;
+            track.music.length_ms = std::num::NonZeroU64::new(100_000);
+            [track]
         };
         let mut shown = None;
         changed(&at(30_000), &mut shown);
         // The player glitches to 0: the clock goes on from 30 s.
-        let held = changed(&at(0), &mut shown).flatten().map(|t| t.position_ms);
+        let held = changed(&at(0), &mut shown)
+            .flatten()
+            .map(|t| t.music.position_ms);
         assert_eq!(held, Some(31_000));
-        let held = changed(&at(0), &mut shown).flatten().map(|t| t.position_ms);
+        let held = changed(&at(0), &mut shown)
+            .flatten()
+            .map(|t| t.music.position_ms);
         assert_eq!(held, Some(32_000));
         // It recovers: the reported position is used again.
         let back = changed(&at(40_000), &mut shown)
             .flatten()
-            .map(|t| t.position_ms);
+            .map(|t| t.music.position_ms);
         assert_eq!(back, Some(40_000));
         // A paused track or another track at 0 is real.
         let mut other = shown.clone();
-        let paused = [Track {
-            playing: false,
-            ..at(0)[0].clone()
-        }];
+        let mut paused = at(0);
+        paused[0].music.playing = false;
         let held = changed(&paused, &mut other)
             .flatten()
-            .map(|t| t.position_ms);
+            .map(|t| t.music.position_ms);
         assert_eq!(held, Some(0));
-        let next = [Track {
-            title: "B".into(),
-            ..at(0)[0].clone()
-        }];
-        let held = changed(&next, &mut shown).flatten().map(|t| t.position_ms);
+        let mut next = at(0);
+        next[0].music.title = "B".into();
+        let held = changed(&next, &mut shown)
+            .flatten()
+            .map(|t| t.music.position_ms);
         assert_eq!(held, Some(0));
     }
 }

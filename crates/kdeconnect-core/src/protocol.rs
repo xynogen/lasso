@@ -240,7 +240,7 @@ pub struct PacketPayloadTransferInfo {
     pub port: u16,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceType {
     Desktop,
@@ -248,6 +248,9 @@ pub enum DeviceType {
     Phone,
     Tablet,
     Tv,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 impl Display for DeviceType {
@@ -258,6 +261,7 @@ impl Display for DeviceType {
             DeviceType::Phone => write!(f, "phone"),
             DeviceType::Tablet => write!(f, "tablet"),
             DeviceType::Tv => write!(f, "tv"),
+            DeviceType::Unknown => write!(f, "unknown"),
         }
     }
 }

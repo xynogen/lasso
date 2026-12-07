@@ -31,10 +31,16 @@ pub trait Desktop: Send + Sync {
 pub struct Track {
     /// Names the player for `Players::control`.
     pub id: String,
+    pub music: MusicState,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MusicState {
     /// The player's MPRIS identity ("VLC media player"): the name the phone knows it by.
     pub player: String,
     pub title: String,
     pub artist: String,
+    pub album: String,
     /// Image file the player gives for the track (`mpris:artUrl`), if it is a local file.
     pub art_file: Option<std::path::PathBuf>,
     pub playing: bool,
@@ -51,7 +57,7 @@ pub struct Track {
     pub repeat: Option<Repeat>,
 }
 
-impl Track {
+impl MusicState {
     /// Artist, or the player's name when the track has none.
     pub fn subtitle(&self) -> &str {
         if self.artist.is_empty() {
@@ -63,36 +69,11 @@ impl Track {
 
     /// A seek needs a track length to aim at.
     pub fn can_seek(&self) -> bool {
-        can_seek(self.seekable, self.length_ms)
+        self.seekable && self.length_ms.is_some()
     }
 }
 
-pub(crate) fn can_seek(seekable: bool, length_ms: Option<std::num::NonZeroU64>) -> bool {
-    seekable && length_ms.is_some()
-}
-
-/// A value in 0..=100. The bound is checked once, when the value is made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Percent(u8);
-
-impl Percent {
-    pub fn clamped(value: i64) -> Self {
-        Self(value.clamp(0, 100) as u8)
-    }
-
-    /// From a level in 0.0..=1.0, as players report volume. NaN is 0.
-    pub fn from_level(level: f64) -> Self {
-        Self((level.clamp(0.0, 1.0) * 100.0).round() as u8)
-    }
-
-    pub fn get(self) -> u8 {
-        self.0
-    }
-
-    pub fn level(self) -> f64 {
-        f64::from(self.0) / 100.0
-    }
-}
+pub use kdeconnect_core::percent::Percent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repeat {
@@ -247,7 +228,7 @@ mod tests {
         assert_eq!(Percent::from_level(f64::NAN).get(), 0);
         assert_eq!(Percent::from_level(0.456).get(), 46);
 
-        let mut track = Track {
+        let mut track = MusicState {
             player: "VLC".into(),
             seekable: true,
             ..Default::default()

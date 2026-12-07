@@ -1,11 +1,11 @@
 use kdeconnect_core::{
     device::{DeviceId, DeviceState, PairState},
     event::ConnectionEvent,
-    filetransfer::{TransferDirection, TransferState},
+    filetransfer::TransferState,
     plugins::{mpris::Mpris, notification::Notification},
 };
 
-use super::{AppState, Changed};
+use super::{AppState, Changed, TransferEntry};
 
 fn whatsapp_duplicate(phone: &Notification, web: &Notification) -> bool {
     let nonempty_match = |left: Option<&str>, right: Option<&str>| {
@@ -66,6 +66,61 @@ impl AppState {
         )
     }
 
+    /// Add or update one transfer row and its download notice.
+    pub fn apply_transfer(&mut self, info: TransferEntry) -> Changed {
+        let mut changed = Changed::default();
+        let existing = self
+            .transfers
+            .iter()
+            .position(|t| t.transfer_id == info.transfer_id);
+        if info.source.is_download()
+            && existing.is_none_or(|i| self.transfers[i].state == TransferState::Transferring)
+        {
+            let result = match &info.state {
+                TransferState::Completed => Some(("Download complete", info.filename.clone())),
+                TransferState::Failed(error) => {
+                    Some(("Download failed", format!("{}: {error}", info.filename)))
+                }
+                TransferState::Cancelled | TransferState::Transferring => None,
+            };
+            if let Some((title, text)) = result {
+                changed.notifications = self
+                    .add_pc_notification(Notification {
+                        id: Some(format!("{}{}", super::DOWNLOAD_NOTICE, info.transfer_id)),
+                        app_name: Some("Files".into()),
+                        title: Some(title.into()),
+                        text: Some(text),
+                        time: Some(super::now_ms().to_string()),
+                        actions: Some(vec!["Open Files".into()]),
+                        is_clearable: Some(true),
+                        ..Default::default()
+                    })
+                    .notifications;
+            }
+        }
+        match existing {
+            Some(i)
+                if self.transfers[i].state == TransferState::Transferring
+                    && info.state != TransferState::Transferring =>
+            {
+                self.transfers.remove(i);
+                self.transfers.insert(0, info);
+            }
+            Some(i) => self.transfers[i] = info,
+            None => self.transfers.insert(0, info),
+        }
+        let mut finished = 0;
+        self.transfers.retain(|t| {
+            if t.state == TransferState::Transferring {
+                return true;
+            }
+            finished += 1;
+            finished <= 20
+        });
+        changed.transfers = true;
+        changed
+    }
+
     pub fn apply(&mut self, event: ConnectionEvent) -> Changed {
         let mut changed = Changed::default();
         match event {
@@ -83,8 +138,7 @@ impl AppState {
                 if paired {
                     if let Some(view) = self.devices.get_mut(&id) {
                         view.connected = false;
-                        view.battery = None;
-                        view.network.clear();
+                        view.status = Default::default();
                     }
                 } else {
                     self.devices.remove(&id);
@@ -122,11 +176,10 @@ impl AppState {
             ConnectionEvent::StateUpdated((id, state)) => {
                 if let Some(view) = self.devices.get_mut(&id) {
                     match state {
-                        DeviceState::Battery { level, charging } => {
-                            view.battery = Some(level.min(100));
-                            view.charging = charging;
+                        DeviceState::Battery(battery) => view.status.battery = Some(battery),
+                        DeviceState::Connectivity((network, _strength)) => {
+                            view.status.network = network
                         }
-                        DeviceState::Connectivity((network, _strength)) => view.network = network,
                     }
                     changed.devices = true;
                 }
@@ -142,7 +195,7 @@ impl AppState {
                 if self
                     .media
                     .get(&id)
-                    .is_some_and(|media| !player_list.contains(&media.player))
+                    .is_some_and(|media| !player_list.contains(&media.music.player))
                 {
                     self.media.remove(&id);
                     changed.media = true;
@@ -164,58 +217,9 @@ impl AppState {
                 changed.media = self.finish_art(id, player, album_art_url);
             }
             ConnectionEvent::FileTransferProgress(info) => {
-                let existing = self
-                    .transfers
-                    .iter()
-                    .position(|t| t.transfer_id == info.transfer_id);
-                if info.direction == TransferDirection::Download
-                    && existing
-                        .is_none_or(|i| self.transfers[i].state == TransferState::Transferring)
-                {
-                    let result = match &info.state {
-                        TransferState::Completed => {
-                            Some(("Download complete", info.filename.clone()))
-                        }
-                        TransferState::Failed(error) => {
-                            Some(("Download failed", format!("{}: {error}", info.filename)))
-                        }
-                        TransferState::Cancelled | TransferState::Transferring => None,
-                    };
-                    if let Some((title, text)) = result {
-                        changed.notifications = self
-                            .add_pc_notification(Notification {
-                                id: Some(format!("{}{}", super::DOWNLOAD_NOTICE, info.transfer_id)),
-                                app_name: Some("Files".into()),
-                                title: Some(title.into()),
-                                text: Some(text),
-                                time: Some(super::now_ms().to_string()),
-                                actions: Some(vec!["Open Files".into()]),
-                                is_clearable: Some(true),
-                                ..Default::default()
-                            })
-                            .notifications;
-                    }
-                }
-                match existing {
-                    Some(i)
-                        if self.transfers[i].state == TransferState::Transferring
-                            && info.state != TransferState::Transferring =>
-                    {
-                        self.transfers.remove(i);
-                        self.transfers.insert(0, info);
-                    }
-                    Some(i) => self.transfers[i] = info,
-                    None => self.transfers.insert(0, info),
-                }
-                let mut finished = 0;
-                self.transfers.retain(|t| {
-                    if t.state == TransferState::Transferring {
-                        return true;
-                    }
-                    finished += 1;
-                    finished <= 20
-                });
-                changed.transfers = true;
+                let update = self.apply_transfer(info.into());
+                changed.notifications |= update.notifications;
+                changed.transfers |= update.transfers;
             }
             ConnectionEvent::SharedTextReceived(_, ref content)
             | ConnectionEvent::SharedUrlReceived(_, ref content) => {
@@ -330,10 +334,10 @@ mod tests {
     fn battery(id: &str, level: u8) -> ConnectionEvent {
         ConnectionEvent::StateUpdated((
             DeviceId(id.into()),
-            DeviceState::Battery {
-                level,
-                charging: false,
-            },
+            DeviceState::Battery(kdeconnect_core::device::BatteryStatus {
+                level: kdeconnect_core::percent::Percent::clamped(level.into()),
+                charging: true,
+            }),
         ))
     }
 
@@ -343,13 +347,13 @@ mod tests {
         let transfer = |id: &str, state| {
             ConnectionEvent::FileTransferProgress(TransferInfo {
                 transfer_id: id.into(),
-                device_id: PHONE.into(),
+                kind: kdeconnect_core::filetransfer::TransferKind::UploadToPhone(DeviceId(
+                    PHONE.into(),
+                )),
                 filename: "file".into(),
-                direction: TransferDirection::Upload,
                 bytes_transferred: 0,
                 total_bytes: 10,
                 path: None,
-                phone_source_path: None,
                 state,
             })
         };
@@ -401,7 +405,7 @@ mod tests {
         let mut state = AppState::with_trusted(vec![TrustedDevice {
             id: PHONE.into(),
             name: "Pixel".into(),
-            device_type: "phone".into(),
+            device_type: kdeconnect_core::DeviceType::Phone,
         }]);
         assert_eq!(state.paired().count(), 1);
         assert!(!state.devices[PHONE].connected);
@@ -410,7 +414,7 @@ mod tests {
         state.apply(connected("n", "Nothing", PairState::NotPaired));
         state.apply(battery(PHONE, 82));
         state.apply(battery("ghost", 5));
-        assert_eq!(state.devices[PHONE].battery, Some(82));
+        assert_eq!(state.devices[PHONE].status.battery.unwrap().level.get(), 82);
         assert_eq!(state.devices[PHONE].name, "Pixel 9");
         assert_eq!(
             state
@@ -430,7 +434,10 @@ mod tests {
         state.apply(ConnectionEvent::Disconnected(DeviceId(PHONE.into())));
         assert!(state.pair_requests.is_empty());
         assert!(!state.devices.contains_key("n"));
-        assert_eq!(state.devices[PHONE].battery, None, "no stale battery");
+        assert_eq!(
+            state.devices[PHONE].status,
+            super::super::devices::PhoneStatus::default()
+        );
     }
 
     #[test]

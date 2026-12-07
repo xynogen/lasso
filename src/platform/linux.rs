@@ -11,7 +11,7 @@ use zbus::{
     zvariant::OwnedValue,
 };
 
-use super::{Desktop, Notices, Notify, Percent, PlayerCommand, Players, Repeat, Track};
+use super::{Desktop, MusicState, Notices, Notify, Percent, PlayerCommand, Players, Repeat, Track};
 use crate::state;
 
 pub struct Linux;
@@ -92,42 +92,45 @@ fn track(player: &mpris::Player) -> Track {
     let meta = player.get_metadata().ok();
     Track {
         id: player.bus_name().into(),
-        player: player.identity().into(),
-        title: meta
-            .as_ref()
-            .and_then(|m| m.title())
-            .unwrap_or_default()
-            .into(),
-        artist: meta
-            .as_ref()
-            .and_then(|m| m.artists())
-            .map(|a| a.join(", "))
-            .unwrap_or_default(),
-        // Only a local file. A web address would be a download, which is not allowed here.
-        art_file: meta
-            .as_ref()
-            .and_then(|m| m.art_url())
-            .and_then(state::file_uri_to_path)
-            .filter(|p| p.is_file()),
-        playing: matches!(
-            player.get_playback_status(),
-            Ok(mpris::PlaybackStatus::Playing)
-        ),
-        length_ms: meta
-            .as_ref()
-            .and_then(|m| m.length_in_microseconds())
-            .and_then(|us| std::num::NonZeroU64::new(us / 1000)),
-        position_ms: player
-            .get_position_in_microseconds()
-            .map_or(0, |us| us / 1000),
-        seekable: player.can_seek().unwrap_or(false),
-        volume: player.get_volume().ok().map(Percent::from_level),
-        shuffle: player.get_shuffle().ok(),
-        repeat: player.get_loop_status().ok().map(|s| match s {
-            mpris::LoopStatus::None => Repeat::Off,
-            mpris::LoopStatus::Track => Repeat::Track,
-            mpris::LoopStatus::Playlist => Repeat::All,
-        }),
+        music: MusicState {
+            player: player.identity().into(),
+            title: meta
+                .as_ref()
+                .and_then(|m| m.title())
+                .unwrap_or_default()
+                .into(),
+            artist: meta
+                .as_ref()
+                .and_then(|m| m.artists())
+                .map(|a| a.join(", "))
+                .unwrap_or_default(),
+            // Only a local file. A web address would be a download, which is not allowed here.
+            art_file: meta
+                .as_ref()
+                .and_then(|m| m.art_url())
+                .and_then(state::file_uri_to_path)
+                .filter(|p| p.is_file()),
+            playing: matches!(
+                player.get_playback_status(),
+                Ok(mpris::PlaybackStatus::Playing)
+            ),
+            length_ms: meta
+                .as_ref()
+                .and_then(|m| m.length_in_microseconds())
+                .and_then(|us| std::num::NonZeroU64::new(us / 1000)),
+            position_ms: player
+                .get_position_in_microseconds()
+                .map_or(0, |us| us / 1000),
+            seekable: player.can_seek().unwrap_or(false),
+            volume: player.get_volume().ok().map(Percent::from_level),
+            shuffle: player.get_shuffle().ok(),
+            repeat: player.get_loop_status().ok().map(|s| match s {
+                mpris::LoopStatus::None => Repeat::Off,
+                mpris::LoopStatus::Track => Repeat::Track,
+                mpris::LoopStatus::Playlist => Repeat::All,
+            }),
+            ..Default::default()
+        },
     }
 }
 

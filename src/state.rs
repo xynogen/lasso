@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use kdeconnect_core::{
     device::DeviceId,
-    filetransfer::TransferInfo,
+    filetransfer::{TransferInfo, TransferKind, TransferState},
     plugins::{notification::Notification, sms::SmsMessage},
 };
 
@@ -34,7 +34,7 @@ pub struct AppState {
     pub devices: BTreeMap<DeviceId, DeviceView>,
     pub pair_requests: BTreeMap<DeviceId, String>,
     pub media: BTreeMap<DeviceId, Media>,
-    pub transfers: Vec<TransferInfo>,
+    pub transfers: Vec<TransferEntry>,
     /// Phone notifications per device, newest first.
     pub notifications: BTreeMap<DeviceId, Vec<Notification>>,
     /// Notifications from this computer's apps, newest first. Not tied to a device.
@@ -64,6 +64,55 @@ pub struct Changed {
     pub notifications: bool,
     pub messages: bool,
     pub storage: bool,
+}
+
+/// Where a transfer row comes from: the KDE Connect engine or a download saved by Lasso.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferSource {
+    Phone(TransferKind),
+    LocalDownload,
+}
+
+impl TransferSource {
+    pub fn device(&self) -> Option<&DeviceId> {
+        match self {
+            Self::Phone(kind) => Some(kind.device()),
+            Self::LocalDownload => None,
+        }
+    }
+
+    pub fn is_download(&self) -> bool {
+        match self {
+            Self::Phone(kind) => kind.is_download(),
+            Self::LocalDownload => true,
+        }
+    }
+}
+
+/// One row in Lasso's transfer list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferEntry {
+    pub transfer_id: String,
+    pub source: TransferSource,
+    pub filename: String,
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+    pub path: Option<std::path::PathBuf>,
+    pub state: TransferState,
+}
+
+impl From<TransferInfo> for TransferEntry {
+    fn from(info: TransferInfo) -> Self {
+        Self {
+            transfer_id: info.transfer_id,
+            source: TransferSource::Phone(info.kind),
+            filename: info.filename,
+            bytes_transferred: info.bytes_transferred,
+            total_bytes: info.total_bytes,
+            path: info.path,
+            state: info.state,
+        }
+    }
 }
 
 /// One device's phone storage, as the Files page shows it.

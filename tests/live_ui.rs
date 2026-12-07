@@ -5,7 +5,7 @@ mod support;
 use kdeconnect_core::{
     device::{DeviceId, DeviceState, PairState},
     event::{ConnectionEvent, RemoteCommand},
-    filetransfer::{TransferDirection, TransferInfo, TransferState},
+    filetransfer::{TransferInfo, TransferKind, TransferState},
     plugins::{
         mpris::{Mpris, MprisPlayer, album_art_key},
         notification::Notification,
@@ -16,7 +16,7 @@ use kdeconnect_core::{
 use lasso::{
     live::{self, ArtSource},
     platform::{Desktop, Notices, Notify, PlayerCommand, Players, Track},
-    state::{AppState, Changed},
+    state::{AppState, Changed, TransferEntry, TransferSource},
     ui::{MainWindow, NoticeGroup},
 };
 use slint::{Model, ModelRc, VecModel};
@@ -45,44 +45,38 @@ fn apply_and_refresh(ui: &MainWindow, state: &mut AppState, event: ConnectionEve
 fn finished_downloads_show_an_open_files_action() -> TestResult {
     let ui = headless_window()?;
     let mut state = phone_state();
-    let transfer = |id: &str, direction, state| {
+    let download = || TransferKind::DownloadFromPhone {
+        device: DeviceId("p".into()),
+        source_path: None,
+    };
+    let transfer = |id: &str, kind, state| {
         ConnectionEvent::FileTransferProgress(TransferInfo {
             transfer_id: id.into(),
-            device_id: "p".into(),
             filename: "photo.jpg".into(),
-            direction,
+            kind,
             state,
             bytes_transferred: 10,
             total_bytes: if id == "pending" { 0 } else { 10 },
             path: None,
-            phone_source_path: None,
         })
     };
     for (id, direction, outcome) in [
-        (
-            "pending",
-            TransferDirection::Download,
-            TransferState::Transferring,
-        ),
-        (
-            "cancelled",
-            TransferDirection::Download,
-            TransferState::Cancelled,
-        ),
+        ("pending", download(), TransferState::Transferring),
+        ("cancelled", download(), TransferState::Cancelled),
         (
             "upload",
-            TransferDirection::Upload,
+            TransferKind::UploadToPhone(DeviceId("p".into())),
             TransferState::Completed,
         ),
     ] {
         assert!(!state.apply(transfer(id, direction, outcome)).notifications);
     }
-    let completed = transfer("ok", TransferDirection::Download, TransferState::Completed);
+    let completed = transfer("ok", download(), TransferState::Completed);
     assert!(state.apply(completed.clone()).notifications);
     assert!(!state.apply(completed).notifications);
     let failed = transfer(
         "failed",
-        TransferDirection::Download,
+        download(),
         TransferState::Failed("Disk full".into()),
     );
     assert!(state.apply(failed).notifications);
@@ -122,13 +116,15 @@ fn finished_downloads_show_an_open_files_action() -> TestResult {
     assert_eq!(ui.get_device_transfers().row_count(), 5);
 
     let mut local = AppState::default();
-    let ConnectionEvent::FileTransferProgress(mut attachment) =
-        transfer("web", TransferDirection::Download, TransferState::Completed)
-    else {
-        unreachable!();
-    };
-    attachment.device_id.clear();
-    local.apply(ConnectionEvent::FileTransferProgress(attachment));
+    local.apply_transfer(TransferEntry {
+        transfer_id: "web".into(),
+        source: TransferSource::LocalDownload,
+        filename: "photo.jpg".into(),
+        bytes_transferred: 10,
+        total_bytes: 10,
+        path: None,
+        state: TransferState::Completed,
+    });
     live::refresh(&ui, &local, &Changed::all());
     assert_eq!(ui.get_devices().row_count(), 0);
     assert_eq!(ui.get_device_transfers().row_count(), 1);
@@ -272,13 +268,14 @@ fn phone_browser_matches_downloads_by_device_and_path() -> TestResult {
             &mut state,
             ConnectionEvent::FileTransferProgress(TransferInfo {
                 transfer_id: id.into(),
-                device_id: device.into(),
+                kind: TransferKind::DownloadFromPhone {
+                    device: DeviceId(device.into()),
+                    source_path: source.map(str::to_owned),
+                },
                 filename: "photo.jpg".into(),
-                direction: TransferDirection::Download,
                 bytes_transferred: 10,
                 total_bytes: 10,
                 path: Some(local.into()),
-                phone_source_path: source.map(str::to_owned),
                 state: TransferState::Completed,
             }),
         );
@@ -385,17 +382,17 @@ fn devices_requests_and_commands_follow_the_selected_device() -> TestResult {
     let mut state = AppState::with_trusted(vec![TrustedDevice {
         id: "tab".into(),
         name: "Galaxy Tab".into(),
-        device_type: "tablet".into(),
+        device_type: kdeconnect_core::DeviceType::Tablet,
     }]);
     for event in [
         connected("p", "Pixel 9", PairState::Paired),
         connected("n", "Nothing", PairState::NotPaired),
         ConnectionEvent::StateUpdated((
             DeviceId("p".into()),
-            DeviceState::Battery {
-                level: 82,
+            DeviceState::Battery(kdeconnect_core::device::BatteryStatus {
+                level: kdeconnect_core::percent::Percent::clamped(82),
                 charging: true,
-            },
+            }),
         )),
         ConnectionEvent::PairingRequested((DeviceId("n".into()), "Nothing".into())),
         ConnectionEvent::RunCommandListReceived((

@@ -5,10 +5,7 @@ use std::{
 };
 
 use anyhow::Context;
-use kdeconnect_core::{
-    filetransfer::{TransferDirection, TransferInfo, TransferState},
-    plugins::notification::Notification,
-};
+use kdeconnect_core::{filetransfer::TransferState, plugins::notification::Notification};
 use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 
 use crate::{
@@ -165,7 +162,7 @@ pub(in crate::live) fn bind(ui: &MainWindow) -> Vec<Timer> {
     vec![timer]
 }
 
-fn attachment(id: u64, path: Option<std::path::PathBuf>, ok: bool) -> TransferInfo {
+fn attachment(id: u64, path: Option<std::path::PathBuf>, ok: bool) -> crate::state::TransferEntry {
     let filename = path
         .as_deref()
         .and_then(|path| path.file_name())
@@ -177,15 +174,13 @@ fn attachment(id: u64, path: Option<std::path::PathBuf>, ok: bool) -> TransferIn
         .as_deref()
         .and_then(|path| path.metadata().ok())
         .map_or(0, |meta| meta.len());
-    TransferInfo {
+    crate::state::TransferEntry {
         transfer_id: format!("{WHATSAPP_WEB_NOTICE}attachment-{}-{id}", now_ms()),
-        device_id: String::new(),
+        source: crate::state::TransferSource::LocalDownload,
         filename,
-        direction: TransferDirection::Download,
         bytes_transferred: bytes,
         total_bytes: bytes,
         path: path.filter(|_| ok),
-        phone_source_path: None,
         state: if ok {
             TransferState::Completed
         } else {

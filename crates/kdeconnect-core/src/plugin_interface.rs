@@ -644,10 +644,10 @@ mod tests {
         assert!(matches!(
             Incoming::decode(&PacketType::Battery, battery),
             Ok(Incoming::Battery(Battery {
-                charge: 42,
+                charge,
                 is_charging: true,
                 ..
-            }))
+            })) if charge.get() == 42
         ));
         assert!(matches!(
             Incoming::decode(&PacketType::Ping, json!({})),

@@ -277,6 +277,11 @@ Engine rework (see `.pi/plans/engine-rework.md`):
   transfer is dropped. Album art cache reads and writes use the same path rule.
 - Cover downloads stage in separate temporary files and publish only after the
   download finishes. Incoming battery percentages outside `0..=100` are rejected.
+- `TransferKind` replaces separate direction, device, and source-path fields for
+  phone transfers. Lasso keeps local downloads in its own transfer model.
+- Battery packets and device updates share the bounded `Percent` type.
+- `DeviceType` stays typed through the connection and trust store. Known type
+  labels are unchanged, and an unrecognized type does not overwrite a saved label.
 
 Robustness: no `unwrap`/`expect` outside tests; a busy UDP port is an error
 instead of `process::exit`; `StateUpdated` carries the device ID.

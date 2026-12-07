@@ -245,30 +245,33 @@ impl MediaSource for PhoneSource {
             .state
             .media
             .get(id)
-            .filter(|m| state::shows_in_bar(&m.title, m.length_ms))?;
-        let (art, tint) = self
-            .image
-            .of(m.art_path.clone(), &self.covers, &m.artist, &m.title);
-        let subtitle = [m.artist.as_str(), m.album.as_str()]
+            .filter(|m| state::shows_in_bar(&m.music.title, m.music.length_ms))?;
+        let (art, tint) = self.image.of(
+            m.music.art_file.clone(),
+            &self.covers,
+            &m.music.artist,
+            &m.music.title,
+        );
+        let subtitle = [m.music.artist.as_str(), m.music.album.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" \u{2014} ");
         Some(Now {
-            title: m.title.clone(),
+            title: m.music.title.clone(),
             subtitle,
-            playing: m.playing,
+            playing: m.music.playing,
             on_phone: true,
             art,
             tint,
-            length_ms: m.length_ms.map_or(0, std::num::NonZeroU64::get) as f32,
+            length_ms: m.music.length_ms.map_or(0, std::num::NonZeroU64::get) as f32,
             // The phone reports the position only on changes, so add the time played since.
             position_ms: m.position_at(state::now_ms()) as f32,
             can_seek: m.can_seek(),
-            volume: m.volume.map(|v| f32::from(v.get())),
+            volume: m.music.volume.map(|v| f32::from(v.get())),
             // The stock Android app reports neither, so the buttons stay hidden for it.
-            shuffle: m.shuffle,
-            repeat: m.loop_status.map(Repeat::from),
+            shuffle: m.music.shuffle,
+            repeat: m.music.repeat,
         })
     }
 

@@ -519,24 +519,21 @@ fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyho
                         bytes,
                         result,
                     })) => {
-                        use kdeconnect_core::filetransfer::{
-                            TransferDirection, TransferInfo, TransferState,
-                        };
+                        use crate::state::{TransferEntry, TransferSource};
+                        use kdeconnect_core::filetransfer::TransferState;
                         let (state, path) = match result {
                             Ok(path) => (TransferState::Completed, Some(path)),
                             Err(error) => (TransferState::Failed(error), None),
                         };
                         downloads.remove(&id);
                         let active = active_download_status(&downloads);
-                        let info = TransferInfo {
+                        let info = TransferEntry {
                             transfer_id: format!("{}attachment-{session}-{id}", site.notice_prefix),
-                            device_id: String::new(),
+                            source: TransferSource::LocalDownload,
                             filename,
-                            direction: TransferDirection::Download,
                             bytes_transferred: bytes,
                             total_bytes: bytes,
                             path,
-                            phone_source_path: None,
                             state,
                         };
                         if ui

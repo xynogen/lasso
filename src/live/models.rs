@@ -1,4 +1,5 @@
-use kdeconnect_core::filetransfer::{TransferDirection, TransferInfo, TransferState};
+use crate::state::{TransferEntry, TransferSource};
+use kdeconnect_core::filetransfer::{TransferKind, TransferState};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -69,7 +70,9 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
             .transfers
             .iter()
             .filter(|t| {
-                t.device_id.is_empty() || selected.as_ref().is_some_and(|id| id.0 == t.device_id)
+                t.source
+                    .device()
+                    .is_none_or(|device| selected.as_ref() == Some(device))
             })
             .map(transfer_row)
             .collect();
@@ -115,8 +118,7 @@ fn phone_folder(
             );
             let transfer = state.transfers.iter().find(|t| {
                 !e.is_dir
-                    && t.device_id == id.0
-                    && t.phone_source_path.as_deref() == Some(e.path.as_str())
+                    && matches!(&t.source, TransferSource::Phone(TransferKind::DownloadFromPhone { device, source_path: Some(path) }) if device == id && path == &e.path)
             });
             let (progress, saved, detail) = match transfer {
                 Some(t) if t.state == TransferState::Transferring => {
@@ -187,11 +189,14 @@ fn refresh_devices(ui: &MainWindow, state: &AppState) {
         .map(|(id, d)| ui::Device {
             id: id.0.as_str().into(),
             name: d.name.as_str().into(),
-            tablet: d.device_type == "tablet",
+            tablet: d.device_type == kdeconnect_core::DeviceType::Tablet,
             connected: d.connected,
-            battery: d.battery.map_or(-1, i32::from),
-            charging: d.charging,
-            network: d.network.as_str().into(),
+            battery: d
+                .status
+                .battery
+                .map_or(-1, |battery| i32::from(battery.level.get())),
+            charging: d.status.battery.is_some_and(|battery| battery.charging),
+            network: d.status.network.as_str().into(),
             last_seen: "Offline".into(),
         })
         .collect();
@@ -225,25 +230,22 @@ fn refresh_devices(ui: &MainWindow, state: &AppState) {
     ui.set_pair_requests(ModelRc::new(VecModel::from(requests)));
 }
 
-fn transfer_row(t: &TransferInfo) -> Transfer {
+fn transfer_row(t: &TransferEntry) -> Transfer {
     let progress = if t.total_bytes > 0 {
         t.bytes_transferred as f32 / t.total_bytes as f32
     } else {
         0.0
     };
-    let direction = match t.direction {
-        TransferDirection::Upload => "Sent",
-        TransferDirection::Download => "Received",
+    let (direction, verb) = if t.source.is_download() {
+        ("Received", "received")
+    } else {
+        ("Sent", "sent")
     };
     let detail = match &t.state {
         TransferState::Failed(error) => format!("Failed: {error}"),
         TransferState::Cancelled => "Cancelled".into(),
         TransferState::Completed => format!("{direction} · {}", state::human_size(t.total_bytes)),
         TransferState::Transferring if t.total_bytes == 0 => {
-            let verb = match t.direction {
-                TransferDirection::Upload => "sent",
-                TransferDirection::Download => "received",
-            };
             format!("{} {verb}", state::human_size(t.bytes_transferred))
         }
         TransferState::Transferring => format!(
@@ -268,9 +270,9 @@ fn transfer_row(t: &TransferInfo) -> Transfer {
 pub(super) fn refresh_tray(tray: &Tray, state: &AppState) {
     let device = state.paired().find_map(|(_, d)| d.connected.then_some(d));
     let line: SharedString = match device {
-        Some(d) => match d.battery {
-            Some(b) if d.charging => format!("{} \u{b7} {b}%, charging", d.name).into(),
-            Some(b) => format!("{} \u{b7} {b}%", d.name).into(),
+        Some(d) => match d.status.battery {
+            Some(b) if b.charging => format!("{} · {}%, charging", d.name, b.level.get()).into(),
+            Some(b) => format!("{} · {}%", d.name, b.level.get()).into(),
             None => d.name.as_str().into(),
         },
         None => "No device connected".into(),
@@ -285,24 +287,24 @@ mod tests {
 
     #[test]
     fn only_finished_downloads_with_a_saved_path_can_be_opened() {
-        let mut transfer = TransferInfo {
+        let mut transfer = TransferEntry {
             transfer_id: "download".into(),
-            device_id: "phone".into(),
+            source: TransferSource::LocalDownload,
             filename: "report.pdf".into(),
-            direction: TransferDirection::Download,
             bytes_transferred: 1,
             total_bytes: 1,
             path: Some("/downloads/report.pdf".into()),
-            phone_source_path: None,
             state: TransferState::Completed,
         };
         assert!(transfer_row(&transfer).can_open);
         transfer.state = TransferState::Transferring;
         assert!(!transfer_row(&transfer).can_open);
         transfer.state = TransferState::Completed;
-        transfer.direction = TransferDirection::Upload;
+        transfer.source = TransferSource::Phone(TransferKind::UploadToPhone(
+            kdeconnect_core::device::DeviceId("phone".into()),
+        ));
         assert!(!transfer_row(&transfer).can_open);
-        transfer.direction = TransferDirection::Download;
+        transfer.source = TransferSource::LocalDownload;
         transfer.path = None;
         assert!(!transfer_row(&transfer).can_open);
     }

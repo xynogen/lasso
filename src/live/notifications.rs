@@ -262,7 +262,7 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
                     .transfers
                     .iter()
                     .find(|t| t.transfer_id == transfer_id)
-                    .map(|t| t.device_id.clone())
+                    .map(|t| t.source.device().cloned())
             })
             .flatten();
             let row = device
@@ -270,12 +270,12 @@ pub(super) fn bind_notifications(ui: &MainWindow, engine: &Engine) {
                     if action.as_str() != "Open Files" {
                         return None;
                     }
-                    if device.is_empty() {
+                    let Some(device) = device else {
                         return Some(usize::try_from(ui.get_selected_device()).unwrap_or(0));
-                    }
+                    };
                     ui.get_devices()
                         .iter()
-                        .position(|d| d.id.as_str() == device)
+                        .position(|d| d.id.as_str() == device.0)
                 })
                 .and_then(|row| i32::try_from(row).ok());
             if let Some(row) = row {

@@ -9,13 +9,13 @@ use std::{
 
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 
-use crate::{config, crypto, device::DeviceId, qsettings::Ini};
+use crate::{config, crypto, device::DeviceId, protocol::DeviceType, qsettings::Ini};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedDevice {
     pub id: String,
     pub name: String,
-    pub device_type: String,
+    pub device_type: DeviceType,
 }
 
 /// `trusted_devices`, kept in memory so the handshake and discovery never read
@@ -76,7 +76,7 @@ impl TrustStore {
         &self,
         id: &DeviceId,
         name: &str,
-        device_type: &str,
+        device_type: DeviceType,
         protocol_version: usize,
         cert_der: &[u8],
     ) -> anyhow::Result<()> {
@@ -85,7 +85,7 @@ impl TrustStore {
             ini.set(&id.0, "certificate", &crypto::to_pem(cert_der));
             ini.set(&id.0, "name", name);
             ini.set(&id.0, "protocolVersion", &protocol_version.to_string());
-            ini.set(&id.0, "type", device_type);
+            ini.set(&id.0, "type", &device_type.to_string());
             true
         })
     }
@@ -96,16 +96,23 @@ impl TrustStore {
         &self,
         id: &DeviceId,
         name: &str,
-        device_type: &str,
+        device_type: DeviceType,
         protocol_version: usize,
     ) -> anyhow::Result<()> {
         let version = protocol_version.to_string();
+        let kind = device_type.to_string();
         let wanted = [
             ("name", name),
             ("protocolVersion", version.as_str()),
-            ("type", device_type),
+            ("type", kind.as_str()),
         ];
         self.update(|ini| {
+            // A peer with an unrecognized type must not erase an existing type string.
+            let wanted = if device_type == DeviceType::Unknown {
+                &wanted[..2]
+            } else {
+                &wanted[..]
+            };
             let known = ini.groups().contains(&id.0);
             if !known
                 || wanted
@@ -157,7 +164,14 @@ fn read_entries(path: &Path) -> anyhow::Result<Vec<Entry>> {
             Entry {
                 device: TrustedDevice {
                     name: ini.get(&id, "name").unwrap_or_else(|| "unnamed".to_owned()),
-                    device_type: ini.get(&id, "type").unwrap_or_else(|| "unknown".to_owned()),
+                    device_type: ini.get(&id, "type").map_or(DeviceType::Unknown, |value| {
+                        use serde::{
+                            Deserialize,
+                            de::value::{Error, StrDeserializer},
+                        };
+                        DeviceType::deserialize(StrDeserializer::<Error>::new(&value))
+                            .unwrap_or_default()
+                    }),
                     id,
                 },
                 certificate,
@@ -183,7 +197,9 @@ mod tests {
         std::fs::write(&path, "[keep]\nname=Laptop\ntype=laptop\n").unwrap();
         let store = TrustStore::load(path.clone()).unwrap();
 
-        store.trust(&id("abc"), "Pixel 9", "phone", 8, DER).unwrap();
+        store
+            .trust(&id("abc"), "Pixel 9", DeviceType::Phone, 8, DER)
+            .unwrap();
         assert_eq!(store.certificate(&id("abc")).as_deref(), Some(DER));
         assert!(store.is_trusted(&id("abc")));
         assert!(
@@ -194,7 +210,7 @@ mod tests {
 
         let before = std::fs::read_to_string(&path).unwrap();
         store
-            .update_info(&id("abc"), "Pixel 9", "phone", 8)
+            .update_info(&id("abc"), "Pixel 9", DeviceType::Phone, 8)
             .unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -202,9 +218,11 @@ mod tests {
             "no-op update must not rewrite"
         );
         store
-            .update_info(&id("abc"), "Pixel 10", "phone", 8)
+            .update_info(&id("abc"), "Pixel 10", DeviceType::Phone, 8)
             .unwrap();
-        store.update_info(&id("nobody"), "X", "phone", 8).unwrap();
+        store
+            .update_info(&id("nobody"), "X", DeviceType::Phone, 8)
+            .unwrap();
 
         let devices = store.list();
         assert_eq!(devices.len(), 2);
@@ -213,7 +231,7 @@ mod tests {
             TrustedDevice {
                 id: "abc".into(),
                 name: "Pixel 10".into(),
-                device_type: "phone".into()
+                device_type: DeviceType::Phone,
             }
         );
 
@@ -246,9 +264,28 @@ mod tests {
         let store = TrustStore::load(path.clone()).unwrap();
         std::fs::write(&path, "[other]\nname=Tablet\ntype=tablet\n").unwrap();
 
-        store.trust(&id("abc"), "Pixel", "phone", 8, DER).unwrap();
+        store
+            .trust(&id("abc"), "Pixel", DeviceType::Phone, 8, DER)
+            .unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("[other]\nname=Tablet\n"), "{text}");
         assert_eq!(store.list().len(), 2);
+    }
+
+    #[test]
+    fn unknown_device_types_do_not_overwrite_the_saved_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trusted_devices");
+        std::fs::write(&path, "[peer]\nname=Watch\ntype=smartwatch\n").unwrap();
+        let store = TrustStore::load(path.clone()).unwrap();
+        assert_eq!(store.list()[0].device_type, DeviceType::Unknown);
+        let wire: DeviceType = serde_json::from_str(r#""smartwatch""#).unwrap();
+        assert_eq!(wire, DeviceType::Unknown);
+        store.update_info(&id("peer"), "New name", wire, 8).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("type=smartwatch")
+        );
     }
 }

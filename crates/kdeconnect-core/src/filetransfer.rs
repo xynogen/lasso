@@ -12,7 +12,7 @@ use tokio::{
     time::{Duration, Interval, interval},
 };
 
-use crate::event::ConnectionEvent;
+use crate::{device::DeviceId, event::ConnectionEvent};
 
 #[pin_project]
 pub(crate) struct TransferAdapter<R: AsyncRead> {
@@ -88,11 +88,26 @@ pub(crate) fn send_progress(percent: u8, notify_tx: mpsc::UnboundedSender<Connec
     let _ = notify_tx.send(ConnectionEvent::UpdateTransferProgress(percent));
 }
 
-/// Direction from the desktop's perspective.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransferDirection {
-    Upload,
-    Download,
+/// How the file moves between the desktop and a phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferKind {
+    UploadToPhone(DeviceId),
+    DownloadFromPhone {
+        device: DeviceId,
+        source_path: Option<String>,
+    },
+}
+
+impl TransferKind {
+    pub fn device(&self) -> &DeviceId {
+        match self {
+            Self::UploadToPhone(device) | Self::DownloadFromPhone { device, .. } => device,
+        }
+    }
+
+    pub fn is_download(&self) -> bool {
+        matches!(self, Self::DownloadFromPhone { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,16 +122,13 @@ pub enum TransferState {
 #[derive(Debug, Clone)]
 pub struct TransferInfo {
     pub transfer_id: String,
-    pub device_id: String,
+    pub kind: TransferKind,
     pub filename: String,
-    pub direction: TransferDirection,
     pub bytes_transferred: u64,
     pub total_bytes: u64,
     /// Local path: the source file for uploads, the saved file for downloads
     /// (set once it is published).
     pub path: Option<PathBuf>,
-    /// Full remote path for downloads initiated from the phone browser.
-    pub phone_source_path: Option<String>,
     pub state: TransferState,
 }
 
@@ -155,11 +167,9 @@ pub(crate) struct FileTransfer {
 
 impl FileTransfer {
     pub fn new(
-        device_id: &str,
+        kind: TransferKind,
         filename: &str,
-        direction: TransferDirection,
         total_bytes: u64,
-        phone_source_path: Option<&str>,
         events: mpsc::UnboundedSender<ConnectionEvent>,
         transfers: &Transfers,
     ) -> Self {
@@ -169,13 +179,11 @@ impl FileTransfer {
         let transfer = Self {
             progress: TransferInfo {
                 transfer_id,
-                device_id: device_id.to_owned(),
+                kind,
                 filename: filename.to_owned(),
-                direction,
                 bytes_transferred: 0,
                 total_bytes,
                 path: None,
-                phone_source_path: phone_source_path.map(str::to_owned),
                 state: TransferState::Transferring,
             },
             events,
@@ -255,11 +263,9 @@ fn dropping_an_unfinished_transfer_reports_one_terminal_status_and_keeps_native_
     let path = Path::new("file");
     for cancelled in [false, true] {
         let mut transfer = FileTransfer::new(
-            "phone",
+            TransferKind::UploadToPhone(DeviceId("phone".into())),
             "file",
-            TransferDirection::Upload,
             1,
-            None,
             tx.clone(),
             &transfers,
         );
@@ -344,20 +350,19 @@ mod tests {
         let (events, mut received) = mpsc::unbounded_channel();
         let transfers = Transfers::default();
         let mut first = FileTransfer::new(
-            "device-a",
+            TransferKind::DownloadFromPhone {
+                device: DeviceId("device-a".into()),
+                source_path: Some("/DCIM/same.txt".into()),
+            },
             "same.txt",
-            TransferDirection::Download,
             4,
-            Some("/DCIM/same.txt"),
             events.clone(),
             &transfers,
         );
         let mut second = FileTransfer::new(
-            "device-a",
+            TransferKind::UploadToPhone(DeviceId("device-a".into())),
             "same.txt",
-            TransferDirection::Upload,
             3,
-            None,
             events,
             &transfers,
         );
@@ -365,7 +370,9 @@ mod tests {
         let ConnectionEvent::FileTransferProgress(started) = received.try_recv().unwrap() else {
             panic!("expected initial transfer progress")
         };
-        assert_eq!(started.phone_source_path.as_deref(), Some("/DCIM/same.txt"));
+        assert!(
+            matches!(&started.kind, TransferKind::DownloadFromPhone { source_path: Some(path), .. } if path == "/DCIM/same.txt")
+        );
         let partial = copy_payload(&b"abc"[..], &mut Vec::new(), Some(4), Some(&mut first)).await;
         first.finish(&partial);
         let complete = copy_payload(&b"abc"[..], &mut Vec::new(), Some(3), Some(&mut second)).await;
@@ -379,13 +386,13 @@ mod tests {
             }
         }
         assert_eq!(finished.len(), 2);
-        assert_eq!(finished[0].device_id, "device-a");
+        assert_eq!(finished[0].kind.device(), &DeviceId("device-a".into()));
         assert_eq!(finished[0].filename, "same.txt");
-        assert_eq!(finished[0].phone_source_path, started.phone_source_path);
+        assert_eq!(finished[0].kind, started.kind);
         assert_eq!(finished[0].bytes_transferred, 3);
         assert!(matches!(&finished[0].state, TransferState::Failed(error) if !error.is_empty()));
-        assert_eq!(finished[0].direction, TransferDirection::Download);
-        assert_eq!(finished[1].direction, TransferDirection::Upload);
+        assert!(finished[0].kind.is_download());
+        assert!(!finished[1].kind.is_download());
         assert_eq!(finished[1].bytes_transferred, 3);
         assert_eq!(finished[1].state, TransferState::Completed);
     }
@@ -395,11 +402,9 @@ mod tests {
         let (events, mut received) = mpsc::unbounded_channel();
         let transfers = Transfers::default();
         let mut transfer = FileTransfer::new(
-            "d",
+            TransferKind::UploadToPhone(DeviceId("d".into())),
             "big.bin",
-            TransferDirection::Upload,
             10,
-            None,
             events,
             &transfers,
         );

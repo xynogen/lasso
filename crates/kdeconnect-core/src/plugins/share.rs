@@ -9,7 +9,7 @@ use tracing::info;
 use crate::{
     device::Device,
     event::ConnectionEvent,
-    filetransfer::{FileTransfer, TransferDirection, Transfers, until_cancelled},
+    filetransfer::{FileTransfer, TransferKind, Transfers, until_cancelled},
     protocol::PacketPayloadTransferInfo,
     transport::receive_payload,
 };
@@ -49,11 +49,12 @@ impl ShareRequest {
         match self {
             ShareRequest::File(f) => {
                 let mut progress = FileTransfer::new(
-                    &device.device_id.0,
+                    TransferKind::DownloadFromPhone {
+                        device: device.device_id.clone(),
+                        source_path: None,
+                    },
                     &f.filename,
-                    TransferDirection::Download,
                     payload.1.unwrap_or(0),
-                    None,
                     events.clone(),
                     transfers,
                 );

@@ -321,11 +321,7 @@ pub fn bind_whatsapp(ui: &MainWindow) -> Vec<slint::Timer> {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn show_local_transfer(
-    ui: &MainWindow,
-    transfer: kdeconnect_core::filetransfer::TransferInfo,
-    active: Option<String>,
-) {
+fn show_local_transfer(ui: &MainWindow, transfer: state::TransferEntry, active: Option<String>) {
     use kdeconnect_core::filetransfer::TransferState;
     let status = match &transfer.state {
         TransferState::Completed => format!("Saved to Downloads: {}", transfer.filename),
@@ -334,12 +330,7 @@ fn show_local_transfer(
     };
     ui.set_web_download_ready(active.is_none());
     ui.set_web_download_status(active.unwrap_or(status).into());
-    update(Some(ui), |state| {
-        (
-            state.apply(ConnectionEvent::FileTransferProgress(transfer)),
-            (),
-        )
-    });
+    update(Some(ui), |state| (state.apply_transfer(transfer), ()));
 }
 
 fn panel_notification_sink(ui: &MainWindow) -> NotificationSink {

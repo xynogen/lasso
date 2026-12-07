@@ -1,7 +1,11 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::sync::mpsc;
 
-use crate::{device::DeviceState, event::ConnectionEvent};
+use crate::{
+    device::{BatteryStatus, DeviceState},
+    event::ConnectionEvent,
+    percent::Percent,
+};
 
 fn serialize_threshold<S>(x: &bool, s: S) -> Result<S::Ok, S::Error>
 where
@@ -26,22 +30,10 @@ where
     }
 }
 
-fn deserialize_charge<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
-    let charge = u8::deserialize(deserializer)?;
-    if charge <= 100 {
-        Ok(charge)
-    } else {
-        Err(serde::de::Error::invalid_value(
-            serde::de::Unexpected::Unsigned(charge.into()),
-            &"a battery percentage in 0..=100",
-        ))
-    }
-}
-
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Battery {
-    #[serde(rename = "currentCharge", deserialize_with = "deserialize_charge")]
-    pub charge: u8,
+    #[serde(rename = "currentCharge")]
+    pub charge: Percent,
     #[serde(rename = "isCharging")]
     pub is_charging: bool,
     #[serde(
@@ -60,10 +52,10 @@ impl Battery {
     ) {
         let _ = event.send(ConnectionEvent::StateUpdated((
             device,
-            DeviceState::Battery {
+            DeviceState::Battery(BatteryStatus {
                 level: self.charge,
                 charging: self.is_charging,
-            },
+            }),
         )));
     }
 }
@@ -80,7 +72,7 @@ mod tests {
         assert_eq!(
             battery,
             Battery {
-                charge: 15,
+                charge: Percent::clamped(15),
                 is_charging: false,
                 under_threshold: true
             }

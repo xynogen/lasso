@@ -187,7 +187,7 @@ pub(super) fn player_control(engine: &Engine, device: DeviceId, command: PlayerC
         s.state
             .media
             .get(&device)
-            .map(|m| &m.player)
+            .map(|m| &m.music.player)
             .filter(|p| !p.is_empty())
             .cloned()
     })
@@ -350,10 +350,8 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
     });
 }
 
-pub(super) fn saved_download(t: &kdeconnect_core::filetransfer::TransferInfo) -> bool {
-    t.direction == kdeconnect_core::filetransfer::TransferDirection::Download
-        && t.state == TransferState::Completed
-        && t.path.is_some()
+pub(super) fn saved_download(t: &crate::state::TransferEntry) -> bool {
+    t.source.is_download() && t.state == TransferState::Completed && t.path.is_some()
 }
 
 /// Files dragged from the desktop onto the Files page: count them while they hover, send
@@ -442,7 +440,10 @@ mod tests {
         state.media.insert(
             device.clone(),
             state::Media {
-                player: "Music".into(),
+                music: crate::platform::MusicState {
+                    player: "Music".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );

@@ -29,7 +29,8 @@ use ::windows::{
 };
 
 use super::{
-    Desktop, Notices, Notify, Percent, PlayerCommand, Players, Repeat, Track, Unsupported,
+    Desktop, MusicState, Notices, Notify, Percent, PlayerCommand, Players, Repeat, Track,
+    Unsupported,
 };
 
 #[derive(Default)]
@@ -206,31 +207,33 @@ fn track(session: &Session, id: String) -> WinResult<Track> {
         .unwrap_or((None, 0));
     let volume = browser_volume(&player);
     Ok(Track {
-        player,
         id,
-        title: metadata.Title()?.to_string(),
-        artist: metadata.Artist()?.to_string(),
-        playing: playback.PlaybackStatus()? == PlaybackStatus::Playing,
-        length_ms,
-        position_ms,
-        seekable: controls.IsPlaybackPositionEnabled().unwrap_or(false),
-        shuffle: controls
-            .IsShuffleEnabled()
-            .unwrap_or(false)
-            .then(|| playback.IsShuffleActive().ok()?.Value().ok())
-            .flatten(),
-        repeat: controls
-            .IsRepeatEnabled()
-            .unwrap_or(false)
-            .then(|| match playback.AutoRepeatMode().ok()?.Value().ok()? {
-                RepeatMode::None => Some(Repeat::Off),
-                RepeatMode::Track => Some(Repeat::Track),
-                RepeatMode::List => Some(Repeat::All),
-                _ => None,
-            })
-            .flatten(),
-        volume,
-        art_file: None,
+        music: MusicState {
+            player,
+            title: metadata.Title()?.to_string(),
+            artist: metadata.Artist()?.to_string(),
+            playing: playback.PlaybackStatus()? == PlaybackStatus::Playing,
+            length_ms,
+            position_ms,
+            seekable: controls.IsPlaybackPositionEnabled().unwrap_or(false),
+            shuffle: controls
+                .IsShuffleEnabled()
+                .unwrap_or(false)
+                .then(|| playback.IsShuffleActive().ok()?.Value().ok())
+                .flatten(),
+            repeat: controls
+                .IsRepeatEnabled()
+                .unwrap_or(false)
+                .then(|| match playback.AutoRepeatMode().ok()?.Value().ok()? {
+                    RepeatMode::None => Some(Repeat::Off),
+                    RepeatMode::Track => Some(Repeat::Track),
+                    RepeatMode::List => Some(Repeat::All),
+                    _ => None,
+                })
+                .flatten(),
+            volume,
+            ..Default::default()
+        },
     })
 }
 

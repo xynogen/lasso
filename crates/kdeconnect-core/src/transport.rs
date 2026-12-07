@@ -23,7 +23,7 @@ use crate::{
     device::DeviceId,
     filetransfer::{FileTransfer, copy_payload},
     plugin_config,
-    protocol::{Identity, PacketType, ProtocolPacket},
+    protocol::{DeviceType, Identity, PacketType, ProtocolPacket},
     trust::TrustStore,
 };
 
@@ -55,7 +55,7 @@ pub enum TransportEvent {
         addr: SocketAddr,
         id: DeviceId,
         name: String,
-        device_type: String,
+        device_type: DeviceType,
         protocol_version: usize,
         /// Peer certificate (DER) presented in this TLS session.
         certificate: Vec<u8>,
@@ -227,7 +227,7 @@ async fn complete_handshake(
         addr: peer,
         id: id.clone(),
         name: peer_identity.device_name,
-        device_type: peer_identity.device_type.to_string(),
+        device_type: peer_identity.device_type,
         protocol_version: peer_identity.protocol_version,
         certificate,
         write_tx,

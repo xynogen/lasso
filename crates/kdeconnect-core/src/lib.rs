@@ -8,7 +8,7 @@ use tracing::{debug, info};
 use crate::{
     device::{Device, DeviceId, DeviceManager},
     event::{AppEvent, ConnectionEvent, CoreEvent},
-    filetransfer::{FileTransfer, TransferAdapter, TransferDirection},
+    filetransfer::{FileTransfer, TransferAdapter, TransferKind},
     plugin_config::PluginId,
     plugin_interface::PluginRegistry,
     plugins::{
@@ -27,6 +27,7 @@ pub mod device;
 pub mod event;
 pub mod filetransfer;
 pub(crate) mod pairing;
+pub mod percent;
 pub mod plugin_config;
 pub(crate) mod plugin_interface;
 pub mod plugins;
@@ -36,7 +37,7 @@ pub(crate) mod transport;
 pub mod trust;
 
 // Re-export commonly used protocol types for external crates
-pub use protocol::{PacketType, ProtocolPacket};
+pub use protocol::{DeviceType, PacketType, ProtocolPacket};
 
 /// App-selected destinations for received data, separate from KDE Connect pairing config.
 #[derive(Clone)]
@@ -260,7 +261,7 @@ impl KdeConnectCore {
                     && let Err(e) = self.trust.update_info(
                         &id,
                         &device.name,
-                        &device.device_type,
+                        device.device_type,
                         protocol_version,
                     )
                 {
@@ -441,11 +442,12 @@ impl KdeConnectCore {
                 let phone = self.phone_storage(&device);
                 let name = path.rsplit('/').next().unwrap_or_default();
                 let mut progress = FileTransfer::new(
-                    &device.0,
+                    TransferKind::DownloadFromPhone {
+                        device: device.clone(),
+                        source_path: Some(path.clone()),
+                    },
                     name,
-                    TransferDirection::Download,
                     0,
-                    Some(&path),
                     self.conn_tx.clone(),
                     &self.plugin_registry.transfers,
                 );
@@ -578,11 +580,9 @@ impl KdeConnectCore {
                     );
                     let fail = |error: anyhow::Error| {
                         FileTransfer::new(
-                            &device_id.0,
+                            TransferKind::UploadToPhone(device_id.clone()),
                             &name,
-                            TransferDirection::Upload,
                             0,
-                            None,
                             self.conn_tx.clone(),
                             &self.plugin_registry.transfers,
                         )
@@ -607,11 +607,9 @@ impl KdeConnectCore {
                         }
                     };
                     let mut progress = FileTransfer::new(
-                        &device_id.0,
+                        TransferKind::UploadToPhone(device_id.clone()),
                         &name,
-                        TransferDirection::Upload,
                         file.size,
-                        None,
                         self.conn_tx.clone(),
                         &self.plugin_registry.transfers,
                     );
@@ -1212,7 +1210,7 @@ mod tests {
         use super::{
             KdeConnectCore,
             event::ConnectionEvent,
-            filetransfer::{FileTransfer, TransferDirection, TransferState},
+            filetransfer::{FileTransfer, TransferKind, TransferState},
         };
         use std::{
             net::{Ipv4Addr, TcpListener, UdpSocket},
@@ -1233,11 +1231,12 @@ mod tests {
                 .await
                 .unwrap();
             let transfer = FileTransfer::new(
-                "phone",
+                TransferKind::DownloadFromPhone {
+                    device: crate::device::DeviceId("phone".into()),
+                    source_path: None,
+                },
                 "pending",
-                TransferDirection::Download,
                 1,
-                None,
                 core.conn_tx.clone(),
                 &core.plugin_registry.transfers,
             );
