@@ -53,13 +53,13 @@ export component TransferRow inherits HorizontalLayout {
         }
     }
     IconButton {
-        visible: item.path != "";
-        enabled: item.path != "";
+        visible: item.can-show-in-folder;
+        enabled: item.can-show-in-folder;
         label: "Show in folder";
         icon: IconSet.Folder;
         size: 22px;
         y: (parent.height - self.height) / 2;
-        clicked => { root.open-folder(item.path); }
+        clicked => { root.open-folder(item.id); }
     }
     // Trailing status: a check or the progress number, right-aligned so rows line up.
     // Icon or number with a spoken label, so status never relies on colour alone.

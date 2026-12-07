@@ -18,7 +18,10 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
     }
 
     let selected = selected_id(ui);
-    let device = selected.as_ref().and_then(|id| state.devices.get(id));
+    let selected_device = selected
+        .as_ref()
+        .and_then(|id| state.devices.get(id).map(|d| (id, d)));
+    let device = selected_device.map(|(_, d)| d);
     if changed.devices || changed.media {
         super::bar::show(ui, state);
         let commands: Vec<CommandPreview> = device
@@ -39,10 +42,10 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
         ui.set_can_browse_storage(device.is_some_and(|d| d.connected));
     }
     if changed.devices || changed.storage || changed.transfers {
-        ui.set_phone_folder(phone_folder(state, device));
+        ui.set_phone_folder(phone_folder(state, selected_device));
     }
     if changed.devices || changed.messages {
-        refresh_messages(ui, state, device);
+        refresh_messages(ui, state, selected_device);
     }
     if changed.devices || changed.notifications {
         let list = state.panel_notifications(selected.as_ref().map(|id| id.0.as_str()));
@@ -76,12 +79,15 @@ pub fn refresh(ui: &MainWindow, state: &AppState, changed: &state::Changed) {
 
 /// The open phone folder for the selected device, or a closed one.
 /// Hidden entries (names starting with `.`) are left out, as phone file managers do.
-pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>) -> PhoneFolder {
-    let Some((open, device)) = state
+fn phone_folder(
+    state: &AppState,
+    device: Option<(&kdeconnect_core::device::DeviceId, &state::DeviceView)>,
+) -> PhoneFolder {
+    let Some((open, (id, device))) = state
         .storage
         .as_ref()
         .zip(device)
-        .filter(|(open, device)| open.device.0 == device.id)
+        .filter(|(open, (id, _))| &open.device == *id)
     else {
         return PhoneFolder::default();
     };
@@ -109,7 +115,7 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
             );
             let transfer = state.transfers.iter().find(|t| {
                 !e.is_dir
-                    && t.device_id == device.id
+                    && t.device_id == id.0
                     && t.phone_source_path.as_deref() == Some(e.path.as_str())
             });
             let (progress, saved, detail) = match transfer {
@@ -117,8 +123,8 @@ pub(super) fn phone_folder(state: &AppState, device: Option<&state::DeviceView>)
                     let row = transfer_row(t);
                     (row.progress, String::new(), row.detail.to_string())
                 }
-                Some(t) if t.state == TransferState::Completed => {
-                    (1.0, t.path.clone(), "Saved to Downloads".to_owned())
+                Some(t) if super::callbacks::saved_download(t) => {
+                    (1.0, t.transfer_id.clone(), "Saved to Downloads".to_owned())
                 }
                 _ => (
                     -1.0,
@@ -178,8 +184,8 @@ fn refresh_devices(ui: &MainWindow, state: &AppState) {
     let previous = selected_id(ui);
     let devices: Vec<ui::Device> = state
         .paired()
-        .map(|d| ui::Device {
-            id: d.id.as_str().into(),
+        .map(|(id, d)| ui::Device {
+            id: id.0.as_str().into(),
             name: d.name.as_str().into(),
             tablet: d.device_type == "tablet",
             connected: d.connected,
@@ -202,8 +208,8 @@ fn refresh_devices(ui: &MainWindow, state: &AppState) {
     ui.set_selected_device(i32::try_from(selected).unwrap_or(0));
     let nearby: Vec<Nearby> = state
         .nearby()
-        .map(|d| Nearby {
-            id: d.id.as_str().into(),
+        .map(|(id, d)| Nearby {
+            id: id.0.as_str().into(),
             name: d.name.as_str().into(),
         })
         .collect();
@@ -254,13 +260,13 @@ fn transfer_row(t: &TransferInfo) -> Transfer {
         progress_known: t.total_bytes > 0,
         done: t.state == TransferState::Completed,
         running: t.state == TransferState::Transferring,
-        path: t.path.as_str().into(),
+        can_show_in_folder: t.path.is_some(),
         can_open: super::callbacks::saved_download(t),
     }
 }
 
 pub(super) fn refresh_tray(tray: &Tray, state: &AppState) {
-    let device = state.paired().find(|d| d.connected);
+    let device = state.paired().find_map(|(_, d)| d.connected.then_some(d));
     let line: SharedString = match device {
         Some(d) => match d.battery {
             Some(b) if d.charging => format!("{} \u{b7} {b}%, charging", d.name).into(),
@@ -286,7 +292,7 @@ mod tests {
             direction: TransferDirection::Download,
             bytes_transferred: 1,
             total_bytes: 1,
-            path: "/downloads/report.pdf".into(),
+            path: Some("/downloads/report.pdf".into()),
             phone_source_path: None,
             state: TransferState::Completed,
         };
@@ -297,7 +303,7 @@ mod tests {
         transfer.direction = TransferDirection::Upload;
         assert!(!transfer_row(&transfer).can_open);
         transfer.direction = TransferDirection::Download;
-        transfer.path.clear();
+        transfer.path = None;
         assert!(!transfer_row(&transfer).can_open);
     }
 

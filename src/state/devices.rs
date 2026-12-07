@@ -4,7 +4,6 @@ use super::AppState;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DeviceView {
-    pub id: String,
     pub name: String,
     pub device_type: String,
     pub paired: bool,
@@ -22,9 +21,8 @@ impl AppState {
         let mut state = Self::default();
         for t in trusted {
             state.devices.insert(
-                DeviceId(t.id.clone()),
+                DeviceId(t.id),
                 DeviceView {
-                    id: t.id,
                     name: t.name,
                     device_type: t.device_type,
                     paired: true,
@@ -35,9 +33,9 @@ impl AppState {
         state
     }
 
-    pub fn paired(&self) -> impl Iterator<Item = &DeviceView> {
-        let mut list: Vec<_> = self.devices.values().filter(|d| d.paired).collect();
-        list.sort_by(|a, b| {
+    pub fn paired(&self) -> impl Iterator<Item = (&DeviceId, &DeviceView)> {
+        let mut list: Vec<_> = self.devices.iter().filter(|(_, d)| d.paired).collect();
+        list.sort_by(|(_, a), (_, b)| {
             b.connected
                 .cmp(&a.connected)
                 .then_with(|| a.name.cmp(&b.name))
@@ -45,13 +43,13 @@ impl AppState {
         list.into_iter()
     }
 
-    pub fn nearby(&self) -> impl Iterator<Item = &DeviceView> {
+    pub fn nearby(&self) -> impl Iterator<Item = (&DeviceId, &DeviceView)> {
         let mut list: Vec<_> = self
             .devices
-            .values()
-            .filter(|d| !d.paired && d.connected)
+            .iter()
+            .filter(|(_, d)| !d.paired && d.connected)
             .collect();
-        list.sort_by(|a, b| a.name.cmp(&b.name));
+        list.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
         list.into_iter()
     }
 

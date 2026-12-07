@@ -307,7 +307,7 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
                 .transfers
                 .iter()
                 .find(|t| t.transfer_id == id.as_str() && saved_download(t))
-                .map(|t| std::path::PathBuf::from(&t.path))
+                .and_then(|t| t.path.clone())
         })
         .flatten();
         let Some(path) = path else { return };
@@ -329,11 +329,21 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
         });
     });
     let weak = ui.as_weak();
-    ui.on_open_folder(move |path| {
+    ui.on_open_folder(move |id| {
+        let Some(path) = with_shared(|s| {
+            s.state
+                .transfers
+                .iter()
+                .find(|t| t.transfer_id == id.as_str())
+                .and_then(|t| t.path.clone())
+        })
+        .flatten() else {
+            return;
+        };
         let weak = weak.clone();
         let desktop = desktop.clone();
         std::thread::spawn(move || {
-            if let Err(err) = desktop.open_folder(std::path::Path::new(path.as_str())) {
+            if let Err(err) = desktop.open_folder(&path) {
                 let _ = weak.upgrade_in_event_loop(move |ui| ui.set_preview_feedback(err.into()));
             }
         });
@@ -343,7 +353,7 @@ pub(super) fn bind_window(ui: &MainWindow, engine: Engine, desktop: Arc<dyn Desk
 pub(super) fn saved_download(t: &kdeconnect_core::filetransfer::TransferInfo) -> bool {
     t.direction == kdeconnect_core::filetransfer::TransferDirection::Download
         && t.state == TransferState::Completed
-        && !t.path.is_empty()
+        && t.path.is_some()
 }
 
 /// Files dragged from the desktop onto the Files page: count them while they hover, send
@@ -406,8 +416,8 @@ pub(super) fn bind_tray(
         let device = with_shared(|s| {
             s.state
                 .paired()
-                .find(|d| d.connected)
-                .map(|d| DeviceId(d.id.clone()))
+                .find(|(_, d)| d.connected)
+                .map(|(id, _)| id.clone())
         })
         .flatten();
         device_action(&e, &desktop, &ui, device, action);

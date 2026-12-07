@@ -63,6 +63,13 @@ pub struct MprisPlayer {
     pub url: Option<String>,
 }
 
+impl MprisPlayer {
+    /// A track update without a cover clears it. A partial update leaves it alone.
+    pub fn updates_album_art(&self) -> bool {
+        self.title.is_some() || self.album_art_url.is_some()
+    }
+}
+
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MprisLoopStatus {
     None,
@@ -115,6 +122,11 @@ pub fn album_art_key(album_art_url: &str) -> String {
     format!("{hash:x}")
 }
 
+/// Whether a completed download belongs to the current remote cover URL.
+pub fn matches_album_art(path: &str, url: &str) -> bool {
+    path.ends_with(&format!("_{}.art", album_art_key(url)))
+}
+
 /// Existing phone art for this track, if a previous connection downloaded it.
 pub fn cached_album_art(
     cache: &std::path::Path,
@@ -125,17 +137,23 @@ pub fn cached_album_art(
     if url.is_empty() {
         return None;
     }
-    let sanitized_player: String = player
+    let path = album_art_path(cache, device_id, player, url);
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
+fn album_art_path(
+    cache: &std::path::Path,
+    device_id: &str,
+    player: &str,
+    url: &str,
+) -> std::path::PathBuf {
+    let player: String = player
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '_' })
         .collect();
-    let path = cache.join("album_art").join(format!(
-        "{}_{}_{}.art",
-        device_id,
-        sanitized_player,
-        album_art_key(url)
-    ));
-    path.is_file().then(|| path.to_string_lossy().into_owned())
+    cache
+        .join("album_art")
+        .join(format!("{device_id}_{player}_{}.art", album_art_key(url)))
 }
 
 /// Downloads phone-sent album art (a `Mpris::TransferringArt` payload) to a
@@ -149,18 +167,8 @@ pub async fn download_album_art(
     cache: &std::path::Path,
     client_config: std::sync::Arc<rustls::ClientConfig>,
 ) -> anyhow::Result<String> {
-    let cache_dir = cache.join("album_art");
-    tokio::fs::create_dir_all(&cache_dir).await?;
-
-    let hash = album_art_key(album_art_url);
-    let sanitized_player: String = player
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '_' })
-        .collect();
-    let dest = cache_dir.join(format!(
-        "{}_{}_{}.art",
-        device.device_id.0, sanitized_player, hash
-    ));
+    let dest = album_art_path(cache, &device.device_id.0, player, album_art_url);
+    tokio::fs::create_dir_all(cache.join("album_art")).await?;
 
     let mut remote_addr = device.address;
     remote_addr.set_port(info.port);

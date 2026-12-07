@@ -10,9 +10,7 @@ pub const SMS_PAGE: u32 = 50;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum History {
     Loading(HistoryRequest),
-    Failed {
-        older: bool,
-    },
+    Failed(HistoryRequest),
     /// `more`: the last page was full, so older messages may exist.
     Loaded {
         more: bool,
@@ -86,7 +84,7 @@ impl AppState {
         let older = match (action, self.history.get(&key)) {
             (HistoryAction::Open, None) => false,
             (HistoryAction::Older, Some(History::Loaded { more: true })) => true,
-            (HistoryAction::Retry, Some(History::Failed { older })) => *older,
+            (HistoryAction::Retry, Some(History::Failed(request))) => request.before.is_some(),
             _ => return None,
         };
         // Android includes messages dated exactly at the cursor.
@@ -111,9 +109,7 @@ impl AppState {
         if *history != History::Loading(request) {
             return false;
         }
-        *history = History::Failed {
-            older: request.before.is_some(),
-        };
+        *history = History::Failed(request);
         true
     }
 
@@ -135,13 +131,11 @@ impl AppState {
 
     pub(super) fn merge_messages(&mut self, id: DeviceId, sms: SmsMessages) {
         let threads = self.messages.entry(id.clone()).or_default();
-        let mut touched: Vec<(i64, usize)> = Vec::new();
+        let mut touched = HashMap::new();
         for message in sms.messages {
             let thread = threads.entry(message.thread_id).or_default();
-            match touched.iter_mut().find(|(t, _)| *t == message.thread_id) {
-                Some((_, n)) => *n += 1,
-                None => touched.push((message.thread_id, 1)),
-            }
+            let dates = touched.entry(message.thread_id).or_insert_with(Vec::new);
+            dates.push(message.date);
             // SMS and MMS ids come from separate tables, so the date is part of the key.
             match thread
                 .iter_mut()
@@ -151,17 +145,23 @@ impl AppState {
                 None => thread.push(message),
             }
         }
-        for (thread, count) in touched {
+        for (thread, dates) in touched {
             if let Some(list) = threads.get_mut(&thread) {
                 list.sort_by_key(|m| m.date);
             }
-            // The phone does not identify which request produced a batch.
+            // The protocol has no request ID. For older pages, ignore messages past the cursor.
             if let Some(h) = self.history.get_mut(&(id.clone(), thread))
-                && matches!(h, History::Loading(_) | History::Failed { .. })
+                && let History::Loading(request) | History::Failed(request) = *h
             {
-                *h = History::Loaded {
-                    more: u32::try_from(count).is_ok_and(|n| n >= SMS_PAGE),
-                };
+                let count = dates
+                    .iter()
+                    .filter(|&&date| request.before.is_none_or(|before| date <= before))
+                    .count();
+                if count != 0 {
+                    *h = History::Loaded {
+                        more: count >= SMS_PAGE as usize,
+                    };
+                }
             }
         }
     }
@@ -256,7 +256,7 @@ mod tests {
             None
         );
         assert!(state.fail_history(PHONE, THREAD, first));
-        assert_eq!(history(&state), History::Failed { older: false });
+        assert_eq!(history(&state), History::Failed(first));
         assert_eq!(
             state.request_history(PHONE, THREAD, HistoryAction::Open),
             None
@@ -279,11 +279,13 @@ mod tests {
             .unwrap();
         assert_eq!(older.before, Some(999));
         assert!(state.fail_history(PHONE, THREAD, older));
-        assert_eq!(history(&state), History::Failed { older: true });
+        assert_eq!(history(&state), History::Failed(older));
         let retry = state
             .request_history(PHONE, THREAD, HistoryAction::Retry)
             .unwrap();
         assert_eq!(retry.before, older.before);
+        state.apply(sms_batch(vec![sms(901, 10_000, true, 1)]));
+        assert_eq!(history(&state), History::Loading(retry));
         state.apply(sms_batch((50..60).map(|i| sms(i, i, true, 1)).collect()));
         assert_eq!(history(&state), History::Loaded { more: false });
         assert_eq!(
@@ -291,7 +293,7 @@ mod tests {
             None,
             "short page has no more"
         );
-        assert_eq!(state.messages[PHONE][&THREAD].len(), 61);
+        assert_eq!(state.messages[PHONE][&THREAD].len(), 62);
     }
 
     #[test]

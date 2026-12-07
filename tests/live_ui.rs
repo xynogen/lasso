@@ -54,7 +54,7 @@ fn finished_downloads_show_an_open_files_action() -> TestResult {
             state,
             bytes_transferred: 10,
             total_bytes: if id == "pending" { 0 } else { 10 },
-            path: String::new(),
+            path: None,
             phone_source_path: None,
         })
     };
@@ -264,7 +264,7 @@ fn phone_browser_matches_downloads_by_device_and_path() -> TestResult {
             "p",
             Some("/DCIM/photo.jpg"),
             "/downloads/photo.jpg",
-            "/downloads/photo.jpg",
+            "browsed",
         ),
     ] {
         apply_and_refresh(
@@ -277,7 +277,7 @@ fn phone_browser_matches_downloads_by_device_and_path() -> TestResult {
                 direction: TransferDirection::Download,
                 bytes_transferred: 10,
                 total_bytes: 10,
-                path: local.into(),
+                path: Some(local.into()),
                 phone_source_path: source.map(str::to_owned),
                 state: TransferState::Completed,
             }),

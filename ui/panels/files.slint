@@ -91,7 +91,7 @@ export component FilesPane inherits Page {
         open(path) => { root.open-phone-folder(path); }
         download(path) => { root.download-phone-file(path); }
         back-to(depth) => { root.phone-folder-back-to(depth); }
-        show-saved(path) => { root.open-folder(path); }
+        show-saved(id) => { root.open-folder(id); }
     }
     if root.transfers.length > 0: Heading { text: "Recent transfers"; }
     if root.transfers.length > 0: Card {
@@ -105,7 +105,7 @@ export component FilesPane inherits Page {
                 TransferRow {
                     item: t;
                     open-file(id) => { root.open-file(id); }
-                    open-folder(path) => { root.open-folder(path); }
+                    open-folder(id) => { root.open-folder(id); }
                     cancel(id) => { root.cancel-transfer(id); }
                     clear(id) => { root.clear-transfer(id); }
                 }

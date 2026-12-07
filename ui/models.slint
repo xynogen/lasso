@@ -5,7 +5,7 @@ export struct Device { id: string, name: string, tablet: bool, connected: bool, 
 export struct Nearby { id: string, name: string }
 // `path` is the local file; empty while a download is still running.
 // `running`: still moving bytes, so it can be cancelled; otherwise it can be cleared.
-export struct Transfer { id: string, name: string, detail: string, progress: float, progress-known: bool, done: bool, running: bool, path: string, can-open: bool }
+export struct Transfer { id: string, name: string, detail: string, progress: float, progress-known: bool, done: bool, running: bool, can-show-in-folder: bool, can-open: bool }
 
 export struct ChatMessage { body: string, day: string, sent: bool, attachment: string }
 // `avatar` like the phone's Messages app: "contact" (initials), "person" (a number
@@ -27,7 +27,7 @@ export struct NoticeGroup { app: string, time: string, artwork: image, expanded:
 export enum DeviceAction { find, send-files, browse-storage, unpair }
 
 // One file or folder on the phone. `path` is passed back to open or download it.
-// `progress` is -1 until a download starts; `saved` is the local copy once done.
+// `progress` is -1 until a download starts; `saved` is the transfer ID once done.
 export enum FileKind { folder, drive, image, video, audio, pdf, document, spreadsheet, code, archive, other }
 export struct PhoneFile { name: string, path: string, kind: FileKind, detail: string, progress: float, saved: string }
 // The open phone folder. `crumbs` starts with the phone's name (the storage roots)

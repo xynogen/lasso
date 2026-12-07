@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -113,7 +114,7 @@ pub struct TransferInfo {
     pub total_bytes: u64,
     /// Local path: the source file for uploads, the saved file for downloads
     /// (set once it is published).
-    pub path: String,
+    pub path: Option<PathBuf>,
     /// Full remote path for downloads initiated from the phone browser.
     pub phone_source_path: Option<String>,
     pub state: TransferState,
@@ -173,7 +174,7 @@ impl FileTransfer {
                 direction,
                 bytes_transferred: 0,
                 total_bytes,
-                path: String::new(),
+                path: None,
                 phone_source_path: phone_source_path.map(str::to_owned),
                 state: TransferState::Transferring,
             },
@@ -214,6 +215,9 @@ impl FileTransfer {
     }
 
     pub fn finish<T>(&mut self, result: &anyhow::Result<T>) {
+        if self.progress.state != TransferState::Transferring {
+            return;
+        }
         self.progress.state = match result {
             Ok(_) => TransferState::Completed,
             Err(_) if *self.cancel.borrow() => TransferState::Cancelled,
@@ -222,18 +226,64 @@ impl FileTransfer {
         self.report();
     }
 
-    pub fn set_path(&mut self, path: &std::path::Path) {
-        self.progress.path = path.to_string_lossy().into_owned();
+    pub fn set_path(&mut self, path: &Path) {
+        self.progress.path = Some(path.to_owned());
     }
 }
 
 impl Drop for FileTransfer {
     fn drop(&mut self) {
-        if self.progress.state == TransferState::Transferring && *self.cancel.borrow() {
-            self.progress.state = TransferState::Cancelled;
-            self.report();
+        if self.progress.state == TransferState::Transferring {
+            self.finish(&Err::<(), _>(anyhow::anyhow!(
+                "The transfer stopped before it finished."
+            )));
         }
         self.transfers.table().remove(&self.progress.transfer_id);
+    }
+}
+
+#[test]
+fn dropping_an_unfinished_transfer_reports_one_terminal_status_and_keeps_native_paths() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let transfers = Transfers::default();
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(b"/tmp/non-utf8-\xff/file"))
+    };
+    #[cfg(not(unix))]
+    let path = Path::new("file");
+    for cancelled in [false, true] {
+        let mut transfer = FileTransfer::new(
+            "phone",
+            "file",
+            TransferDirection::Upload,
+            1,
+            None,
+            tx.clone(),
+            &transfers,
+        );
+        let id = transfer.progress.transfer_id.clone();
+        transfer.set_path(path);
+        if cancelled {
+            assert!(transfers.cancel(&id));
+        }
+        drop(transfer);
+        let statuses: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| match event {
+                ConnectionEvent::FileTransferProgress(info) => Some(info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[0].state, TransferState::Transferring);
+        assert_eq!(statuses[1].path.as_deref(), Some(path));
+        if cancelled {
+            assert_eq!(statuses[1].state, TransferState::Cancelled);
+        } else {
+            assert!(matches!(statuses[1].state, TransferState::Failed(_)));
+        }
+        assert!(!transfers.cancel(&id));
     }
 }
 

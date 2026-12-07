@@ -523,11 +523,8 @@ fn spawn(ui: &MainWindow, site: Site, publish: super::NotificationSink) -> anyho
                             TransferDirection, TransferInfo, TransferState,
                         };
                         let (state, path) = match result {
-                            Ok(path) => (
-                                TransferState::Completed,
-                                path.to_string_lossy().into_owned(),
-                            ),
-                            Err(error) => (TransferState::Failed(error), String::new()),
+                            Ok(path) => (TransferState::Completed, Some(path)),
+                            Err(error) => (TransferState::Failed(error), None),
                         };
                         downloads.remove(&id);
                         let active = active_download_status(&downloads);

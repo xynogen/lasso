@@ -273,6 +273,8 @@ Engine rework (see `.pi/plans/engine-rework.md`):
 - The initial SMS list request reports whether the engine queued it and when the
   wait ends. No reply is not treated as an empty conversation list.
 - `DeviceId` supports ordered maps and string lookups without changing the wire format.
+- Transfers keep native local paths and report a terminal status when an unfinished
+  transfer is dropped. Album art cache reads and writes use the same path rule.
 
 Robustness: no `unwrap`/`expect` outside tests; a busy UDP port is an error
 instead of `process::exit`; `StateUpdated` carries the device ID.

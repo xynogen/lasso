@@ -107,6 +107,7 @@ impl AppState {
         if media.player != player.player {
             *media = Media::default();
         }
+        let updates_art = player.updates_album_art();
         media.player = player.player;
         media.title = player.title.unwrap_or_default();
         media.artist = player.artist.unwrap_or_default();
@@ -125,11 +126,13 @@ impl AppState {
         media.volume = volume.or(media.volume);
         media.shuffle = player.shuffle.or(media.shuffle);
         media.loop_status = player.loop_status.or(media.loop_status);
-        if let Some(url) = player.album_art_url
-            && media.art_url.as_ref() != Some(&url)
-        {
-            media.art_path = cached_art(&id.0, &media.player, &url).map(PathBuf::from);
-            media.art_url = Some(url);
+        let art_url = player.album_art_url.filter(|url| !url.is_empty());
+        if updates_art && media.art_url != art_url {
+            media.art_path = art_url
+                .as_deref()
+                .and_then(|url| cached_art(&id.0, &media.player, url))
+                .map(PathBuf::from);
+            media.art_url = art_url;
         }
     }
 
@@ -143,10 +146,7 @@ impl AppState {
             && media.player == player
             && let Some(art_url) = &media.art_url
             // A slow download for a track already skipped must not win.
-            && album_art_url.ends_with(&format!(
-                "_{}.art",
-                kdeconnect_core::plugins::mpris::album_art_key(art_url)
-            ))
+            && kdeconnect_core::plugins::mpris::matches_album_art(&album_art_url, art_url)
         {
             media.art_path = Some(album_art_url.into());
             return true;
@@ -208,6 +208,21 @@ mod tests {
 
         state.update_player_with_cache(DeviceId(PHONE.into()), track(ART), cached);
         assert_eq!(state.media[PHONE].art_path, Some("cached-art.png".into()));
+        let mut no_cover = track("");
+        no_cover.album_art_url = None;
+        no_cover.title = Some("Next track".into());
+        state.update_player_with_cache(DeviceId(PHONE.into()), no_cover, cached);
+        assert_eq!(state.media[PHONE].art_url, None);
+        assert_eq!(state.media[PHONE].art_path, None);
+        assert!(!state.finish_art(
+            DeviceId(PHONE.into()),
+            "Music Player".into(),
+            format!(
+                "cover_{}.art",
+                kdeconnect_core::plugins::mpris::album_art_key(ART)
+            )
+        ));
+        state.update_player_with_cache(DeviceId(PHONE.into()), track(ART), cached);
         state.update_player_with_cache(DeviceId(PHONE.into()), track("content://art/two"), cached);
         assert_eq!(state.media[PHONE].art_path, None);
     }

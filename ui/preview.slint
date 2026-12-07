@@ -17,8 +17,8 @@ export global Preview {
     out property <[Nearby]> nearby: [{ id: "preview-nearby", name: "Kite Phone" }];
     out property <[Transfer]> transfers: [
         { id: "p1", name: "IMG_2041.HEIC", detail: "From Orbit 7 Pro · 2.1 MB of 3.4 MB", progress: 0.61, progress-known: true, running: true },
-        { id: "p2", name: "Quarterly Report.pdf", detail: "To Orbit 7 Pro · 15.4 MB · 15 minutes ago", progress: 1, done: true, path: "/home/me/Documents/Quarterly Report.pdf" },
-        { id: "p3", name: "Boarding Pass.pdf", detail: "From Orbit 7 Pro · 820 KB · 1 hour ago", progress: 1, done: true, path: "/home/me/Downloads/Boarding Pass.pdf" },
+        { id: "p2", name: "Quarterly Report.pdf", detail: "To Orbit 7 Pro · 15.4 MB · 15 minutes ago", progress: 1, done: true, can-show-in-folder: true },
+        { id: "p3", name: "Boarding Pass.pdf", detail: "From Orbit 7 Pro · 820 KB · 1 hour ago", progress: 1, done: true, can-show-in-folder: true },
     ];
 
     out property <PhoneFolder> phone-folder: {
@@ -26,7 +26,7 @@ export global Preview {
         files: [
             { name: "Camera", path: "/storage/emulated/0/DCIM/Camera", kind: FileKind.folder, detail: "5 min ago", progress: -1 },
             { name: "Screenshots", path: "/storage/emulated/0/DCIM/Screenshots", kind: FileKind.folder, detail: "2 d ago", progress: -1 },
-            { name: "IMG_2041.HEIC", path: "/storage/emulated/0/DCIM/IMG_2041.HEIC", kind: FileKind.image, detail: "Saved to Downloads", progress: 1, saved: "/home/me/Downloads/IMG_2041.HEIC" },
+            { name: "Boarding Pass.pdf", path: "/storage/emulated/0/DCIM/Boarding Pass.pdf", kind: FileKind.pdf, detail: "Saved to Downloads", progress: 1, saved: "p3" },
             { name: "VID_0512.mp4", path: "/storage/emulated/0/DCIM/VID_0512.mp4", kind: FileKind.video, detail: "19.3 MB of 48.2 MB", progress: 0.4 },
             { name: "Trip.pdf", path: "/storage/emulated/0/DCIM/Trip.pdf", kind: FileKind.pdf, detail: "820 KB · 1 h ago", progress: -1 },
         ],

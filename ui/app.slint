@@ -343,8 +343,8 @@ export component MainWindow inherits Window {
                         root.open-file(id);
                         if !root.live { root.preview-feedback = "Opening files is not connected in this preview."; }
                     }
-                    open-folder(path) => {
-                        root.open-folder(path);
+                    open-folder(id) => {
+                        root.open-folder(id);
                         if !root.live { root.preview-feedback = "Opening folders is not connected in this preview."; }
                     }
                     action(kind) => {

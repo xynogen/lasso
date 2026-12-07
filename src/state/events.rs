@@ -71,8 +71,7 @@ impl AppState {
         match event {
             ConnectionEvent::Connected((id, device))
             | ConnectionEvent::DevicePaired((id, device)) => {
-                let view = self.devices.entry(id.clone()).or_default();
-                view.id = id.0;
+                let view = self.devices.entry(id).or_default();
                 view.name = device.name;
                 view.device_type = device.device_type;
                 view.paired = device.pair_state == PairState::Paired;
@@ -362,7 +361,10 @@ mod tests {
         assert_eq!(state.devices[PHONE].battery, Some(82));
         assert_eq!(state.devices[PHONE].name, "Pixel 9");
         assert_eq!(
-            state.nearby().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            state
+                .nearby()
+                .map(|(id, _)| id.0.as_str())
+                .collect::<Vec<_>>(),
             ["n"]
         );
         assert!(!state.devices.contains_key("ghost"));

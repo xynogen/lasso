@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use kdeconnect_core::event::AppEvent;
+use kdeconnect_core::{device::DeviceId, event::AppEvent};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -118,10 +118,14 @@ fn messages_changed(messages: bool) -> state::Changed {
     }
 }
 
-pub(super) fn refresh_messages(ui: &MainWindow, state: &AppState, device: Option<&DeviceView>) {
-    let device_id = device.map_or("", |d| d.id.as_str());
+pub(super) fn refresh_messages(
+    ui: &MainWindow,
+    state: &AppState,
+    device: Option<(&DeviceId, &DeviceView)>,
+) {
+    let device_id = device.map_or("", |(id, _)| id.0.as_str());
     let list = device
-        .map(|d| conversations(state, &d.id, chrono::Local::now()))
+        .map(|(id, _)| conversations(state, &id.0, chrono::Local::now()))
         .unwrap_or_default();
     // Keep the open thread when newer messages move it to another row.
     let previous_thread = if ui.get_conversations_device() == device_id {
@@ -143,8 +147,8 @@ pub(super) fn refresh_messages(ui: &MainWindow, state: &AppState, device: Option
     ui.set_conversations(ModelRc::new(VecModel::from(list)));
     ui.set_conversation_selection(selection);
     let request = device
-        .filter(|d| d.connected)
-        .and_then(|d| state.sms_requests.get(d.id.as_str()));
+        .filter(|(_, d)| d.connected)
+        .and_then(|(id, _)| state.sms_requests.get(id));
     let (loading, error) = conversation_status(request, std::time::Instant::now());
     ui.set_conversations_loading(loading);
     ui.set_conversations_error(error.into());
@@ -236,7 +240,7 @@ pub fn conversations(
                         ui::ConversationHistory::LoadingOlder
                     }
                     Some(state::History::Loading(_)) => ui::ConversationHistory::Loading,
-                    Some(state::History::Failed { .. }) => ui::ConversationHistory::Failed,
+                    Some(state::History::Failed(_)) => ui::ConversationHistory::Failed,
                     Some(state::History::Loaded { more: true }) => ui::ConversationHistory::More,
                     Some(state::History::Loaded { more: false }) => {
                         ui::ConversationHistory::Complete

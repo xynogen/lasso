@@ -753,32 +753,39 @@ pub(super) fn expose_phone_mpris(
                                     let player_key =
                                         format!("{}_{}", device_id.0, player_info.player);
 
-                                    if let Some(ref remote_art) = player_info.album_art_url
-                                        && requested_art.get(&player_key) != Some(remote_art)
-                                    {
-                                        requested_art
-                                            .insert(player_key.clone(), remote_art.clone());
-                                        request_album_art(
-                                            &core_tx,
-                                            &device_id,
-                                            &player_info.player,
-                                            remote_art,
-                                        );
+                                    let remote_art = player_info
+                                        .album_art_url
+                                        .as_ref()
+                                        .filter(|url| !url.is_empty());
+                                    let art_changed = requested_art.get(&player_key) != remote_art
+                                        && player_info.updates_album_art();
+                                    if art_changed {
+                                        if let Some(url) = remote_art {
+                                            requested_art.insert(player_key.clone(), url.clone());
+                                            request_album_art(
+                                                &core_tx,
+                                                &device_id,
+                                                &player_info.player,
+                                                url,
+                                            );
+                                        } else {
+                                            requested_art.remove(&player_key);
+                                        }
                                     }
 
                                     if let Some(player_conn) = active_players.get_mut(&player_key) {
                                         let old_is_playing =
                                             player_conn.player_state.read().await.is_playing;
-                                        // The phone's Info only ever carries its own remote
-                                        // URL, never our locally-downloaded path — keep
-                                        // whatever art we already resolved until the
-                                        // TransferringArt(false) arm below replaces it.
-                                        let resolved_art = player_conn
-                                            .player_state
-                                            .read()
-                                            .await
-                                            .album_art_url
-                                            .clone();
+                                        let resolved_art = if art_changed {
+                                            None
+                                        } else {
+                                            player_conn
+                                                .player_state
+                                                .read()
+                                                .await
+                                                .album_art_url
+                                                .clone()
+                                        };
 
                                         {
                                             let mut state = player_conn.player_state.write().await;
@@ -786,7 +793,7 @@ pub(super) fn expose_phone_mpris(
                                             state.album_art_url = resolved_art;
                                         }
 
-                                        if old_is_playing != player_info.is_playing {
+                                        if art_changed || old_is_playing != player_info.is_playing {
                                             let obj_server = player_conn.connection.object_server();
                                             if let Ok(iface_ref) = obj_server
                                                 .interface::<_, PhoneMprisPlayer>(
@@ -796,8 +803,14 @@ pub(super) fn expose_phone_mpris(
                                             {
                                                 let emitter = iface_ref.signal_emitter();
                                                 let iface = iface_ref.get().await;
-                                                let _ =
-                                                    iface.playback_status_changed(emitter).await;
+                                                if art_changed {
+                                                    let _ = iface.metadata_changed(emitter).await;
+                                                }
+                                                if old_is_playing != player_info.is_playing {
+                                                    let _ = iface
+                                                        .playback_status_changed(emitter)
+                                                        .await;
+                                                }
                                             }
                                         }
 
@@ -845,7 +858,14 @@ pub(super) fn expose_phone_mpris(
                                     transferring_album_art: false,
                                 } => {
                                     let player_key = format!("{}_{}", device_id.0, player);
-                                    if let Some(player_conn) = active_players.get_mut(&player_key) {
+                                    if requested_art.get(&player_key).is_some_and(|url| {
+                                        kdeconnect_core::plugins::mpris::matches_album_art(
+                                            &album_art_url,
+                                            url,
+                                        )
+                                    }) && let Some(player_conn) =
+                                        active_players.get_mut(&player_key)
+                                    {
                                         {
                                             let mut state = player_conn.player_state.write().await;
                                             state.album_art_url = Some(album_art_url.clone());
@@ -905,16 +925,17 @@ async fn register_phone_player(
         sanitized_player
     );
 
-    let player_state = Arc::new(RwLock::new(player_info.clone()));
+    let phone_root = PhoneMprisRoot {
+        device_name: player_info.player.clone(),
+    };
+    let mut player_info = player_info.clone();
+    player_info.album_art_url = None;
+    let player_state = Arc::new(RwLock::new(player_info));
 
     let phone_player = PhoneMprisPlayer {
         device_id: device_id.clone(),
         player_state: player_state.clone(),
         core_tx: core_tx.clone(),
-    };
-
-    let phone_root = PhoneMprisRoot {
-        device_name: player_info.player.clone(),
     };
 
     let conn = zbus::connection::Builder::session()?

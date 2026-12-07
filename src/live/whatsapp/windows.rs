@@ -184,10 +184,7 @@ fn attachment(id: u64, path: Option<std::path::PathBuf>, ok: bool) -> TransferIn
         direction: TransferDirection::Download,
         bytes_transferred: bytes,
         total_bytes: bytes,
-        path: path
-            .filter(|_| ok)
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        path: path.filter(|_| ok),
         phone_source_path: None,
         state: if ok {
             TransferState::Completed
