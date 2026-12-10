@@ -2,7 +2,7 @@ import { IconSet } from "@lucide";
 import { Theme } from "../theme.slint";
 import { Transfer } from "../models.slint";
 import { Caption, Heading, Icon } from "primitives.slint";
-import { IconButton } from "buttons.slint";
+import { IconButton, Pressable } from "buttons.slint";
 
 export component TransferRow inherits HorizontalLayout {
     in property <Transfer> item;
@@ -16,40 +16,38 @@ export component TransferRow inherits HorizontalLayout {
     padding-top: 12px;
     padding-bottom: 12px;
     spacing: 12px;
-    Icon {
-        icon: item.name.to-lowercase().ends-with(".png") || item.name.to-lowercase().ends-with(".jpg") || item.name.to-lowercase().ends-with(".jpeg") || item.name.to-lowercase().ends-with(".heic") || item.name.to-lowercase().ends-with(".webp") ? IconSet.FileImage
-            : item.name.to-lowercase().ends-with(".pdf") || item.name.to-lowercase().ends-with(".txt") ? IconSet.FileText
-            : item.name.to-lowercase().ends-with(".zip") || item.name.to-lowercase().ends-with(".rar") ? IconSet.FileArchive
-            : item.name.to-lowercase().ends-with(".mp4") || item.name.to-lowercase().ends-with(".mov") ? IconSet.FilePlay
-            : item.name.to-lowercase().ends-with(".json") ? IconSet.FileCode : IconSet.File;
-        size: 22px; tint: Theme.fg; y: (parent.height - self.height) / 2;
-    }
-    VerticalLayout {
-        spacing: 4px;
-        alignment: center;
-        Heading { text: item.name; overflow: elide; }
-        Rectangle {
-            visible: item.running && item.progress-known;
-            height: 4px;
-            border-radius: 2px;
-            background: Theme.line;
-            Rectangle {
-                x: 0;
-                width: parent.width * item.progress;
-                border-radius: 2px;
-                background: Theme.accent;
+    Pressable {
+        enabled: item.can-open;
+        accessible-label: "Open " + item.name;
+        clicked => { root.open-file(item.id); }
+        HorizontalLayout {
+            spacing: 12px;
+            Icon {
+                icon: item.name.to-lowercase().ends-with(".png") || item.name.to-lowercase().ends-with(".jpg") || item.name.to-lowercase().ends-with(".jpeg") || item.name.to-lowercase().ends-with(".heic") || item.name.to-lowercase().ends-with(".webp") ? IconSet.FileImage
+                    : item.name.to-lowercase().ends-with(".pdf") || item.name.to-lowercase().ends-with(".txt") ? IconSet.FileText
+                    : item.name.to-lowercase().ends-with(".zip") || item.name.to-lowercase().ends-with(".rar") ? IconSet.FileArchive
+                    : item.name.to-lowercase().ends-with(".mp4") || item.name.to-lowercase().ends-with(".mov") ? IconSet.FilePlay
+                    : item.name.to-lowercase().ends-with(".json") ? IconSet.FileCode : IconSet.File;
+                size: 22px; tint: Theme.fg; y: (parent.height - self.height) / 2;
             }
-        }
-        Text { text: item.detail; color: Theme.fg2; overflow: elide; }
-    }
-    Rectangle {
-        width: 60px;
-        if item.can-open: IconButton {
-            label: "Open " + item.name;
-            icon: IconSet.ExternalLink;
-            y: (parent.height - self.height) / 2;
-            x: (parent.width - self.width) / 2;
-            clicked => { root.open-file(item.id); }
+            VerticalLayout {
+                spacing: 4px;
+                alignment: center;
+                Heading { text: item.name; overflow: elide; }
+                Rectangle {
+                    visible: item.running && item.progress-known;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.line;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * item.progress;
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+                Text { text: item.detail; color: Theme.fg2; overflow: elide; }
+            }
         }
     }
     IconButton {
